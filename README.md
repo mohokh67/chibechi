@@ -1,1 +1,37 @@
-# chibechi
+# ChiBeChi
+
+A free and open-source activity monitor for Apple Silicon Macs, written in Rust. It aims to show everything the Mac is doing (CPU, GPU, memory, disk, network, Sensors and every Process) in one window, and to explain it in plain words.
+
+ChiBeChi is at an early stage. Today the app opens a window with a sidebar and a CPU page. The CPU page shows total CPU load on a live chart that updates every second and covers the last 60 seconds.
+
+## Requirements
+
+- An Apple Silicon Mac with macOS 14 or later.
+- Rust (CI uses the version in `.github/workflows/ci.yml`).
+- Xcode Command Line Tools. Full Xcode is not needed.
+
+## Build and run
+
+```sh
+cargo run -p chibechi
+```
+
+The first build takes several minutes, because it compiles gpui.
+
+## Tests
+
+```sh
+cargo test --workspace
+```
+
+Most tests replay Samples recorded on a real Mac, so they need no special hardware. The tests in `crates/app/tests/live.rs` read the Mac they run on.
+
+To record new Samples from your Mac into a test file (one Sample per second):
+
+```sh
+cargo run -p chibechi --example record_samples -- samples.jsonl 70
+```
+
+## License
+
+ChiBeChi is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE).
