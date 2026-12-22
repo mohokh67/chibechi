@@ -6,6 +6,8 @@ ChiBeChi is at an early stage. Today the app opens a window with a sidebar and a
 
 ChiBeChi takes a Sample and redraws at the update rate: every second by default. To change it, open Settings (Cmd-,) and pick 0.5, 1, 2 or 5 seconds. ChiBeChi remembers the choice. While its window is hidden (minimized, covered or behind a locked screen), ChiBeChi stops drawing but keeps taking Samples.
 
+Once a day, ChiBeChi asks GitHub Releases if a newer version exists. When one does, the main window shows a notice with a link to its release page. ChiBeChi never downloads or installs anything, and the request carries no data about you or your Mac. This check is ChiBeChi's only network request. To turn it off, open Settings and switch off "Check for a new version once a day". ChiBeChi sends no telemetry, analytics or crash reports.
+
 ## Requirements
 
 - An Apple Silicon Mac with macOS 14 or later.
