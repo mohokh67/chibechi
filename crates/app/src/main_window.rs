@@ -1,32 +1,49 @@
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::Monitor;
-use gpui::{Context, IntoElement, ParentElement, Render, Styled, Task, Window, div, px};
+use chibechi_core::{Monitor, UpdateRate};
+use gpui::{
+    Context, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
+};
 use gpui_component::{
     ActiveTheme, h_flex,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
 };
 
-use crate::cpu_page;
-
-/// How often ChiBeChi takes a Sample.
-const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+use crate::{cpu_page, settings};
 
 /// The main window: the sidebar and the page it selects.
 pub struct MainWindow {
     monitor: Monitor<MacPlatform>,
+    update_rate: UpdateRate,
     _sampling: Task<()>,
+    _settings_changed: Subscription,
 }
 
 impl MainWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut monitor = Monitor::new(MacPlatform::new());
         monitor.take_sample();
+        let update_rate = settings::get(cx).update_rate;
 
-        let sampling = cx.spawn(async move |this, cx| {
+        Self {
+            monitor,
+            update_rate,
+            _sampling: Self::sample_every(update_rate.interval(), cx),
+            _settings_changed: settings::observe(cx, Self::settings_changed),
+        }
+    }
+
+    /// Takes a Sample every `interval` and redraws, until the task is dropped.
+    ///
+    /// This is the only place that sets how often ChiBeChi samples. While the
+    /// window is hidden (minimized, fully covered, ChiBeChi hidden, display
+    /// asleep), gpui requests no frames for it, so drawing stops but this
+    /// loop keeps sampling.
+    fn sample_every(interval: Duration, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(SAMPLE_INTERVAL).await;
+                cx.background_executor().timer(interval).await;
                 let updated = this.update(cx, |this, cx| {
                     this.monitor.take_sample();
                     cx.notify();
@@ -35,11 +52,16 @@ impl MainWindow {
                     break;
                 }
             }
-        });
+        })
+    }
 
-        Self {
-            monitor,
-            _sampling: sampling,
+    fn settings_changed(&mut self, cx: &mut Context<Self>) {
+        let update_rate = settings::get(cx).update_rate;
+        if update_rate != self.update_rate {
+            self.update_rate = update_rate;
+            // Dropping the old task stops its loop.
+            self._sampling = Self::sample_every(update_rate.interval(), cx);
+            cx.notify();
         }
     }
 }
@@ -58,7 +80,7 @@ impl Render for MainWindow {
             )
             .child(div().flex_1().h_full().min_w_0().child(cpu_page::render(
                 &self.monitor,
-                SAMPLE_INTERVAL,
+                self.update_rate.interval(),
                 cx,
             )))
     }
