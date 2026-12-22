@@ -8,9 +8,10 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, h_flex,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    v_flex,
 };
 
-use crate::{cpu_page, settings};
+use crate::{cpu_page, settings, version_check};
 
 /// The main window: the sidebar and the page it selects.
 pub struct MainWindow {
@@ -18,6 +19,7 @@ pub struct MainWindow {
     update_rate: UpdateRate,
     _sampling: Task<()>,
     _settings_changed: Subscription,
+    _version_check_changed: Subscription,
 }
 
 impl MainWindow {
@@ -31,6 +33,7 @@ impl MainWindow {
             update_rate,
             _sampling: Self::sample_every(update_rate.interval(), cx),
             _settings_changed: settings::observe(cx, Self::settings_changed),
+            _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
         }
     }
 
@@ -78,10 +81,17 @@ impl Render for MainWindow {
                         .child(SidebarMenu::new().child(SidebarMenuItem::new("CPU").active(true))),
                 ),
             )
-            .child(div().flex_1().h_full().min_w_0().child(cpu_page::render(
-                &self.monitor,
-                self.update_rate.interval(),
-                cx,
-            )))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .children(version_check::notice(cx))
+                    .child(div().flex_1().min_h_0().child(cpu_page::render(
+                        &self.monitor,
+                        self.update_rate.interval(),
+                        cx,
+                    ))),
+            )
     }
 }
