@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use chibechi_core::{Settings, read_settings_file, write_settings_file};
 use gpui::{App, Context, Global, Subscription};
@@ -28,7 +28,7 @@ pub fn get(cx: &App) -> Settings {
 pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     let mut settings = get(cx);
     change(&mut settings);
-    if settings != get(cx) {
+    if settings != cx.global::<CurrentSettings>().0 {
         cx.set_global(CurrentSettings(settings));
     }
 }
@@ -68,11 +68,14 @@ fn save(settings: &Settings) {
         eprintln!("ChiBeChi could not save its settings: no home folder");
         return;
     };
-    let written = path
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| write_settings_file(File::create(&path)?, settings));
-    if let Err(error) = written {
+    if let Err(error) = write(&path, settings) {
         eprintln!("ChiBeChi could not save {}: {error}", path.display());
     }
+}
+
+fn write(path: &Path, settings: &Settings) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    write_settings_file(File::create(path)?, settings)
 }
