@@ -3,7 +3,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn path(file_name: &str) -> Option<PathBuf> {
     Some(
@@ -39,11 +39,14 @@ pub fn save(file_name: &str, write: impl FnOnce(File) -> io::Result<()>) {
         eprintln!("ChiBeChi could not save {file_name}: no home folder");
         return;
     };
-    let result = path
-        .parent()
-        .map_or(Ok(()), fs::create_dir_all)
-        .and_then(|()| write(File::create(&path)?));
-    if let Err(error) = result {
+    if let Err(error) = write_file(&path, write) {
         eprintln!("ChiBeChi could not save {}: {error}", path.display());
     }
+}
+
+fn write_file(path: &Path, write: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    write(File::create(path)?)
 }

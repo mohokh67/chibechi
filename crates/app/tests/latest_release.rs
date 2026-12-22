@@ -8,7 +8,7 @@ use std::thread;
 use std::time::SystemTime;
 
 use chibechi::latest_release;
-use chibechi_core::{Settings, Timestamp, VersionCheck, VersionCheckError};
+use chibechi_core::{ReleaseResponse, Settings, Timestamp, VersionCheck, VersionCheckError};
 
 const PATH: &str = "/repos/mohokh67/chibechi/releases/latest";
 
@@ -47,7 +47,7 @@ fn read_request(stream: &TcpStream) -> String {
 }
 
 fn check_with(
-    response: Result<chibechi_core::ReleaseResponse, String>,
+    response: Result<ReleaseResponse, String>,
 ) -> (VersionCheck, Result<(), VersionCheckError>) {
     let mut check = VersionCheck::default();
     let recorded = check.record(Timestamp::from(SystemTime::now()), response);
