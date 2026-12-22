@@ -5,7 +5,9 @@
 mod monitor;
 mod platform;
 mod sample;
+mod settings;
 
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};
 pub use sample::{Cpu, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line};
+pub use settings::{Settings, UpdateRate, read_settings_file, write_settings_file};

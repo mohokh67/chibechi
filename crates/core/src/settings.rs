@@ -1,0 +1,71 @@
+//! Settings: the choices the user makes in the settings window.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+/// The choices the user makes in the settings window.
+///
+/// A settings file holds them as JSON. Every setting is optional in a file:
+/// a missing one reads as its default, so a file saved by an older version
+/// stays readable when later versions add settings.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// How often ChiBeChi takes a Sample and redraws its window.
+    pub update_rate: UpdateRate,
+}
+
+/// How often ChiBeChi takes a Sample and redraws its window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateRate {
+    HalfSecond,
+    #[default]
+    OneSecond,
+    TwoSeconds,
+    FiveSeconds,
+}
+
+impl UpdateRate {
+    /// Every rate the settings window offers, fastest first.
+    pub const ALL: [UpdateRate; 4] = [
+        UpdateRate::HalfSecond,
+        UpdateRate::OneSecond,
+        UpdateRate::TwoSeconds,
+        UpdateRate::FiveSeconds,
+    ];
+
+    /// The time from one Sample to the next.
+    pub fn interval(self) -> Duration {
+        match self {
+            UpdateRate::HalfSecond => Duration::from_millis(500),
+            UpdateRate::OneSecond => Duration::from_secs(1),
+            UpdateRate::TwoSeconds => Duration::from_secs(2),
+            UpdateRate::FiveSeconds => Duration::from_secs(5),
+        }
+    }
+}
+
+impl fmt::Display for UpdateRate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            UpdateRate::HalfSecond => "Every 0.5 seconds",
+            UpdateRate::OneSecond => "Every 1 second",
+            UpdateRate::TwoSeconds => "Every 2 seconds",
+            UpdateRate::FiveSeconds => "Every 5 seconds",
+        })
+    }
+}
+
+/// Reads a settings file. A setting missing from the file reads as its default.
+pub fn read_settings_file(reader: impl Read) -> io::Result<Settings> {
+    Ok(serde_json::from_reader(reader)?)
+}
+
+/// Writes a settings file.
+pub fn write_settings_file(writer: impl Write, settings: &Settings) -> io::Result<()> {
+    Ok(serde_json::to_writer_pretty(writer, settings)?)
+}
