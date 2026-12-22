@@ -24,11 +24,10 @@ pub fn render(
 }
 
 fn total_cpu_chart(points: Vec<Point>, sample_interval: Duration, cx: &App) -> impl IntoElement {
-    let current = match points.last().map(|point| &point.value) {
-        Some(Value::Available(percent)) => format!("{percent:.1}%"),
-        Some(Value::Unavailable(reason)) => format!("Unavailable: {reason}"),
-        None => String::from("Unavailable: no Sample yet"),
-    };
+    let current = points.last().map_or_else(
+        || String::from("Unavailable: no Sample yet"),
+        |point| format_percent(&point.value),
+    );
     let newest = points.last().map(|point| point.timestamp);
     let age = move |point: &Point| -> SharedString {
         let seconds = newest.map_or(0, |newest| newest.duration_since(point.timestamp).as_secs());
@@ -68,11 +67,19 @@ fn total_cpu_chart(points: Vec<Point>, sample_interval: Duration, cx: &App) -> i
                     .linear()
                     .appear(false)
                     .name("Total CPU load")
-                    .tooltip_value(|point, _| match &point.value {
-                        Value::Available(percent) => format!("{percent:.1}%").into(),
-                        Value::Unavailable(reason) => format!("Unavailable: {reason}").into(),
-                    })
-                    .accessibility_label("Total CPU load, last 60 seconds"),
+                    .tooltip_value(|point, _| format_percent(&point.value).into())
+                    .accessibility_label(format!(
+                        "Total CPU load, last {} seconds",
+                        LIVE_SPAN.as_secs()
+                    )),
             ),
         )
+}
+
+/// A load percent as the user reads it, or why it is unavailable.
+fn format_percent(value: &Value<f64>) -> String {
+    match value {
+        Value::Available(percent) => format!("{percent:.1}%"),
+        Value::Unavailable(reason) => format!("Unavailable: {reason}"),
+    }
 }

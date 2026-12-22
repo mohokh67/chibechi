@@ -35,14 +35,6 @@ pub struct Cpu {
 pub struct Timestamp(u64);
 
 impl Timestamp {
-    pub const fn from_millis(millis: u64) -> Self {
-        Self(millis)
-    }
-
-    pub const fn as_millis(self) -> u64 {
-        self.0
-    }
-
     /// The time from `earlier` to `self`, or zero if `earlier` is later.
     pub fn duration_since(self, earlier: Timestamp) -> Duration {
         Duration::from_millis(self.0.saturating_sub(earlier.0))
