@@ -2,6 +2,7 @@ mod cpu_page;
 mod main_window;
 mod metric_view;
 mod palette;
+mod sensors_page;
 
 use gpui::{
     App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
