@@ -87,7 +87,13 @@ impl<P: Platform> Monitor<P> {
         self.series(range, |sample| sample.cpu.total_load_percent.clone())
     }
 
-    fn series(
+    /// The newest Sample, if any.
+    pub(crate) fn newest(&self) -> Option<&Sample> {
+        self.live.back()
+    }
+
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

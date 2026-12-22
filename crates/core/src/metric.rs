@@ -57,14 +57,18 @@ impl Metric {
     /// What each Level means for this metric, green first, such as
     /// "Normal: under 60%".
     pub fn legend(&self) -> [(Level, String); 3] {
-        let yellow = self.unit.format_scale(self.levels.yellow_from);
-        let red = self.unit.format_scale(self.levels.red_from);
-        [
-            (Level::Green, format!("under {yellow}")),
-            (Level::Yellow, format!("{yellow} to {red}")),
-            (Level::Red, format!("{red} or more")),
-        ]
-        .map(|(level, range)| (level, format!("{}: {range}", self.levels.name(level))))
+        let [(bottom, _), (middle, low), (top, high)] = self.levels.bands();
+        let low = self.unit.format_scale(low);
+        let high = self.unit.format_scale(high);
+        let mut legend = [
+            (bottom, format!("under {low}")),
+            (middle, format!("{low} to {high}")),
+            (top, format!("{high} or more")),
+        ];
+        if self.levels.lower_is_worse() {
+            legend.reverse();
+        }
+        legend.map(|(level, range)| (level, format!("{}: {range}", self.levels.name(level))))
     }
 }
 
@@ -77,12 +81,16 @@ pub enum Level {
 }
 
 /// Where a metric turns yellow and red, and what each Level is called for it.
-/// A higher value is always the less healthy one.
+///
+/// Usually a higher value is the less healthy one. When `red_from` is below
+/// `yellow_from`, a lower value is the less healthy one, as for battery
+/// charge. Either way, each Level starts at its boundary value and goes up to
+/// the next boundary, not included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
-    /// The lowest yellow value. Every lower value is green.
+    /// The value where yellow starts.
     pub yellow_from: f64,
-    /// The lowest red value.
+    /// The value where red starts.
     pub red_from: f64,
     /// What green means for this metric, in plain words.
     pub green_name: &'static str,
@@ -94,12 +102,36 @@ pub struct Levels {
 
 impl Levels {
     fn level(&self, value: f64) -> Level {
-        if value >= self.red_from {
-            Level::Red
-        } else if value >= self.yellow_from {
-            Level::Yellow
+        let [(bottom, _), (middle, low), (top, high)] = self.bands();
+        if value >= high {
+            top
+        } else if value >= low {
+            middle
         } else {
-            Level::Green
+            bottom
+        }
+    }
+
+    /// Whether a lower value is the less healthy one, as for battery charge.
+    pub fn lower_is_worse(&self) -> bool {
+        self.red_from < self.yellow_from
+    }
+
+    /// Each Level with the value where it starts, lowest values first. The
+    /// first Level covers every value below the second one's start.
+    pub fn bands(&self) -> [(Level, f64); 3] {
+        if self.lower_is_worse() {
+            [
+                (Level::Red, f64::NEG_INFINITY),
+                (Level::Yellow, self.red_from),
+                (Level::Green, self.yellow_from),
+            ]
+        } else {
+            [
+                (Level::Green, f64::NEG_INFINITY),
+                (Level::Yellow, self.yellow_from),
+                (Level::Red, self.red_from),
+            ]
         }
     }
 
@@ -119,19 +151,46 @@ pub enum Unit {
     /// A percent from 0 to 100, with one decimal like Activity Monitor's
     /// "% CPU" column: "12.3%".
     Percent,
+    /// A percent from 0 to 100 with no decimals, like Activity Monitor's
+    /// remaining battery charge: "87%".
+    WholePercent,
+    /// Degrees Celsius with no decimals: "45°C".
+    Celsius,
+    /// Fan speed in revolutions per minute: "1,200 rpm".
+    Rpm,
+    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
+    /// to `full_scale` watts.
+    Watts { full_scale: u16 },
+    /// A whole number, such as a battery's cycle count: "1,024".
+    Count,
+    /// A duration in minutes, written as hours and minutes like Activity
+    /// Monitor's battery time remaining: "3:05".
+    Minutes,
 }
 
 impl Unit {
     fn format(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.1}%"),
+            Unit::Watts { .. } => format!("{value:.1} W"),
+            Unit::WholePercent | Unit::Celsius | Unit::Rpm | Unit::Count | Unit::Minutes => {
+                self.format_scale(value)
+            }
         }
     }
 
     /// The highest value a chart of this unit shows.
     pub fn full_scale(self) -> f64 {
         match self {
-            Unit::Percent => 100.0,
+            Unit::Percent | Unit::WholePercent => 100.0,
+            // Apple Silicon slows down to cool itself at about 100°C.
+            Unit::Celsius => 110.0,
+            // Mac fans top out at about 5,000 to 6,000 rpm.
+            Unit::Rpm => 6000.0,
+            Unit::Watts { full_scale } => f64::from(full_scale),
+            // Apple rates its batteries for 1,000 cycles.
+            Unit::Count => 1500.0,
+            Unit::Minutes => 600.0,
         }
     }
 
@@ -139,7 +198,29 @@ impl Unit {
     /// boundary in a legend, with no decimals: "60%".
     pub fn format_scale(self, value: f64) -> String {
         match self {
-            Unit::Percent => format!("{value:.0}%"),
+            Unit::Percent | Unit::WholePercent => format!("{value:.0}%"),
+            Unit::Celsius => format!("{value:.0}°C"),
+            Unit::Rpm => format!("{} rpm", group_thousands(value)),
+            Unit::Watts { .. } => format!("{value:.0} W"),
+            Unit::Count => group_thousands(value),
+            Unit::Minutes => {
+                let minutes = value.round().max(0.0) as u64;
+                format!("{}:{:02}", minutes / 60, minutes % 60)
+            }
         }
     }
+}
+
+/// A value rounded to a whole number, with a comma between each group of
+/// three digits: "12,345".
+fn group_thousands(value: f64) -> String {
+    let digits = (value.round().max(0.0) as u64).to_string();
+    let mut grouped = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
