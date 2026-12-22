@@ -117,6 +117,8 @@ impl SmcSensors {
         let performance_cores = self.hottest(&self.performance_cores);
         let efficiency_cores = self.hottest(&self.efficiency_cores);
         let gpu = self.hottest(&self.gpu);
+        // With no reading at all, the chip shows why the performance cores
+        // have none.
         let chip = [&performance_cores, &efficiency_cores, &gpu]
             .into_iter()
             .filter_map(|value| value.available().copied())

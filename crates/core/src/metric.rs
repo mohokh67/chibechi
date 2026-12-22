@@ -113,7 +113,7 @@ impl Levels {
     }
 
     /// Whether a lower value is the less healthy one, as for battery charge.
-    pub fn lower_is_worse(&self) -> bool {
+    fn lower_is_worse(&self) -> bool {
         self.red_from < self.yellow_from
     }
 
