@@ -1,4 +1,5 @@
 mod cpu_page;
+mod helper_menu;
 mod main_window;
 mod metric_view;
 mod palette;
@@ -13,17 +14,24 @@ use gpui_component::{Root, Theme};
 
 use crate::main_window::MainWindow;
 
-actions!(chibechi, [Quit]);
+actions!(chibechi, [Quit, InstallHelper, UninstallHelper]);
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         gpui_component::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &InstallHelper, cx| helper_menu::install(cx));
+        cx.on_action(|_: &UninstallHelper, cx| helper_menu::uninstall(cx));
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
         cx.set_menus([Menu {
             name: "ChiBeChi".into(),
-            items: vec![MenuItem::action("Quit ChiBeChi", Quit)],
+            items: vec![
+                MenuItem::action("Install Helper", InstallHelper),
+                MenuItem::action("Uninstall Helper", UninstallHelper),
+                MenuItem::separator(),
+                MenuItem::action("Quit ChiBeChi", Quit),
+            ],
             disabled: false,
         }]);
         // Until ChiBeChi records History in the background, closing the
