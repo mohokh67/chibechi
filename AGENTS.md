@@ -24,13 +24,20 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - A resource page shows its top 5 Processes with `top_list::render(Resource::X, monitor.processes(), cx)` (app). A new Process column is a `ProcessColumn` variant (core), a `Process` field and, for a resource, a `Resource` variant.
 - Tooltips use `metric_view::plain_words_tooltip`. A table cell shows an unavailable value as "Unavailable" with `Unavailable::text()` ("Unavailable: needs the Helper") on hover, because the full text does not fit a narrow column.
 - Level colors come only from `palette::level_color` (app). Its test simulates protanopia, deuteranopia and tritanopia on the light and dark backgrounds, so keep it passing when you change a color.
+- Process Actions (ADR 0004): the rules are `check_action` in `crates/core/src/action.rs` (Critical Process blocked, SIGKILL needs confirmation, the rest runs on a click). An `ActionRequest` comes only from `check_action` or `Confirmation::confirm`, and runs only through `Monitor::run_action`, which keeps the result in `Monitor::last_action` (a Quit stays Waiting until a later Sample shows the Process gone, or Refused after `QUIT_WAIT`). In the app, a page asks with `process_actions::request` and emits `RunAction`; `MainWindow` is the only place that calls `run_action`. A new page with Process Actions (Ports, Diagnosis) implements `EventEmitter<RunAction>` and gets a subscription in `MainWindow`.
+- A Process is the same Process only with the same PID and PID version (`Process::is_same_process`). Never match, select or act on a Process by PID alone: PIDs are reused, and the PID version also changes when a Process runs another program.
 
 ## macOS gotchas
 
 - Per-Process data comes from libproc in `crates/app/src/platform/processes.rs`. Without root, `proc_listallpids`, `PROC_PIDT_SHORTBSDINFO` (name, user, parent) and `proc_pidpath` work for every Process; `proc_pid_rusage`, `PROC_PIDTASKINFO` and `PROC_PIDTBSDINFO` fail with EPERM for other users' Processes. EPERM becomes `Unavailable::NeedsHelper`.
 - libproc CPU times are Mach ticks, not nanoseconds: multiply by `mach_timebase_info` (125/3 on Apple Silicon).
 - `proc_pidpath(0)` fails with ESRCH: `kernel_task` has no executable file, so it is named by its short name.
-- Reading ~1,000 Processes costs about 10 ms per Sample, almost all of it kernel time inside libproc (measured with a C program too), so about 1% CPU at a 1-second rate. Paths and user names are cached per Process to keep it there. Sampling runs on the main thread.
+- Reading ~1,000 Processes costs about 10 ms per Sample, almost all of it kernel time inside libproc (measured with a C program too), so about 1% CPU at a 1-second rate. Paths are cached per PID version and user names per user ID to keep it there. Sampling runs on the main thread.
+- The PID version comes from `proc_pidinfo` flavor 17 (`PROC_PIDUNIQIDENTIFIERINFO`, private, struct `proc_uniqidentifierinfo`). It works for every Process without root and costs about 0.2 ms for all of them. The reader reads it before and after a Process's other details; if the two differ, the Process changed hands mid-read and its PID version is unavailable for that Sample.
+- Signals go through `proc_signal_with_audittoken` (`libproc.h`) with the PID in audit token slot 5 and the PID version in slot 7. The kernel checks both as it delivers the signal and returns the errno value: ESRCH when the PID version no longer matches, EPERM for another user's Process, EINVAL for signal 0. Plain `kill()` would race with PID reuse.
+- A Suspended Process has `pbsi_status == SSTOP` in its short BSD info. A Process that has ended but is not yet reaped (a zombie) has no short info, so it is not listed.
+- Host CPU ticks (`HOST_CPU_LOAD_INFO`) arrive in bursts, with gaps of up to about a second, so two Samples taken close together may measure no CPU load.
+- macOS kills a copy of one of its own programs (such as `/bin/sleep`) run from another folder until the copy is signed again with `codesign --force --sign -`.
 
 ## Build gotchas
 
@@ -47,4 +54,5 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Core tests drive the public API with `FakePlatform` replaying a Sample file (JSON Lines) from `crates/core/tests/fixtures/`. Record one on this Mac with `cargo run -p chibechi --example record_samples -- <file.jsonl> [count]`.
 - Every Sample field after `timestamp` is `#[serde(default)]`, so a missing field reads as `Unavailable::NotRecorded`. Keep new fields defaulted so old fixtures stay valid. The same goes for new `Process` fields.
 - Process tests build their Samples in code (`crates/core/tests/processes.rs`) instead of recording them: a recorded Process list holds the user's account name, Apps and home folder paths.
-- `crates/app/tests/live.rs` runs the same API against `MacPlatform`.
+- `crates/app/tests/live.rs` runs the same API against `MacPlatform`. Its Process Action tests act only on child Processes they start (the `Child` guard ends them on drop), never on other Processes.
+- `FakePlatform` records every Process Action it ran (`ran_actions()`, reached with `Monitor::platform()`) and refuses a target that is not in the newest replayed Sample, as the real Platform does.
