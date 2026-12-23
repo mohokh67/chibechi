@@ -74,7 +74,7 @@ fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
         .child(
             h_flex()
                 .gap_1()
-                .child(div().id("name").child(metric.name).tooltip(tooltip))
+                .child(div().id("name").child(metric.name).tooltip(tooltip.clone()))
                 .child(help(metric)),
         )
         .child(
@@ -89,9 +89,10 @@ fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
 
 /// A tooltip with one plain-words sentence, such as a metric's summary.
 pub fn plain_words_tooltip(
-    text: &'static str,
-) -> impl Fn(&mut Window, &mut App) -> AnyView + Copy + 'static {
-    move |window, cx| Tooltip::new(text).max_w(px(320.)).build(window, cx)
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + Clone + 'static {
+    let text = text.into();
+    move |window, cx| Tooltip::new(text.clone()).max_w(px(320.)).build(window, cx)
 }
 
 /// The "?" button, which opens the long plain-words explanation.

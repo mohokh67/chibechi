@@ -168,7 +168,9 @@ pub fn process_rows<'a>(
     let mut rows: Vec<&Process> = processes
         .iter()
         .filter(|process| {
-            Some(process.pid) == pid || process.name.to_lowercase().contains(&name_part)
+            search.is_empty()
+                || Some(process.pid) == pid
+                || process.name.to_lowercase().contains(&name_part)
         })
         .collect();
     rows.sort_by(|a, b| sort.cmp(a, b));
