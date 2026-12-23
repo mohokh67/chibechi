@@ -1,19 +1,15 @@
-use std::time::Duration;
-
-use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, UpdateRate};
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window, div, px,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme, h_flex,
+    ActiveTheme, Root, Theme, h_flex,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
     v_flex,
 };
 
 use crate::processes_page::ProcessesPage;
-use crate::{cpu_page, settings, version_check};
+use crate::{cpu_page, sampler, settings, version_check, windows};
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,67 +29,77 @@ impl Page {
     }
 }
 
-/// The main window: the sidebar and the page it selects.
+/// The main window: the sidebar and the page it selects. Closing it leaves
+/// ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
-    monitor: Monitor<MacPlatform>,
     page: Page,
     processes_page: Entity<ProcessesPage>,
-    update_rate: UpdateRate,
-    _sampling: Task<()>,
-    _settings_changed: Subscription,
+    _sample_taken: Subscription,
     _version_check_changed: Subscription,
 }
 
-impl MainWindow {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut monitor = Monitor::new(MacPlatform::new());
-        monitor.take_sample();
-        let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
-        processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
-        let update_rate = settings::get(cx).update_rate;
+/// Opens the main window, or brings it to the front when it is open.
+pub fn open(cx: &mut App) {
+    if windows::activate::<MainWindow>(cx) {
+        return;
+    }
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("ChiBeChi".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        // Follow the system dark or light appearance, now and whenever it
+        // changes.
+        Theme::sync_system_appearance(Some(window), cx);
+        window
+            .observe_window_appearance(|window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            })
+            .detach();
+        let main_window = cx.new(|cx| MainWindow::new(window, cx));
+        cx.new(|cx| Root::new(main_window, window, cx))
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = window.await {
+            eprintln!("ChiBeChi could not open its window: {error}");
+        }
+    })
+    .detach();
+    cx.activate(true);
+}
 
-        Self {
-            monitor,
+impl MainWindow {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
+        let mut main_window = Self {
             page: Page::Cpu,
             processes_page,
-            update_rate,
-            _sampling: Self::sample_every(update_rate.interval(), cx),
-            _settings_changed: settings::observe(cx, Self::settings_changed),
+            _sample_taken: sampler::observe(cx, Self::sample_taken),
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
-        }
+        };
+        main_window.sample_taken(cx);
+        main_window
     }
 
-    /// Takes a Sample every `interval` and redraws, until the task is dropped.
-    ///
-    /// This is the only place that sets how often ChiBeChi samples. While the
-    /// window is hidden (minimized, fully covered, ChiBeChi hidden, display
-    /// asleep), gpui requests no frames for it, so drawing stops but this
-    /// loop keeps sampling.
-    fn sample_every(interval: Duration, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(interval).await;
-                let updated = this.update(cx, |this, cx| {
-                    this.monitor.take_sample();
-                    this.processes_page
-                        .update(cx, |page, cx| page.show(this.monitor.processes(), cx));
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        })
+    fn sample_taken(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Processes {
+            self.show_processes(cx);
+        }
+        cx.notify();
     }
 
-    fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        let update_rate = settings::get(cx).update_rate;
-        if update_rate != self.update_rate {
-            self.update_rate = update_rate;
-            // Dropping the old task stops its loop.
-            self._sampling = Self::sample_every(update_rate.interval(), cx);
-            cx.notify();
-        }
+    /// Fills the Processes page with the newest Sample's Processes. Only the
+    /// page on show is kept up to date, because each update copies and sorts
+    /// every Process.
+    fn show_processes(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        self.processes_page
+            .update(cx, |page, cx| page.show(monitor.processes(), cx));
     }
 }
 
@@ -104,12 +110,16 @@ impl Render for MainWindow {
                 .active(page == self.page)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
+                    if page == Page::Processes {
+                        this.show_processes(cx);
+                    }
                     cx.notify();
                 }))
         }));
         let body = match self.page {
             Page::Cpu => {
-                cpu_page::render(&self.monitor, self.update_rate.interval(), cx).into_any_element()
+                let interval = settings::get(cx).update_rate.interval();
+                cpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
             }
             Page::Processes => self.processes_page.clone().into_any_element(),
         };
