@@ -57,6 +57,17 @@ pub struct Process {
     /// Whether the Process is Suspended: frozen in place until it is Resumed.
     #[serde(default)]
     pub suspended: Value<bool>,
+    /// The PID of the Process that started this one. When that Process
+    /// ends, macOS gives this one to launchd (PID 1), so the PID always
+    /// names a Process that runs at the moment of the Sample.
+    #[serde(default)]
+    pub parent_pid: Value<u32>,
+    /// The PID of the Process that macOS holds responsible for this one,
+    /// such as the App that started a helper or asked for an XPC service.
+    /// It is the Process's own PID when it is responsible for itself, as an
+    /// App is.
+    #[serde(default)]
+    pub responsible_pid: Value<u32>,
     /// CPU use since the previous Sample, where 100 is one core busy all the
     /// time. A Process that uses several cores at once goes above 100.
     #[serde(default)]

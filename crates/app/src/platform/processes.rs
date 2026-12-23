@@ -2,9 +2,10 @@
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version and the
-//! executable path for every Process; resource usage and task info (CPU time, memory, threads) only
-//! for the user's own Processes. For a Process of another user those calls
-//! fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR 0002).
+//! executable path for every Process; resource usage, task info (CPU time,
+//! memory, threads) and the responsible Process only for the user's own
+//! Processes. For a Process of another user those calls fail with EPERM,
+//! which ChiBeChi reports as "needs the Helper" (ADR 0002).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
@@ -52,6 +53,8 @@ struct Program {
     pid_version: Option<u32>,
     name: String,
     path: Value<String>,
+    /// macOS sets it when the Process starts, so it is read once too.
+    responsible_pid: Value<u32>,
 }
 
 impl ProcessReader {
@@ -136,6 +139,8 @@ impl ProcessReader {
                 user: self.user_name(info.pbsi_uid),
                 path: program.path.clone(),
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
+                parent_pid: Value::Available(info.pbsi_ppid),
+                responsible_pid: program.responsible_pid.clone(),
                 cpu_percent,
                 memory_bytes,
                 threads,
@@ -189,6 +194,7 @@ impl Program {
             pid_version: None,
             name,
             path,
+            responsible_pid: responsible_pid(pid),
         }
     }
 }
@@ -250,7 +256,7 @@ struct UniqueIdentifierInfo {
 
 /// The PID version: macOS changes it when it gives the PID to a new Process,
 /// and when the Process runs another program (`exec`).
-fn pid_version(pid: u32) -> Value<u32> {
+pub(super) fn pid_version(pid: u32) -> Value<u32> {
     // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
     let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
     match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
@@ -272,6 +278,23 @@ fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
             Value::Unavailable(reason)
         }
         _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
+    }
+}
+
+unsafe extern "C" {
+    /// The PID of the Process that macOS holds responsible for `pid`, or -1
+    /// with `errno` set. Private, in libSystem; Activity Monitor uses it too.
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+/// The PID of the Process that macOS holds responsible for `pid`: the App
+/// that started it or asked for it, or `pid` itself.
+fn responsible_pid(pid: u32) -> Value<u32> {
+    // SAFETY: no preconditions; it only reads the PID.
+    let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid as libc::pid_t) };
+    match u32::try_from(responsible) {
+        Ok(responsible) => Value::Available(responsible),
+        Err(_) => Value::Unavailable(os_error("responsibility_get_pid_responsible_for_pid")),
     }
 }
 

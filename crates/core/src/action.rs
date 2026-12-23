@@ -5,7 +5,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::{Process, Timestamp};
+use crate::{App, Process, Subject, Timestamp};
 
 /// How long ChiBeChi waits for a Process to end after Quit before it reports
 /// that the Process refused. Measured with Sample timestamps.
@@ -267,18 +267,18 @@ pub enum ActionCheck {
 }
 
 /// A Process Action that the rules allow, ready to run on the user's click.
-/// Only [`check_action`] and [`Confirmation::confirm`] make one, so no action
-/// can skip its confirmation or a block.
+/// Only [`check_action`], [`check_app_action`] and [`Confirmation::confirm`]
+/// make one, so no action can skip its confirmation or a block.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionRequest {
-    process: Process,
+    subject: Subject,
     action: ProcessAction,
 }
 
 impl ActionRequest {
-    /// The Process to act on, as the user saw it.
-    pub fn process(&self) -> &Process {
-        &self.process
+    /// The Process or App to act on, as the user saw it.
+    pub fn subject(&self) -> &Subject {
+        &self.subject
     }
 
     pub fn action(&self) -> ProcessAction {
@@ -295,7 +295,7 @@ pub struct Confirmation {
 impl Confirmation {
     /// The question to ask, such as "Force Kill cargo (PID 4096)?".
     pub fn question(&self) -> String {
-        let who = who(&self.request.process);
+        let who = who(&self.request.subject);
         match self.request.action {
             ProcessAction::SendSignal(signal) => format!("Send {} to {who}?", signal.name()),
             action => format!("{} {who}?", action.name()),
@@ -326,17 +326,41 @@ impl Confirmation {
 /// Send Signal with SIGKILL, need confirmation, because the Process loses any
 /// work it has not saved.
 pub fn check_action(process: &Process, action: ProcessAction) -> ActionCheck {
-    if is_critical(process) {
+    check(Subject::Process(process.clone()), action)
+}
+
+/// Whether `action` on every Process of `app` runs at once, needs the user's
+/// confirmation first, or is blocked, by the same rules as [`check_action`].
+/// One confirmation covers every Process of the App.
+///
+/// Quit asks the App to quit the way Cmd-Q does, so it is blocked when
+/// ChiBeChi cannot tell which of its Processes is the App itself. Every other
+/// action goes to each of its Processes.
+pub fn check_app_action(app: &App, action: ProcessAction) -> ActionCheck {
+    check(Subject::App(app.clone()), action)
+}
+
+fn check(subject: Subject, action: ProcessAction) -> ActionCheck {
+    if let Some(critical) = subject.processes().iter().find(|process| is_critical(process)) {
+        let who = match &subject {
+            Subject::App(app) => format!("{} has a Critical Process, {}.", app.name, critical.name),
+            Subject::Process(_) => format!("{} is a Critical Process.", critical.name),
+        };
         return ActionCheck::Blocked(format!(
-            "{} is a Critical Process. Any Process Action on it could crash the Mac, so \
-             ChiBeChi blocks them all.",
-            process.name
+            "{who} Any Process Action on it could crash the Mac, so ChiBeChi blocks them all."
         ));
     }
-    let request = ActionRequest {
-        process: process.clone(),
-        action,
-    };
+    if let Subject::App(app) = &subject
+        && action == ProcessAction::Quit
+        && app.main_processes().next().is_none()
+    {
+        return ActionCheck::Blocked(format!(
+            "ChiBeChi cannot tell which Process of {0} is the App itself, so it cannot ask {0} \
+             to quit the way Cmd-Q does. Quit its Processes one by one instead.",
+            app.name
+        ));
+    }
+    let request = ActionRequest { subject, action };
     if action.signal() == Signal::SIGKILL {
         ActionCheck::NeedsConfirmation(Confirmation { request })
     } else {
@@ -355,22 +379,48 @@ fn is_critical(process: &Process) -> bool {
 pub enum ActionResult {
     /// The action took effect.
     Done,
-    /// ChiBeChi asked the Process to quit and is waiting for it to end.
+    /// ChiBeChi asked the Process or App to quit and is waiting for it to
+    /// end.
     Waiting,
-    /// The Process is still running [`QUIT_WAIT`] after Quit.
+    /// The Process or App is still running [`QUIT_WAIT`] after Quit.
     Refused,
     /// Nothing was sent, for this reason.
     Failed(ActionError),
+    /// The action reached some Processes of an App, but not `failed` of
+    /// them, for the reason `error` (the first one).
+    PartlyDone { failed: usize, error: ActionError },
 }
 
 impl ActionResult {
-    /// The result in one word, such as "Done".
+    /// The result in a word or two, such as "Done".
     pub fn name(&self) -> &'static str {
         match self {
             ActionResult::Done => "Done",
             ActionResult::Waiting => "Waiting",
             ActionResult::Refused => "Refused",
             ActionResult::Failed(_) => "Failed",
+            ActionResult::PartlyDone { .. } => "Partly done",
+        }
+    }
+
+    /// The result of `action`, from what the Platform answered for each
+    /// Process it went to. A Process of an App that has ended since the
+    /// Sample is no failure: it is gone, so the action no longer concerns it.
+    pub(crate) fn of(action: ProcessAction, outcomes: &[Result<(), ActionError>]) -> Self {
+        let reached = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+        let mut failures = outcomes
+            .iter()
+            .filter_map(|outcome| outcome.clone().err())
+            .filter(|error| *error != ActionError::Ended);
+        match (reached, failures.next()) {
+            (0, None) => ActionResult::Failed(ActionError::Ended),
+            (0, Some(error)) => ActionResult::Failed(error),
+            (_, None) if action == ProcessAction::Quit => ActionResult::Waiting,
+            (_, None) => ActionResult::Done,
+            (_, Some(error)) => ActionResult::PartlyDone {
+                failed: 1 + failures.count(),
+                error,
+            },
         }
     }
 }
@@ -412,8 +462,8 @@ impl std::error::Error for ActionError {}
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActionReport {
     pub action: ProcessAction,
-    /// The Process as the user saw it when they acted.
-    pub process: Process,
+    /// The Process or App as the user saw it when they acted.
+    pub subject: Subject,
     pub result: ActionResult,
     /// The newest Sample's timestamp when ChiBeChi sent the action.
     sent_at: Option<Timestamp>,
@@ -427,7 +477,7 @@ impl ActionReport {
     ) -> Self {
         Self {
             action: request.action,
-            process: request.process,
+            subject: request.subject,
             result,
             sent_at,
         }
@@ -436,8 +486,20 @@ impl ActionReport {
     /// The result as the user reads it, such as "Suspended cargo (PID 4096).
     /// Resume it to let it run again."
     pub fn text(&self) -> String {
-        let who = who(&self.process);
+        let who = who(&self.subject);
         match (&self.result, self.action) {
+            (ActionResult::PartlyDone { failed, error }, action) => {
+                let what = match action {
+                    ProcessAction::SendSignal(signal) => format!("send {} to", signal.name()),
+                    action => action.name().to_owned(),
+                };
+                format!(
+                    "Could not {what} {failed} of the {} Processes of {}: {error}. It reached \
+                     the others.",
+                    self.subject.processes().len(),
+                    subject_name(&self.subject),
+                )
+            }
             (ActionResult::Failed(error), ProcessAction::SendSignal(signal)) => format!(
                 "Could not send {} to {who}: {error}. Nothing was sent.",
                 signal.name()
@@ -464,15 +526,15 @@ impl ActionReport {
     }
 
     /// Follows a Quit with the Processes of a newer Sample taken at `now`: it
-    /// is done once the Process is gone, and refused while it still runs
-    /// [`QUIT_WAIT`] after ChiBeChi sent it.
+    /// is done once every Process it asked is gone, and refused while one
+    /// still runs [`QUIT_WAIT`] after ChiBeChi sent it.
     pub(crate) fn follow(&mut self, processes: &[Process], now: Timestamp) {
         if !matches!(self.result, ActionResult::Waiting | ActionResult::Refused) {
             return;
         }
-        let running = processes
-            .iter()
-            .any(|process| process.is_same_process(&self.process));
+        let running = targets(&self.subject, self.action)
+            .into_iter()
+            .any(|asked| processes.iter().any(|process| process.is_same_process(asked)));
         if !running {
             self.result = ActionResult::Done;
         } else if self
@@ -484,7 +546,32 @@ impl ActionReport {
     }
 }
 
-/// How a message names a Process: "cargo (PID 4096)".
-fn who(process: &Process) -> String {
-    format!("{} (PID {})", process.name, process.pid)
+/// The Processes that `action` on `subject` goes to: the one Process, or
+/// every Process of the App. Quit on an App goes only to the App itself,
+/// which asks its helpers to end, as Cmd-Q does.
+pub(crate) fn targets(subject: &Subject, action: ProcessAction) -> Vec<&Process> {
+    match subject {
+        Subject::App(app) if action == ProcessAction::Quit => app.main_processes().collect(),
+        subject => subject.processes().iter().collect(),
+    }
+}
+
+/// How a message names a Process or App: "cargo (PID 4096)", or "Safari (3
+/// Processes)".
+fn who(subject: &Subject) -> String {
+    match subject {
+        Subject::App(app) => match app.processes.len() {
+            1 => format!("{} (1 Process)", app.name),
+            count => format!("{} ({count} Processes)", app.name),
+        },
+        Subject::Process(process) => format!("{} (PID {})", process.name, process.pid),
+    }
+}
+
+/// The name of a Process or App, such as "cargo" or "Safari".
+fn subject_name(subject: &Subject) -> &str {
+    match subject {
+        Subject::App(app) => &app.name,
+        Subject::Process(process) => &process.name,
+    }
 }

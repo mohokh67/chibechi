@@ -3,7 +3,8 @@
 //! selected Process.
 
 use chibechi_core::{
-    ActionReport, Process, ProcessColumn, ProcessSort, SortOrder, Unavailable, Value, process_rows,
+    ActionReport, Process, ProcessColumn, ProcessSort, SortOrder, Subject, Unavailable, Value,
+    process_rows,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
@@ -95,8 +96,11 @@ impl Render for ProcessesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let table = self.table.read(cx);
         let rows = table.delegate();
-        let selected = table.selected_row().and_then(|row| rows.rows.get(row));
-        let action_bar = process_actions::action_bar(selected, &cx.weak_entity(), cx);
+        let selected = table
+            .selected_row()
+            .and_then(|row| rows.rows.get(row))
+            .map(|process| Subject::Process(process.clone()));
+        let action_bar = process_actions::action_bar(selected.as_ref(), &cx.weak_entity(), cx);
         let (count, body) = match &rows.processes {
             Ok(processes) => {
                 let count = if rows.search.trim().is_empty() {

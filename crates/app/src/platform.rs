@@ -80,6 +80,10 @@ impl Platform for MacPlatform {
     ) -> Result<(), ActionError> {
         actions::run(target, action)
     }
+
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
+        actions::quit_app(target)
+    }
 }
 
 /// Time all cores together have spent in each CPU state since boot, in

@@ -13,3 +13,5 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 libc = "0.2"
 mach2 = "0.6"
+objc2 = "0.6"
+objc2-app-kit = "0.3"
