@@ -10,7 +10,10 @@ use chibechi_core::{
     ActionCheck, ActionReport, ActionRequest, ActionResult, Confirmation, Process, ProcessAction,
     Signal, check_action,
 };
-use gpui::{App, EventEmitter, IntoElement, ParentElement, Styled, WeakEntity, Window, div, px};
+use gpui::{
+    App, EventEmitter, IntoElement, ParentElement, Styled, WeakEntity, Window, div,
+    prelude::FluentBuilder, px,
+};
 use gpui_component::{
     ActiveTheme, Disableable, Sizable, StyledExt, WindowExt,
     button::{Button, ButtonVariant, ButtonVariants},
@@ -88,21 +91,14 @@ pub fn action_bar<T: EventEmitter<RunAction>>(
     page: &WeakEntity<T>,
     cx: &App,
 ) -> impl IntoElement + use<T> {
+    // Why `action` on the selected Process is blocked, if it is.
+    let blocked = |action: ProcessAction| match check_action(selected?, action) {
+        ActionCheck::Blocked(reason) => Some(reason),
+        _ => None,
+    };
     // The Process to act on with `action`, unless nothing is selected or the
     // action is blocked.
-    let allowed = |action: ProcessAction| {
-        selected
-            .filter(|process| !matches!(check_action(process, action), ActionCheck::Blocked(_)))
-            .cloned()
-    };
-    let blocked = selected.and_then(|process| {
-        BUTTONS
-            .into_iter()
-            .find_map(|action| match check_action(process, action) {
-                ActionCheck::Blocked(reason) => Some(reason),
-                _ => None,
-            })
-    });
+    let allowed = |action: ProcessAction| selected.filter(|_| blocked(action).is_none()).cloned();
 
     let buttons = BUTTONS.map(|action| {
         let process = allowed(action);
@@ -110,11 +106,7 @@ pub fn action_bar<T: EventEmitter<RunAction>>(
         Button::new(action.name())
             .label(action.name())
             .small()
-            .with_variant(if action == ProcessAction::ForceKill {
-                ButtonVariant::Danger
-            } else {
-                ButtonVariant::Default
-            })
+            .when(action == ProcessAction::ForceKill, ButtonVariants::danger)
             .tooltip(action.summary())
             .disabled(process.is_none())
             .on_click(move |_, window, cx| {
@@ -124,6 +116,8 @@ pub fn action_bar<T: EventEmitter<RunAction>>(
             })
     });
     let send_signal = {
+        // A block depends on the Process, not the signal, so one signal
+        // stands for them all.
         let action = ProcessAction::SendSignal(Signal::SIGHUP);
         let process = allowed(action);
         let page = page.clone();
@@ -148,7 +142,7 @@ pub fn action_bar<T: EventEmitter<RunAction>>(
         .items_end()
         .gap_1()
         .child(h_flex().gap_2().children(buttons).child(send_signal))
-        .children(blocked.map(|reason| {
+        .children(BUTTONS.into_iter().find_map(blocked).map(|reason| {
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
