@@ -41,6 +41,12 @@ pub struct Cpu {
 pub struct Process {
     /// The Process ID: unique among the Processes running at one moment.
     pub pid: u32,
+    /// Tells this Process apart from every other Process that had the same
+    /// PID. macOS changes it when it gives the PID to a new Process, and when
+    /// the Process starts running another program. A Process Action names
+    /// the PID and this number, so it never reaches another Process.
+    #[serde(default)]
+    pub pid_version: Value<u32>,
     /// The name of the program, such as "Safari" or "kernel_task".
     pub name: String,
     /// The user account the Process runs as, such as "root".
@@ -48,6 +54,9 @@ pub struct Process {
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,
+    /// Whether the Process is Suspended: frozen in place until it is Resumed.
+    #[serde(default)]
+    pub suspended: Value<bool>,
     /// CPU use since the previous Sample, where 100 is one core busy all the
     /// time. A Process that uses several cores at once goes above 100.
     #[serde(default)]
