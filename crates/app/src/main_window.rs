@@ -3,7 +3,8 @@ use std::time::Duration;
 use chibechi::platform::MacPlatform;
 use chibechi_core::Monitor;
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Task, Window, div, px,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, h_flex,
@@ -11,6 +12,7 @@ use gpui_component::{
 };
 
 use crate::cpu_page;
+use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 
 /// How often ChiBeChi takes a Sample.
@@ -40,6 +42,7 @@ pub struct MainWindow {
     page: Page,
     processes_page: Entity<ProcessesPage>,
     _sampling: Task<()>,
+    _run_actions: Subscription,
 }
 
 impl MainWindow {
@@ -54,8 +57,10 @@ impl MainWindow {
                 cx.background_executor().timer(SAMPLE_INTERVAL).await;
                 let updated = this.update(cx, |this, cx| {
                     this.monitor.take_sample();
-                    this.processes_page
-                        .update(cx, |page, cx| page.show(this.monitor.processes(), cx));
+                    this.processes_page.update(cx, |page, cx| {
+                        page.show(this.monitor.processes(), cx);
+                        page.show_last_action(this.monitor.last_action(), cx);
+                    });
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -64,11 +69,18 @@ impl MainWindow {
             }
         });
 
+        // The only place a Process Action runs: after the user clicked it.
+        let run_actions = cx.subscribe(&processes_page, |this, page, RunAction(request), cx| {
+            let report = this.monitor.run_action(request.clone());
+            page.update(cx, |page, cx| page.show_last_action(Some(report), cx));
+        });
+
         Self {
             monitor,
             page: Page::Cpu,
             processes_page,
             _sampling: sampling,
+            _run_actions: run_actions,
         }
     }
 }
