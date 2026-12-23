@@ -223,9 +223,11 @@ pub struct TopProcesses<'a> {
 /// A Process whose use is unavailable is never ranked as if it used 0; it is
 /// counted in [`TopProcesses::unranked`] instead.
 pub fn top_processes(processes: &[Process], resource: Resource, count: usize) -> TopProcesses<'_> {
-    let (mut ranked, unranked): (Vec<&Process>, Vec<&Process>) = processes
+    let mut ranked: Vec<&Process> = processes
         .iter()
-        .partition(|process| resource.value(process).available().is_some());
+        .filter(|process| resource.value(process).available().is_some())
+        .collect();
+    let unranked = processes.len() - ranked.len();
     let sort = ProcessSort {
         column: resource.column(),
         order: SortOrder::Descending,
@@ -234,6 +236,6 @@ pub fn top_processes(processes: &[Process], resource: Resource, count: usize) ->
     ranked.truncate(count);
     TopProcesses {
         processes: ranked,
-        unranked: unranked.len(),
+        unranked,
     }
 }
