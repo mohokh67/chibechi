@@ -352,6 +352,19 @@ fn suspend_resume_and_send_signal_say_what_they_did() {
 }
 
 #[test]
+fn a_process_is_the_same_only_with_the_same_pid_and_pid_version() {
+    let mut busier_cargo = cargo();
+    busier_cargo.cpu_percent = Value::Available(90.0);
+    let mut unidentified_cargo = cargo();
+    unidentified_cargo.pid_version = Value::default();
+
+    assert!(cargo().is_same_process(&busier_cargo));
+    assert!(!cargo().is_same_process(&process(4096, 9, "cargo")));
+    assert!(!cargo().is_same_process(&process(4097, 7, "cargo")));
+    assert!(!unidentified_cargo.is_same_process(&unidentified_cargo));
+}
+
+#[test]
 fn taking_samples_never_runs_a_process_action() {
     let mut monitor = monitor_with(vec![vec![cargo()]; 5]);
     for _ in 1..5 {

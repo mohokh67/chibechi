@@ -5,7 +5,7 @@
 use std::fmt;
 use std::time::Duration;
 
-use crate::{Process, Timestamp, Value};
+use crate::{Process, Timestamp};
 
 /// How long ChiBeChi waits for a Process to end after Quit before it reports
 /// that the Process refused. Measured with Sample timestamps.
@@ -239,13 +239,19 @@ impl ActionTarget {
     /// The target for `process`, or `None` when its Sample has no PID
     /// version, so ChiBeChi cannot name exactly that Process.
     pub(crate) fn of(process: &Process) -> Option<Self> {
-        match process.pid_version {
-            Value::Available(pid_version) => Some(Self {
-                pid: process.pid,
-                pid_version,
-            }),
-            Value::Unavailable(_) => None,
-        }
+        process.pid_version.available().map(|&pid_version| Self {
+            pid: process.pid,
+            pid_version,
+        })
+    }
+}
+
+impl Process {
+    /// Whether `other`, maybe from another Sample, is this very Process: it
+    /// has the same PID and the same PID version. Without a PID version
+    /// ChiBeChi cannot be sure, so the answer is no.
+    pub fn is_same_process(&self, other: &Process) -> bool {
+        ActionTarget::of(self).is_some_and(|target| ActionTarget::of(other) == Some(target))
     }
 }
 
@@ -464,10 +470,9 @@ impl ActionReport {
         if !matches!(self.result, ActionResult::Waiting | ActionResult::Refused) {
             return;
         }
-        let target = ActionTarget::of(&self.process);
         let running = processes
             .iter()
-            .any(|process| ActionTarget::of(process) == target);
+            .any(|process| process.is_same_process(&self.process));
         if !running {
             self.result = ActionResult::Done;
         } else if self

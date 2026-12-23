@@ -173,17 +173,16 @@ impl Default for ProcessTable {
 }
 
 /// Changes what the table shows with `change`, then keeps the selection on
-/// the same Process, wherever its row moves, while it is still shown.
+/// the same Process, wherever its row moves, while it is still shown. The
+/// action bar acts on the selection, so a new Process that got the same PID
+/// is never selected in its place.
 fn update_rows(
     table: &mut TableState<ProcessTable>,
     cx: &mut Context<TableState<ProcessTable>>,
     change: impl FnOnce(&mut ProcessTable),
 ) {
     let rows = &table.delegate().rows;
-    let selected = table
-        .selected_row()
-        .and_then(|row| rows.get(row))
-        .map(|process| process.pid);
+    let selected = table.selected_row().and_then(|row| rows.get(row)).cloned();
 
     let delegate = table.delegate_mut();
     change(delegate);
@@ -195,12 +194,12 @@ fn update_rows(
         Err(_) => Vec::new(),
     };
 
-    if let Some(pid) = selected {
+    if let Some(selected) = selected {
         match table
             .delegate()
             .rows
             .iter()
-            .position(|process| process.pid == pid)
+            .position(|process| process.is_same_process(&selected))
         {
             Some(row) => table.set_selected_row(row, cx),
             None => table.clear_selection(cx),
