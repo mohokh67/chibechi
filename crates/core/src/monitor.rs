@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::{Platform, Process, Sample, Timestamp, Unavailable, Value};
+use crate::{History, HistoryError, Platform, Process, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -57,9 +57,14 @@ pub struct Point {
     pub value: Value<f64>,
 }
 
-/// Takes Samples from the Platform and answers chart and Process queries.
+/// Takes Samples from the Platform, records them to History, and answers
+/// chart and Process queries.
 pub struct Monitor<P> {
     platform: P,
+    /// Where each Sample is recorded, if anywhere.
+    history: Option<History>,
+    /// Why the newest Sample could not be recorded to History, if it could not.
+    history_error: Option<HistoryError>,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
     /// their Processes.
     live: VecDeque<Sample>,
@@ -69,17 +74,31 @@ pub struct Monitor<P> {
 }
 
 impl<P: Platform> Monitor<P> {
+    /// A Monitor that keeps Samples in memory only.
     pub fn new(platform: P) -> Self {
         Self {
             platform,
+            history: None,
+            history_error: None,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
         }
     }
 
-    /// Takes a new Sample from the Platform.
+    /// A Monitor that also records every Sample it takes to `history`.
+    pub fn with_history(platform: P, history: History) -> Self {
+        Self {
+            history: Some(history),
+            ..Self::new(platform)
+        }
+    }
+
+    /// Takes a new Sample from the Platform, and records it to History.
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
+        if let Some(history) = &mut self.history {
+            self.history_error = history.record(&newest).err();
+        }
         self.processes = std::mem::take(&mut newest.processes);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
@@ -100,6 +119,16 @@ impl<P: Platform> Monitor<P> {
             Value::Available(processes) => Ok(processes),
             Value::Unavailable(reason) => Err(reason.clone()),
         }
+    }
+
+    /// The History this Monitor records to, if any.
+    pub fn history(&self) -> Option<&History> {
+        self.history.as_ref()
+    }
+
+    /// Why the newest Sample could not be recorded to History, if it could not.
+    pub fn history_error(&self) -> Option<&HistoryError> {
+        self.history_error.as_ref()
     }
 
     fn series(

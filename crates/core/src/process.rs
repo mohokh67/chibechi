@@ -185,6 +185,9 @@ pub enum Resource {
 }
 
 impl Resource {
+    /// Every resource.
+    pub const ALL: [Resource; 2] = [Resource::Cpu, Resource::Memory];
+
     /// The Metric of one Process's use of this resource.
     pub fn metric(self) -> &'static Metric {
         match self {

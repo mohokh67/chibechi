@@ -71,6 +71,15 @@ impl Timestamp {
     pub fn duration_since(self, earlier: Timestamp) -> Duration {
         Duration::from_millis(self.0.saturating_sub(earlier.0))
     }
+
+    /// Milliseconds since the Unix epoch.
+    pub(crate) fn millis(self) -> u64 {
+        self.0
+    }
+
+    pub(crate) fn from_millis(millis: u64) -> Self {
+        Self(millis)
+    }
 }
 
 impl From<SystemTime> for Timestamp {
