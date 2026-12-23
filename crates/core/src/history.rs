@@ -136,10 +136,8 @@ impl History {
         match &mut self.minute {
             Some(minute) if minute.start == minute_start => minute.add(sample),
             _ => {
-                let finished = self
-                    .minute
-                    .replace(MinuteAverages::new(minute_start, sample));
-                if let Some(finished) = finished {
+                let new_minute = MinuteAverages::new(minute_start, sample);
+                if let Some(finished) = self.minute.replace(new_minute) {
                     let finished_start = finished.start;
                     save_minute(&transaction, finished)?;
                     delete_old_data(&transaction, now)?;

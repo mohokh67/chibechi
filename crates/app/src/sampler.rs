@@ -2,6 +2,7 @@
 //! for as long as ChiBeChi runs, with or without a window. The Sample is taken
 //! on a background thread, so the UI never waits for macOS.
 
+use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -120,14 +121,16 @@ impl Sampler {
 /// open, one that keeps Samples in memory only.
 fn open_monitor() -> Monitor<MacPlatform> {
     let platform = MacPlatform::new();
-    let history = support_folder::prepare(HISTORY_FILE)
-        .map_err(|error| error.to_string())
-        .and_then(|path| History::open(&path, HISTORY_SIZE_CAP).map_err(|error| error.to_string()));
-    match history {
+    match open_history() {
         Ok(history) => Monitor::with_history(platform, history),
         Err(error) => {
             eprintln!("ChiBeChi could not open its History, so it saves no Samples: {error}");
             Monitor::new(platform)
         }
     }
+}
+
+fn open_history() -> Result<History, Box<dyn Error>> {
+    let path = support_folder::prepare(HISTORY_FILE)?;
+    Ok(History::open(&path, HISTORY_SIZE_CAP)?)
 }
