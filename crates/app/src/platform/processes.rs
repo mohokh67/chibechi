@@ -43,10 +43,13 @@ struct Started {
 }
 
 /// What a Process runs. It stays the same until the Process runs another
-/// program (`exec`), which also changes its short name, so ChiBeChi looks it
-/// up again only then.
+/// program (`exec`), which changes its PID version, so ChiBeChi looks it up
+/// again only then. A short name is no key: two programs can share its 16
+/// characters.
 struct Program {
-    short_name: [c_char; libc::MAXCOMLEN],
+    /// The PID version the program was read under, or `None` when ChiBeChi
+    /// could not be sure which Process it read.
+    pid_version: Option<u32>,
     name: String,
     path: Value<String>,
 }
@@ -85,12 +88,22 @@ impl ProcessReader {
         let mut programs = HashMap::with_capacity(pids.len());
         let mut processes = Vec::with_capacity(pids.len());
         for pid in pids {
+            // Read before and after the other details. If the PID went to a
+            // new Process, or the Process ran another program, in between,
+            // the two reads differ.
+            let version_before = pid_version(pid);
             // A Process with no short info has ended since the list was made.
             let Some(info) = short_info(pid) else {
                 continue;
             };
-            let program = match self.programs.remove(&pid) {
-                Some(program) if program.short_name == info.pbsi_comm => program,
+            let mut program = match self.programs.remove(&pid) {
+                Some(program)
+                    if version_before
+                        .available()
+                        .is_some_and(|&version| program.pid_version == Some(version)) =>
+                {
+                    program
+                }
                 _ => Program::look_up(pid, info.pbsi_comm),
             };
             let (cpu_percent, memory_bytes, threads) = match Usage::read(pid) {
@@ -112,11 +125,13 @@ impl ProcessReader {
                     Value::Unavailable(reason),
                 ),
             };
+            // Read on every Sample, never cached: a Process Action names its
+            // Process with it.
+            let pid_version = same_version(version_before, pid_version(pid));
+            program.pid_version = pid_version.available().copied();
             processes.push(Process {
                 pid,
-                // Read on every Sample, never cached: a Process Action names
-                // its Process with it.
-                pid_version: pid_version(pid),
+                pid_version,
                 name: program.name.clone(),
                 user: self.user_name(info.pbsi_uid),
                 path: program.path.clone(),
@@ -171,7 +186,7 @@ impl Program {
         }
         .unwrap_or_else(|| c_string(&short_name));
         Self {
-            short_name,
+            pid_version: None,
             name,
             path,
         }
@@ -242,6 +257,21 @@ fn pid_version(pid: u32) -> Value<u32> {
         // The kernel keeps it as a C int, but audit tokens carry it unsigned.
         Ok(()) => Value::Available(info.id_version as u32),
         Err(reason) => Value::Unavailable(reason),
+    }
+}
+
+/// The PID version, when the reads `before` and `after` a Process's other
+/// details agree, so every detail belongs to that one Process. Otherwise a
+/// Process Action cannot name it until the next Sample.
+fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
+    match (before, after) {
+        (Value::Available(before), Value::Available(after)) if before == after => {
+            Value::Available(before)
+        }
+        (Value::Unavailable(reason), _) | (_, Value::Unavailable(reason)) => {
+            Value::Unavailable(reason)
+        }
+        _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
     }
 }
 

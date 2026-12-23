@@ -272,3 +272,48 @@ fn a_process_action_never_reaches_a_process_once_it_runs_another_program() {
     );
     assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
 }
+
+#[test]
+fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
+    // macOS keeps only the first 16 characters of a program's name as its
+    // short name, so these two programs share one.
+    let folder = std::env::temp_dir().join(format!("chibechi-live-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // The path macOS gives, without links such as /var to /private/var.
+    let folder = folder.canonicalize().unwrap();
+    let first = folder.join("chibechi-program-first");
+    let second = folder.join("chibechi-program-second");
+    std::fs::copy("/bin/sh", &first).unwrap();
+    std::fs::copy("/bin/sleep", &second).unwrap();
+    // macOS runs a copy of its own program only once it is signed again.
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .args([&first, &second])
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+
+    let mut child = Child::start(
+        Command::new(&first)
+            .arg("-c")
+            .arg(format!("read line; exec {} 60", second.display()))
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let before = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(before.name, "chibechi-program-first");
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let after = wait_for(&mut monitor, pid, |process| {
+        process.pid_version != before.pid_version
+    });
+
+    assert_eq!(after.name, "chibechi-program-second");
+    assert_eq!(
+        after.path,
+        Value::Available(second.to_string_lossy().into_owned())
+    );
+    drop(child);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
