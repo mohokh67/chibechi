@@ -3,7 +3,11 @@ mod main_window;
 mod metric_view;
 mod palette;
 mod processes_page;
+mod settings;
+mod settings_window;
+mod support_folder;
 mod top_list;
+mod version_check;
 
 use gpui::{
     App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
@@ -13,17 +17,27 @@ use gpui_component::{Root, Theme};
 
 use crate::main_window::MainWindow;
 
-actions!(chibechi, [Quit]);
+actions!(chibechi, [Quit, OpenSettings]);
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         gpui_component::init(cx);
+        settings::init(cx);
+        version_check::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));
+        cx.bind_keys([
+            KeyBinding::new("cmd-q", Quit, None),
+            KeyBinding::new("cmd-,", OpenSettings, None),
+        ]);
         cx.set_menus([Menu {
             name: "ChiBeChi".into(),
-            items: vec![MenuItem::action("Quit ChiBeChi", Quit)],
+            items: vec![
+                MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit ChiBeChi", Quit),
+            ],
             disabled: false,
         }]);
         // Until ChiBeChi records History in the background, closing the
