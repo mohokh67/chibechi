@@ -1,5 +1,3 @@
-use std::any::TypeId;
-
 use chibechi_core::UpdateRate;
 use gpui::{
     App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
@@ -7,9 +5,10 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
 
-use crate::settings;
+use crate::{settings, windows};
 
-/// The settings window: the update rate and the version check.
+/// The settings window: the update rate, the version check and open at
+/// login.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -24,14 +23,7 @@ impl SettingsWindow {
 
 /// Opens the settings window, or brings it to the front when it is open.
 pub fn open(cx: &mut App) {
-    let open_window = cx.windows().into_iter().find_map(|window| {
-        let root = window.downcast::<Root>()?;
-        let view_type = root.read(cx).ok()?.view().entity_type();
-        (view_type == TypeId::of::<SettingsWindow>()).then_some(root)
-    });
-    if let Some(root) = open_window {
-        root.update(cx, |_, window, _| window.activate_window())
-            .ok();
+    if windows::activate::<SettingsWindow>(cx) {
         return;
     }
 
@@ -40,7 +32,7 @@ pub fn open(cx: &mut App) {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(440.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(600.)), cx)),
         is_resizable: false,
         ..Default::default()
     };
@@ -108,6 +100,26 @@ impl Render for SettingsWindow {
                          a notice with a link. It never downloads or installs anything, and \
                          it sends no data about you or your Mac. With this off, ChiBeChi \
                          makes no network requests.",
+                    ),
+            )
+            .child(div().pt_3().font_semibold().child("History"))
+            .child(
+                Switch::new("open-at-login")
+                    .label("Open at login (hidden)")
+                    .checked(current.open_at_login)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.open_at_login = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "ChiBeChi saves History only while it runs. Closing its window \
+                         keeps it running and recording; Cmd-Q stops it. With this on, \
+                         ChiBeChi starts without a window when you log in, so History \
+                         starts then. Click its Dock icon to see the window.",
                     ),
             )
     }
