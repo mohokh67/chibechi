@@ -3,6 +3,8 @@
 //! nothing is installed. Each test checks what the app gets back.
 
 use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
 
 use crate::client::{Client, ClientError};
 use crate::config::{APP_IDENTIFIER, HELPER_IDENTIFIER};
@@ -99,4 +101,25 @@ fn refuses_a_request_that_breaks_a_rule() {
         app.read_usage(&[1, 1]),
         Err(ClientError::Protocol(ProtocolError::RepeatedPid { pid: 1 }))
     );
+}
+
+#[test]
+fn the_helper_is_idle_once_its_last_caller_leaves() {
+    let (idle, idle_events) = mpsc::channel();
+    let listener = Connection::anonymous_listener();
+    serve(listener.get(), this_program(), move || {
+        let _ = idle.send(());
+    });
+    let mut app = Client::of(Connection::to_listener(&listener), this_program());
+
+    app.read_usage(&[std::process::id()]).unwrap();
+    assert!(
+        idle_events.try_recv().is_err(),
+        "idle with a caller connected"
+    );
+
+    drop(app);
+    idle_events
+        .recv_timeout(Duration::from_secs(2))
+        .expect("idle once the caller left");
 }

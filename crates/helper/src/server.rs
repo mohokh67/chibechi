@@ -3,6 +3,8 @@
 
 use std::ffi::{CStr, CString};
 use std::process;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::HELPER_IDENTIFIER;
 use crate::libproc;
@@ -15,9 +17,11 @@ pub(crate) const REQUEST_KEY: &CStr = c"request";
 /// The key of the reply data in a reply.
 pub(crate) const REPLY_KEY: &CStr = c"reply";
 
-/// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service until
-/// launchd stops it. Exits at once if this copy has no Team ID to check
-/// callers against, or if launchd did not start it.
+/// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service.
+/// Exits when the last caller leaves, so the Helper runs only while ChiBeChi
+/// does and an updated Helper starts fresh; launchd starts it again for the
+/// next caller. Exits at once if this copy has no Team ID to check callers
+/// against, or if launchd did not start it.
 pub fn run() -> ! {
     let requirement = match PeerRequirement::chibechi_app() {
         Ok(requirement) => requirement,
@@ -28,22 +32,24 @@ pub fn run() -> ! {
     };
     let name = CString::new(HELPER_IDENTIFIER).expect("the identifier has no NUL byte");
     let listener = Connection::listen_as(&name);
-    // The listener fails only when launchd did not start this program for
-    // the service, so there is nothing to answer.
-    serve(listener.get(), requirement, || process::exit(1));
+    serve(listener.get(), requirement, || process::exit(0));
     xpc::run_forever()
 }
 
 /// Answers every caller on `listener` that meets `requirement`, and turns
-/// away the rest. Calls `on_listener_error` when the listener fails.
+/// away the rest. Calls `on_idle` when the last caller leaves, or when the
+/// listener fails, which happens only when launchd did not start this
+/// program for the service.
 pub(crate) fn serve(
     listener: ConnectionRef,
     requirement: PeerRequirement,
-    on_listener_error: impl Fn() + Send + Sync + 'static,
+    on_idle: impl Fn() + Send + Sync + 'static,
 ) {
+    let on_idle: Arc<dyn Fn() + Send + Sync> = Arc::new(on_idle);
+    let callers = Arc::new(AtomicUsize::new(0));
     listener.set_event_handler(move |event| match event {
-        Event::Connection(caller) => accept(caller, &requirement),
-        Event::Error(ErrorKind::Invalid) => on_listener_error(),
+        Event::Connection(caller) => accept(caller, &requirement, &callers, &on_idle),
+        Event::Error(ErrorKind::Invalid) => on_idle(),
         Event::Message(_) | Event::Error(_) => {}
     });
     listener.resume();
@@ -51,20 +57,34 @@ pub(crate) fn serve(
 
 /// Answers `caller` if it meets `requirement`. XPC checks the requirement on
 /// every message, and the Helper closes the connection at the first message
-/// that fails it.
-fn accept(caller: ConnectionRef, requirement: &PeerRequirement) {
+/// that fails it. `callers` counts the callers being answered.
+fn accept(
+    caller: ConnectionRef,
+    requirement: &PeerRequirement,
+    callers: &Arc<AtomicUsize>,
+    on_idle: &Arc<dyn Fn() + Send + Sync>,
+) {
     // When XPC cannot set the requirement it checks nothing, so close the
     // connection instead of answering an unchecked caller.
     if caller.require(requirement).is_err() {
         caller.close();
         return;
     }
+    callers.fetch_add(1, Ordering::SeqCst);
+    let callers = Arc::clone(callers);
+    let on_idle = Arc::clone(on_idle);
     caller.set_event_handler(move |event| match event {
         Event::Message(message) => {
             let request = message.data(REQUEST_KEY).unwrap_or_default();
             message.reply(REPLY_KEY, &answer(request));
         }
-        // The caller failed the requirement, left, or macOS is shutting down.
+        // The connection's last event: it is closed for good.
+        Event::Error(ErrorKind::Invalid) => {
+            if callers.fetch_sub(1, Ordering::SeqCst) == 1 {
+                on_idle();
+            }
+        }
+        // The caller failed the requirement, or macOS is shutting down.
         Event::Error(_) | Event::Connection(_) => caller.cancel(),
     });
     caller.resume();
