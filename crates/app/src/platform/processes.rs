@@ -112,7 +112,7 @@ impl ProcessReader {
                 usage: read_usage(pid),
             });
         }
-        let mut from_helper = self.read_protected(&found);
+        self.ask_helper(&mut found);
 
         let mut cpu_times = HashMap::with_capacity(found.len());
         let mut programs = HashMap::with_capacity(found.len());
@@ -124,12 +124,6 @@ impl ProcessReader {
             usage,
         } in found
         {
-            let usage = match usage {
-                Err(Unavailable::NeedsHelper) => from_helper
-                    .remove(&pid)
-                    .unwrap_or(Err(Unavailable::NeedsHelper)),
-                usage => usage,
-            };
             let (cpu_percent, memory_bytes, threads) = match usage {
                 Ok(usage) => {
                     let started = Started {
@@ -165,19 +159,27 @@ impl ProcessReader {
         Value::Available(processes)
     }
 
-    /// The usage of each Process in `found` that macOS hides from this app,
-    /// as the Helper read it. Empty when the Helper does not answer, which
-    /// leaves ChiBeChi in Limited Mode.
-    fn read_protected(&mut self, found: &[Found]) -> HashMap<u32, Result<Usage, Unavailable>> {
+    /// Fills in, from the Helper, the usage that macOS hides from this app.
+    /// When the Helper does not answer, that usage stays "needs the Helper"
+    /// (Limited Mode).
+    fn ask_helper(&mut self, found: &mut [Found]) {
+        let needs_helper = |found: &Found| matches!(found.usage, Err(Unavailable::NeedsHelper));
         let protected: Vec<u32> = found
             .iter()
-            .filter(|found| matches!(found.usage, Err(Unavailable::NeedsHelper)))
+            .filter(|found| needs_helper(found))
             .map(|found| found.pid)
             .collect();
         if protected.is_empty() {
-            return HashMap::new();
+            return;
         }
-        self.helper.read_usage(&protected).unwrap_or_default()
+        let Ok(mut usages) = self.helper.read_usage(&protected) else {
+            return;
+        };
+        for found in found.iter_mut().filter(|found| needs_helper(found)) {
+            if let Some(usage) = usages.remove(&found.pid) {
+                found.usage = usage;
+            }
+        }
     }
 
     /// CPU use since the previous Sample, where 100 is one core busy.

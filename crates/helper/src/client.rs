@@ -2,7 +2,6 @@
 //! Protected Process data.
 
 use std::collections::HashMap;
-use std::ffi::CString;
 use std::fmt;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -11,9 +10,8 @@ use chibechi_core::Unavailable;
 
 use crate::config::HELPER_IDENTIFIER;
 use crate::libproc::Usage;
-use crate::protocol::{self, ProtocolError, Reply, Request};
+use crate::protocol::{self, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request};
 use crate::requirement::{PeerRequirement, RequirementError};
-use crate::server::{REPLY_KEY, REQUEST_KEY};
 use crate::xpc::{Connection, Dictionary, ErrorKind, Event};
 
 /// How long the app waits for a reply. Sampling waits for it, so a Helper that
@@ -139,8 +137,7 @@ impl Client {
                     .requirement
                     .as_ref()
                     .map_err(|error| ClientError::Requirement(error.clone()))?;
-                let name = CString::new(HELPER_IDENTIFIER).expect("the identifier has no NUL byte");
-                empty.insert(open(Connection::to_daemon(&name), requirement)?)
+                empty.insert(open(Connection::to_daemon(HELPER_IDENTIFIER), requirement)?)
             }
         };
         let message = Dictionary::with_data(REQUEST_KEY, &protocol::encode_request(request));

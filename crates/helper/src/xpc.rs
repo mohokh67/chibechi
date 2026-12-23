@@ -3,7 +3,7 @@
 //! XPC objects are thread-safe, and XPC copies each handler block it is
 //! given, so handlers are plain `Fn` closures that may run on any thread.
 
-use std::ffi::{CStr, c_char, c_int, c_void};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::marker::PhantomData;
 use std::ptr::{self, NonNull};
 use std::slice;
@@ -152,26 +152,20 @@ unsafe impl Send for Connection {}
 impl Connection {
     /// The listener of the launchd service `name`, which only a program
     /// launchd started for that service can be.
-    pub(crate) fn listen_as(name: &CStr) -> Self {
-        // SAFETY: `name` is a C string; a null queue picks the default one.
-        Self::owned(unsafe {
-            xpc_connection_create_mach_service(
-                name.as_ptr(),
-                ptr::null_mut(),
-                MACH_SERVICE_LISTENER,
-            )
-        })
+    pub(crate) fn listen_as(name: &str) -> Self {
+        Self::mach_service(name, MACH_SERVICE_LISTENER)
     }
 
     /// A connection to the launch daemon service `name`.
-    pub(crate) fn to_daemon(name: &CStr) -> Self {
-        // SAFETY: as in `listen_as`.
+    pub(crate) fn to_daemon(name: &str) -> Self {
+        Self::mach_service(name, MACH_SERVICE_PRIVILEGED)
+    }
+
+    fn mach_service(name: &str, flags: u64) -> Self {
+        let name = CString::new(name).expect("a service name has no NUL byte");
+        // SAFETY: `name` is a C string; a null queue picks the default one.
         Self::owned(unsafe {
-            xpc_connection_create_mach_service(
-                name.as_ptr(),
-                ptr::null_mut(),
-                MACH_SERVICE_PRIVILEGED,
-            )
+            xpc_connection_create_mach_service(name.as_ptr(), ptr::null_mut(), flags)
         })
     }
 

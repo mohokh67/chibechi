@@ -1,21 +1,15 @@
 //! The Helper's side of the XPC connection: it checks every caller's code
 //! signature, then answers its requests.
 
-use std::ffi::{CStr, CString};
 use std::process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::config::HELPER_IDENTIFIER;
 use crate::libproc;
-use crate::protocol::{self, ProcessUsage, Reply, Request};
+use crate::protocol::{self, ProcessUsage, REPLY_KEY, REQUEST_KEY, Reply, Request};
 use crate::requirement::PeerRequirement;
 use crate::xpc::{self, Connection, ConnectionRef, ErrorKind, Event};
-
-/// The key of the request data in a message.
-pub(crate) const REQUEST_KEY: &CStr = c"request";
-/// The key of the reply data in a reply.
-pub(crate) const REPLY_KEY: &CStr = c"reply";
 
 /// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service.
 /// Exits when the last caller leaves, so the Helper runs only while ChiBeChi
@@ -30,8 +24,7 @@ pub fn run() -> ! {
             process::exit(1);
         }
     };
-    let name = CString::new(HELPER_IDENTIFIER).expect("the identifier has no NUL byte");
-    let listener = Connection::listen_as(&name);
+    let listener = Connection::listen_as(HELPER_IDENTIFIER);
     serve(listener.get(), requirement, || process::exit(0));
     xpc::run_forever()
 }
@@ -93,7 +86,7 @@ fn accept(
 /// The reply to the request `bytes`, which a caller that met the requirement
 /// sent. The request is still checked: it is read-only work, and only on
 /// valid PIDs.
-pub(crate) fn answer(bytes: &[u8]) -> Vec<u8> {
+fn answer(bytes: &[u8]) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
             pids.into_iter()

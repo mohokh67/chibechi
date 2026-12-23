@@ -6,6 +6,7 @@
 //! and refuses any field it does not know.
 
 use std::collections::HashSet;
+use std::ffi::CStr;
 use std::fmt;
 
 use chibechi_core::Unavailable;
@@ -13,6 +14,11 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::libproc::Usage;
+
+/// The key of the request data in an XPC message.
+pub(crate) const REQUEST_KEY: &CStr = c"request";
+/// The key of the reply data in an XPC reply.
+pub(crate) const REPLY_KEY: &CStr = c"reply";
 
 /// The version of the messages. The app and the Helper ship in one bundle, so
 /// they always match unless an old Helper still runs after an update.
