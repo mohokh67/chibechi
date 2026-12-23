@@ -11,7 +11,11 @@ use chibechi_core::{Monitor, Process, TimeRange, Unavailable, Value};
 fn total_cpu_is_measured_from_the_second_sample() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
-    thread::sleep(Duration::from_millis(200));
+    // macOS rate-limits host_statistics to a few calls per second for each
+    // process, and the other test here samples too. Past the limit it repeats
+    // the last answer, which makes the load unmeasurable. A second apart, the
+    // second call is always fresh.
+    thread::sleep(Duration::from_millis(1100));
     monitor.take_sample();
 
     let points = monitor.total_cpu(TimeRange::Live).unwrap();

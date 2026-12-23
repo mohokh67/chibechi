@@ -2,11 +2,12 @@
 //! within its budget. This file holds one test, so its process does nothing
 //! else while it measures.
 
+use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, TimeRange, UpdateRate};
+use chibechi_core::{HISTORY_SIZE_CAP, History, Monitor, TimeRange, UpdateRate};
 
 /// The most CPU ChiBeChi may use at the 1-second update rate, in percent of
 /// one core (as Activity Monitor counts it).
@@ -19,7 +20,11 @@ const MEASURED_FOR: Duration = Duration::from_secs(60);
 #[ignore = "takes over a minute; CI runs it with --include-ignored"]
 fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
     let interval = UpdateRate::OneSecond.interval();
-    let mut monitor = Monitor::new(MacPlatform::new());
+    // Like the app, record every Sample to History.
+    let folder = std::env::temp_dir().join(format!("chibechi-cpu-budget-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let history = History::open(&folder.join("history.sqlite"), HISTORY_SIZE_CAP).unwrap();
+    let mut monitor = Monitor::with_history(MacPlatform::new(), history);
     monitor.take_sample();
 
     let cpu_before = own_cpu_time();
@@ -34,6 +39,9 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
     }
     let cpu_used = own_cpu_time() - cpu_before;
     let elapsed = started.elapsed();
+    assert_eq!(monitor.history_error(), None);
+    drop(monitor);
+    fs::remove_dir_all(&folder).unwrap();
 
     let percent = cpu_used.as_secs_f64() / elapsed.as_secs_f64() * 100.0;
     println!("{samples} Samples in {elapsed:.1?} used {cpu_used:?} of CPU time: {percent:.3}% CPU");
