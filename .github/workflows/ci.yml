@@ -1,13 +1,21 @@
 name: CI
 
+# macOS runner minutes are expensive, so CI runs only when a PR is ready for
+# review (opened as ready, reopened, or moved out of draft), when a review
+# approves it, or by hand (`gh workflow run CI --ref <branch>`). Pushing commits
+# to a PR, a draft PR and a merge into main do not start it.
 on:
   pull_request:
-  push:
-    branches: [main]
+    types: [opened, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+  workflow_dispatch:
 
+# No cancel-in-progress: a skipped run (a draft, or a review that does not
+# approve) must not cancel a real run of the same PR.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -20,6 +28,10 @@ env:
 jobs:
   test:
     name: fmt, clippy and tests (Apple Silicon)
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      || (github.event_name == 'pull_request_review' && github.event.review.state == 'approved')
     # macos-26 is an arm64 (Apple Silicon) runner.
     runs-on: macos-26
     timeout-minutes: 60
