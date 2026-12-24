@@ -4,17 +4,20 @@
 //! short BSD info (name, user, parent, run state), the PID version and the
 //! executable path for every Process; resource usage and task info (CPU time, memory, threads) only
 //! for the user's own Processes. For a Process of another user those calls
-//! fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR 0002).
+//! fail with EPERM, so ChiBeChi asks the Helper, which reads them as root. A
+//! value the Helper does not give stays "needs the Helper" (Limited Mode,
+//! ADR 0002).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
-use std::io;
 use std::mem::{self, size_of};
 use std::path::Path;
 use std::ptr;
 use std::time::Instant;
 
 use chibechi_core::{Process, Unavailable, Value};
+use chibechi_helper::Client;
+use chibechi_helper::libproc::{Usage, os_error, pid_info, read_usage, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -32,6 +35,8 @@ pub(super) struct ProcessReader {
     programs: HashMap<u32, Program>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// Asks the Helper for the usage of Protected Processes.
+    helper: Client,
 }
 
 /// One Process: its PID and when it started, in Mach ticks. A PID alone can
@@ -54,6 +59,15 @@ struct Program {
     path: Value<String>,
 }
 
+/// A running Process, with what macOS gives this app about it.
+struct Found {
+    pid: u32,
+    pid_version: Value<u32>,
+    info: libc::proc_bsdshortinfo,
+    program: Program,
+    usage: Result<Usage, Unavailable>,
+}
+
 impl ProcessReader {
     pub(super) fn new() -> Self {
         let mut timebase = mach_timebase_info_data_t::default();
@@ -71,6 +85,7 @@ impl ProcessReader {
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
+            helper: Client::new(),
         }
     }
 
@@ -84,9 +99,7 @@ impl ProcessReader {
             }
         };
         let now = Instant::now();
-        let mut cpu_times = HashMap::with_capacity(pids.len());
-        let mut programs = HashMap::with_capacity(pids.len());
-        let mut processes = Vec::with_capacity(pids.len());
+        let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
             // Read before and after the other details. If the PID went to a
             // new Process, or the Process ran another program, in between,
@@ -106,7 +119,33 @@ impl ProcessReader {
                 }
                 _ => Program::look_up(pid, info.pbsi_comm),
             };
-            let (cpu_percent, memory_bytes, threads) = match Usage::read(pid) {
+            let usage = read_usage(pid);
+            // Read on every Sample, never cached: a Process Action names its
+            // Process with it.
+            let pid_version = same_version(version_before, pid_version(pid));
+            program.pid_version = pid_version.available().copied();
+            found.push(Found {
+                pid,
+                pid_version,
+                info,
+                program,
+                usage,
+            });
+        }
+        self.ask_helper(&mut found);
+
+        let mut cpu_times = HashMap::with_capacity(found.len());
+        let mut programs = HashMap::with_capacity(found.len());
+        let mut processes = Vec::with_capacity(found.len());
+        for Found {
+            pid,
+            pid_version,
+            info,
+            program,
+            usage,
+        } in found
+        {
+            let (cpu_percent, memory_bytes, threads) = match usage {
                 Ok(usage) => {
                     let started = Started {
                         pid,
@@ -125,10 +164,6 @@ impl ProcessReader {
                     Value::Unavailable(reason),
                 ),
             };
-            // Read on every Sample, never cached: a Process Action names its
-            // Process with it.
-            let pid_version = same_version(version_before, pid_version(pid));
-            program.pid_version = pid_version.available().copied();
             processes.push(Process {
                 pid,
                 pid_version,
@@ -145,6 +180,29 @@ impl ProcessReader {
         self.programs = programs;
         self.previous = Some((now, cpu_times));
         Value::Available(processes)
+    }
+
+    /// Fills in, from the Helper, the usage that macOS hides from this app.
+    /// When the Helper does not answer, that usage stays "needs the Helper"
+    /// (Limited Mode).
+    fn ask_helper(&mut self, found: &mut [Found]) {
+        let needs_helper = |found: &Found| matches!(found.usage, Err(Unavailable::NeedsHelper));
+        let protected: Vec<u32> = found
+            .iter()
+            .filter(|found| needs_helper(found))
+            .map(|found| found.pid)
+            .collect();
+        if protected.is_empty() {
+            return;
+        }
+        let Ok(mut usages) = self.helper.read_usage(&protected) else {
+            return;
+        };
+        for found in found.iter_mut().filter(|found| needs_helper(found)) {
+            if let Some(usage) = usages.remove(&found.pid) {
+                found.usage = usage;
+            }
+        }
     }
 
     /// CPU use since the previous Sample, where 100 is one core busy.
@@ -193,43 +251,6 @@ impl Program {
     }
 }
 
-/// What a Process uses, which macOS gives only for the user's own Processes.
-struct Usage {
-    started_at: u64,
-    cpu_ticks: u64,
-    footprint_bytes: u64,
-    threads: Value<f64>,
-}
-
-impl Usage {
-    fn read(pid: u32) -> Result<Self, Unavailable> {
-        // SAFETY: all zeros is a valid `rusage_info_v0`.
-        let mut usage: libc::rusage_info_v0 = unsafe { mem::zeroed() };
-        // SAFETY: `usage` is a `rusage_info_v0`, as RUSAGE_INFO_V0 expects.
-        let result = unsafe {
-            libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V0, (&raw mut usage).cast())
-        };
-        if result != 0 {
-            return Err(os_error("proc_pid_rusage"));
-        }
-        Ok(Self {
-            started_at: usage.ri_proc_start_abstime,
-            cpu_ticks: usage.ri_user_time + usage.ri_system_time,
-            footprint_bytes: usage.ri_phys_footprint,
-            threads: thread_count(pid),
-        })
-    }
-}
-
-fn thread_count(pid: u32) -> Value<f64> {
-    // SAFETY: all zeros is a valid `proc_taskinfo`.
-    let mut info: libc::proc_taskinfo = unsafe { mem::zeroed() };
-    match pid_info(pid, libc::PROC_PIDTASKINFO, &mut info) {
-        Ok(()) => Value::Available(f64::from(info.pti_threadnum)),
-        Err(reason) => Value::Unavailable(reason),
-    }
-}
-
 /// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
 /// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
 /// Process without root.
@@ -272,31 +293,6 @@ fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
             Value::Unavailable(reason)
         }
         _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
-    }
-}
-
-fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
-    // SAFETY: all zeros is a valid `proc_bsdshortinfo`.
-    let mut info: libc::proc_bsdshortinfo = unsafe { mem::zeroed() };
-    pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, &mut info)
-        .ok()
-        .map(|()| info)
-}
-
-/// Fills `info` with the `flavor` of `proc_pidinfo`. `T` must be the struct
-/// that `flavor` fills.
-fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
-    let size = size_of::<T>() as c_int;
-    // SAFETY: `info` points to `size` writable bytes, and the caller picks
-    // the `T` that `flavor` fills.
-    let written =
-        unsafe { libc::proc_pidinfo(pid as c_int, flavor, 0, (info as *mut T).cast(), size) };
-    match written {
-        written if written == size => Ok(()),
-        written if written <= 0 => Err(os_error("proc_pidinfo")),
-        written => Err(Unavailable::MacOsError(format!(
-            "proc_pidinfo gave {written} of {size} bytes"
-        ))),
     }
 }
 
@@ -370,15 +366,4 @@ fn c_string(chars: &[c_char]) -> String {
         .map(|&char| char as u8)
         .collect();
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Why the libproc call `call` just failed. EPERM means macOS gives the value
-/// only to root.
-fn os_error(call: &str) -> Unavailable {
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EPERM) {
-        Unavailable::NeedsHelper
-    } else {
-        Unavailable::MacOsError(format!("{call}: {error}"))
-    }
 }

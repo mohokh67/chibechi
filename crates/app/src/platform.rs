@@ -2,6 +2,7 @@
 
 mod actions;
 mod battery;
+pub mod helper;
 mod iokit;
 mod ioreport;
 mod processes;

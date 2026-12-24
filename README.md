@@ -4,7 +4,23 @@ A free and open-source activity monitor for Apple Silicon Macs, written in Rust.
 
 ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a CPU page, a Sensors page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
 
-Below the chart, the CPU page lists the 5 Processes that use the most CPU. The Processes page lists every running Process with its CPU, memory, threads, user, PID and path. Click a column's sort arrow to sort by it, type in the search box to find a Process by name or PID, and hover a column header to learn what it means. macOS hides the CPU, memory and thread count of Protected Processes (those of other users, such as root) from normal apps. ChiBeChi shows those values as "Unavailable", with the reason on hover, never as 0.
+Below the chart, the CPU page lists the 5 Processes that use the most CPU. The Processes page lists every running Process with its CPU, memory, threads, user, PID and path. Click a column's sort arrow to sort by it, type in the search box to find a Process by name or PID, and hover a column header to learn what it means. macOS hides the CPU, memory and thread count of Protected Processes (those of other users, such as root) from normal apps. Without the Helper, ChiBeChi runs in Limited Mode and shows those values as "Unavailable", with the reason on hover, never as 0.
+
+## The Helper
+
+The Helper is an optional part of ChiBeChi that reads the hidden data of Protected Processes as root. It is a launch daemon inside ChiBeChi.app. Click Install Helper in the ChiBeChi menu, then allow ChiBeChi under Allow in the Background in System Settings (macOS asks for an admin password). ChiBeChi then shows CPU, memory and threads for every Process. Click Uninstall Helper to remove it, and ChiBeChi goes back to Limited Mode.
+
+The Helper only reads Process data. It answers only a copy of ChiBeChi signed with ChiBeChi's Team ID and bundle identifier, and the app talks only to a Helper signed the same way. It has no UI, no network access and writes no files, and it runs only while ChiBeChi runs.
+
+A copy built with plain `cargo` has no Team ID, so it never uses the Helper. To build a signed ChiBeChi.app with the Helper inside, use your own Apple Developer Team ID and signing identity:
+
+```sh
+CHIBECHI_TEAM_ID=ABCDE12345 \
+CHIBECHI_SIGN_IDENTITY="Developer ID Application: Your Name (ABCDE12345)" \
+scripts/bundle-app.sh
+```
+
+See `docs/release-checklist.md` for the checks to do before a release.
 
 Select a Process to Quit, Force Kill, Suspend or Resume it, or to send it any Unix signal from the Send Signal menu. ChiBeChi asks before every Force Kill, and blocks every Process Action on `kernel_task` and `launchd`, because stopping them would crash the Mac. A line above the table shows the result: done, refused (a Process that is still running after Quit) or failed with the reason. Suspended Processes are tagged in the table. Without the Helper, macOS lets ChiBeChi act only on your own Processes.
 

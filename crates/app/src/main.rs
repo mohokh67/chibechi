@@ -1,4 +1,5 @@
 mod cpu_page;
+mod helper_menu;
 mod main_window;
 mod metric_view;
 mod palette;
@@ -19,7 +20,10 @@ use gpui_component::{Root, Theme};
 
 use crate::main_window::MainWindow;
 
-actions!(chibechi, [Quit, OpenSettings]);
+actions!(
+    chibechi,
+    [Quit, OpenSettings, InstallHelper, UninstallHelper]
+);
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
@@ -29,6 +33,8 @@ fn main() {
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));
+        cx.on_action(|_: &InstallHelper, cx| helper_menu::install(cx));
+        cx.on_action(|_: &UninstallHelper, cx| helper_menu::uninstall(cx));
         cx.bind_keys([
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-,", OpenSettings, None),
@@ -37,6 +43,9 @@ fn main() {
             name: "ChiBeChi".into(),
             items: vec![
                 MenuItem::action("Settings…", OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Install Helper", InstallHelper),
+                MenuItem::action("Uninstall Helper", UninstallHelper),
                 MenuItem::separator(),
                 MenuItem::action("Quit ChiBeChi", Quit),
             ],
