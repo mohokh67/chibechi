@@ -221,7 +221,10 @@ impl TableDelegate for ProcessTable {
         let column = ProcessColumn::ALL[col_ix];
         let width = match column {
             ProcessColumn::Name => 220.,
-            ProcessColumn::Cpu | ProcessColumn::Threads | ProcessColumn::Pid => 80.,
+            ProcessColumn::Cpu
+            | ProcessColumn::Gpu
+            | ProcessColumn::Threads
+            | ProcessColumn::Pid => 80.,
             ProcessColumn::Memory => 100.,
             ProcessColumn::User => 130.,
             ProcessColumn::Path => 480.,
@@ -230,6 +233,7 @@ impl TableDelegate for ProcessTable {
             column,
             ProcessColumn::Cpu
                 | ProcessColumn::Memory
+                | ProcessColumn::Gpu
                 | ProcessColumn::Threads
                 | ProcessColumn::Pid
         );

@@ -67,6 +67,20 @@ pub const PROCESS_MEMORY: Metric = Metric {
     levels: None,
 };
 
+/// How much GPU time one Process used.
+pub const PROCESS_GPU: Metric = Metric {
+    name: "GPU",
+    summary: "How much of the GPU's time this Process used in the last moment, where 100% is the \
+        whole GPU busy all the time.",
+    explanation: "The GPU (graphics processor) draws the screen and runs games, video effects and \
+        machine learning. This number is how much of the GPU's time the work of this Process \
+        took since the last Sample. Most Processes use none. Apps that draw a lot, such as \
+        games, video editors and web browsers that play video, use the most. macOS gives this \
+        number for every Process, Protected Processes included, so it needs no Helper.",
+    unit: Unit::Percent,
+    levels: None,
+};
+
 /// How many threads one Process runs.
 pub const PROCESS_THREADS: Metric = Metric {
     name: "Threads",

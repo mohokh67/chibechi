@@ -1,12 +1,13 @@
-//! Reads every running Process from macOS with libproc.
+//! Reads every running Process from macOS with libproc, and its GPU use from
+//! the IORegistry.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
-//! short BSD info (name, user, parent, run state), the PID version and the
-//! executable path for every Process; resource usage and task info (CPU time, memory, threads) only
-//! for the user's own Processes. For a Process of another user those calls
-//! fail with EPERM, so ChiBeChi asks the Helper, which reads them as root. A
-//! value the Helper does not give stays "needs the Helper" (Limited Mode,
-//! ADR 0002).
+//! short BSD info (name, user, parent, run state), the PID version, the
+//! executable path and GPU use for every Process; resource usage and task
+//! info (CPU time, memory, threads) only for the user's own Processes. For a
+//! Process of another user those calls fail with EPERM, so ChiBeChi asks the
+//! Helper, which reads them as root. A value the Helper does not give stays
+//! "needs the Helper" (Limited Mode, ADR 0002).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
@@ -21,10 +22,14 @@ use chibechi_helper::libproc::{Usage, os_error, pid_info, read_usage, short_info
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
+use super::gpu::GpuTimeReader;
+
 /// Reads every running Process. Between Samples it keeps each Process's CPU
 /// time, to measure CPU use since then, and the program names and user names
 /// it already looked up.
 pub(super) struct ProcessReader {
+    /// Each Process's GPU time, to measure GPU use since the previous Sample.
+    gpu_times: GpuTimeReader,
     /// Nanoseconds per tick of the Mach clock, the unit of CPU times (125/3
     /// on Apple Silicon, so ticks are not nanoseconds).
     nanos_per_tick: Result<f64, Unavailable>,
@@ -81,6 +86,7 @@ impl ProcessReader {
             )))
         };
         Self {
+            gpu_times: GpuTimeReader::new(),
             nanos_per_tick,
             previous: None,
             programs: HashMap::new(),
@@ -99,6 +105,7 @@ impl ProcessReader {
             }
         };
         let now = Instant::now();
+        let gpu_times = self.gpu_times.read();
         let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
             // Read before and after the other details. If the PID went to a
@@ -173,6 +180,7 @@ impl ProcessReader {
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
                 cpu_percent,
                 memory_bytes,
+                gpu_percent: gpu_times.percent(pid),
                 threads,
             });
             programs.insert(pid, program);

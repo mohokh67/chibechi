@@ -2,7 +2,7 @@
 
 A free and open-source activity monitor for Apple Silicon Macs, written in Rust. It aims to show everything the Mac is doing (CPU, GPU, memory, disk, network, Sensors and every Process) in one window, and to explain it in plain words.
 
-ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a CPU page, a Memory page, a Sensors page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
+ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a CPU page, a Memory page, a GPU page, a Sensors page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
 
 The Memory page shows memory pressure for the last 60 seconds as a strip of green, yellow and red cells (Normal, High, Very high), the same Level macOS itself reports and Activity Monitor shows. Below it are the memory categories Activity Monitor uses (physical memory, memory used, App memory, wired memory, compressed memory and cached files), written the same way ("32.00 GB"), then live charts of swap used and swap activity, and the 5 Processes that use the most memory. Each category has a hover tooltip and a "?" that explains it in plain words, for example what wired memory is.
 
@@ -31,6 +31,8 @@ ChiBeChi takes a Sample and redraws at the update rate: every second by default.
 Once a day, ChiBeChi asks GitHub Releases if a newer version exists. When one does, the main window shows a notice with a link to its release page. ChiBeChi never downloads or installs anything, and the request carries no data about you or your Mac. This check is ChiBeChi's only network request. To turn it off, open Settings and switch off "Check for a new version once a day". ChiBeChi sends no telemetry, analytics or crash reports.
 
 The Sensors page shows the temperature of the chip, its CPU cores, its GPU and the SSD, each fan's speed, and the power the CPU, GPU, memory and whole Mac use, on the same kind of live chart. On a Mac laptop it also shows the battery's charge, health, cycle count, charger power, time left and temperature. ChiBeChi reads all of this without admin rights and never changes a hardware setting. A value this Mac does not report is marked as unavailable, with the reason, never shown as 0.
+
+The GPU page shows GPU load, clock speed and power on live charts, each with its own Levels, and lists the 5 Processes that use the most GPU. The Processes page has a GPU column too. macOS gives GPU use for every Process, so the GPU column is filled for Protected Processes as well.
 
 ## Requirements
 

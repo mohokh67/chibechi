@@ -1,18 +1,18 @@
 //! The Process table and the top Processes lists, through the core API with a
 //! FakePlatform. The Samples are built here, shaped like the ones the real
 //! Platform takes on macOS 27.3 without the Helper: Processes of other users
-//! (Protected Processes) have a name, PID, user and path, but no CPU, memory
-//! or thread count.
+//! (Protected Processes) have a name, PID, user, path and GPU use, but no CPU,
+//! memory or thread count.
 
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, FakePlatform, Memory, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample,
+    Cpu, FakePlatform, Gpu, Memory, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample,
     SortOrder, Timestamp, Unavailable, Value, process_rows, top_processes,
 };
 
 /// A Process of the current user, with every value measured.
-fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Process {
+fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, gpu: f64, threads: f64) -> Process {
     Process {
         pid,
         pid_version: Value::Available(pid + 100_000),
@@ -22,13 +22,14 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
         suspended: Value::Available(false),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
+        gpu_percent: Value::Available(gpu),
         threads: Value::Available(threads),
     }
 }
 
 /// A Protected Process: macOS hides its CPU, memory and threads without the
-/// Helper.
-fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
+/// Helper, but not its GPU use.
+fn protected_process(pid: u32, name: &str, user: &str, path: &str, gpu: f64) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
         pid,
@@ -39,6 +40,7 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
         suspended: Value::Available(false),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
+        gpu_percent: Value::Available(gpu),
         threads: hidden(),
     }
 }
@@ -47,6 +49,7 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
+        gpu: Gpu::default(),
         processes: Value::Available(processes),
         memory: Memory::default(),
         sensors: Default::default(),
@@ -58,21 +61,23 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
 /// Protected Processes, in the order the Platform lists them.
 fn limited_mode_processes() -> Vec<Process> {
     vec![
-        protected_process(1, "launchd", "root", "/sbin/launchd"),
-        own_process(812, "Safari", 12.5, 450_000_000.0, 14.0),
+        protected_process(1, "launchd", "root", "/sbin/launchd", 0.0),
+        own_process(812, "Safari", 12.5, 450_000_000.0, 3.4, 14.0),
         protected_process(
             583,
             "WindowServer",
             "_windowserver",
             "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
+            18.7,
         ),
-        own_process(2048, "Terminal", 0.4, 95_000_000.0, 8.0),
-        own_process(4096, "cargo", 230.0, 1_500_000_000.0, 24.0),
+        own_process(2048, "Terminal", 0.4, 95_000_000.0, 0.6, 8.0),
+        own_process(4096, "cargo", 230.0, 1_500_000_000.0, 0.0, 24.0),
         protected_process(
             538,
             "mds",
             "root",
             "/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/Metadata.framework/Versions/A/Support/mds",
+            0.0,
         ),
     ]
 }
@@ -115,6 +120,7 @@ fn every_process_is_a_row_including_protected_processes() {
             Value::Available("launchd".into()),
             Value::Unavailable(Unavailable::NeedsHelper),
             Value::Unavailable(Unavailable::NeedsHelper),
+            Value::Available("0.0%".into()),
             Value::Unavailable(Unavailable::NeedsHelper),
             Value::Available("root".into()),
             Value::Available("1".into()),
@@ -135,6 +141,7 @@ fn a_measured_process_shows_every_column_like_activity_monitor() {
             Value::Available("Safari".into()),
             Value::Available("12.5%".into()),
             Value::Available("429.2 MB".into()),
+            Value::Available("3.4%".into()),
             Value::Available("14".into()),
             Value::Available("alice".into()),
             Value::Available("812".into()),
@@ -207,6 +214,11 @@ fn every_column_sorts_both_ways() {
             [4096, 812, 2048, 1, 538, 583],
         ),
         (
+            ProcessColumn::Gpu,
+            [1, 538, 4096, 2048, 812, 583],
+            [583, 812, 2048, 1, 538, 4096],
+        ),
+        (
             ProcessColumn::Threads,
             [2048, 812, 4096, 1, 538, 583],
             [4096, 812, 2048, 1, 538, 583],
@@ -262,7 +274,7 @@ fn the_table_shows_the_processes_of_the_newest_sample() {
     let first = limited_mode_processes();
     let mut second = limited_mode_processes();
     second.retain(|process| process.name != "Terminal");
-    second.push(own_process(5000, "Xcode", 40.0, 2_000_000_000.0, 60.0));
+    second.push(own_process(5000, "Xcode", 40.0, 2_000_000_000.0, 1.2, 60.0));
     let mut monitor = Monitor::new(FakePlatform::new(vec![sample(1, first), sample(2, second)]));
     monitor.take_sample();
     monitor.take_sample();
@@ -343,6 +355,23 @@ fn top_processes_on_the_first_sample_rank_nothing_until_cpu_is_measured() {
 
     assert!(top.processes.is_empty());
     assert_eq!(top.unranked, 6);
+}
+
+#[test]
+fn top_processes_by_gpu_rank_protected_processes_too() {
+    let monitor = monitor_with(limited_mode_processes());
+
+    let top = top_processes(monitor.processes().unwrap(), Resource::Gpu, 3);
+
+    assert_eq!(pids(&top.processes), [583, 812, 2048]);
+    assert_eq!(top.unranked, 0);
+    assert_eq!(
+        top.processes
+            .iter()
+            .map(|process| Resource::Gpu.metric().format(Resource::Gpu.value(process)))
+            .collect::<Vec<_>>(),
+        ["18.7%", "3.4%", "0.6%"]
+    );
 }
 
 #[test]

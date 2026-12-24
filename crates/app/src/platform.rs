@@ -3,6 +3,7 @@
 mod actions;
 mod battery;
 mod cpu;
+mod gpu;
 pub mod helper;
 mod iokit;
 mod ioreport;
@@ -20,6 +21,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
+use self::gpu::GpuReader;
 use self::memory::MemoryReader;
 use self::processes::ProcessReader;
 use self::sensors::SensorReader;
@@ -28,6 +30,7 @@ use self::sensors::SensorReader;
 pub struct MacPlatform {
     host: mach_port_t,
     cpu: CpuReader,
+    gpu: GpuReader,
     sensors: SensorReader,
     processes: ProcessReader,
     memory: MemoryReader,
@@ -39,6 +42,7 @@ impl MacPlatform {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
             cpu: CpuReader::new(),
+            gpu: GpuReader::new(),
             sensors: SensorReader::new(),
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
@@ -64,6 +68,7 @@ impl Platform for MacPlatform {
         Sample {
             timestamp: Timestamp::from(SystemTime::now()),
             cpu: self.cpu.read(self.host),
+            gpu: self.gpu.read(),
             sensors: self.sensors.read(),
             battery: battery::read(),
             processes: self.processes.read(),
