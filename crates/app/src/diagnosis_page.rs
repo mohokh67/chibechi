@@ -371,7 +371,8 @@ fn next_step_button(
 ) -> AnyElement {
     match step {
         NextStep::ProcessAction { subject, action } => {
-            process_action_button(index, step, subject, *action, page, cx).into_any_element()
+            process_action_button(index, step.label(), subject, *action, page, cx)
+                .into_any_element()
         }
         NextStep::OpenSettings(pane) => {
             // The URL comes only from the fixed list of panes in the core.
@@ -394,7 +395,7 @@ fn next_step_button(
 /// and a Force Kill would ask for confirmation first.
 fn process_action_button(
     index: usize,
-    step: &NextStep,
+    label: String,
     subject: &Subject,
     action: ProcessAction,
     page: &WeakEntity<DiagnosisPage>,
@@ -409,7 +410,7 @@ fn process_action_button(
         .gap_3()
         .child(
             Button::new(("next-step", index))
-                .label(step.label())
+                .label(label)
                 .small()
                 .tooltip(action.summary())
                 .disabled(blocked.is_some())

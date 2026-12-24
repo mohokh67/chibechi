@@ -337,7 +337,7 @@ impl Recent {
             cpu_load: sample.cpu.total_load_percent.clone(),
             pressure: MemoryMetric::Pressure.value(&sample.memory),
             swap_used: sample.memory.swap_used_bytes.clone(),
-            cpu_hog: sample.processes.available().and_then(|p| cpu_hog(p)),
+            cpu_hog: cpu_hog(processes),
             gpu_load: sample.gpu.load_percent.clone(),
             disk_read: sample.disk.read_bytes_per_second.clone(),
             disk_write: sample.disk.write_bytes_per_second.clone(),
@@ -1073,12 +1073,10 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
     let since = slow_since(moments, |_, moment| held_back(moment).is_some())?;
     // The newest clock speed held back, which is within a dip of now.
     let clock = moments.iter().rev().find_map(held_back)?;
-    let speed = |mhz| {
-        Unit::Megahertz {
-            full_scale: clock.top_mhz.ceil() as u16,
-        }
-        .format(mhz)
+    let unit = Unit::Megahertz {
+        full_scale: clock.top_mhz.ceil() as u16,
     };
+    let (speed, top_speed) = (unit.format(clock.mhz), unit.format(clock.top_mhz));
 
     let (level, title, how_hot) = match THERMAL_STATE.level(&newest.heat) {
         Some(Level::Red) => (
@@ -1093,11 +1091,10 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
     let busiest = ranked.first();
     let mut explanation = format!(
         "macOS says the Mac is {how_hot}, so it holds the processor below its top speed to \
-         make less heat: the performance cores run at {}, though their top speed is {}. Apps \
-         get less done each second, and the Mac feels slow until it cools. Keep its vents \
-         free, use it on a hard, flat surface and out of the sun, and quit Apps that work hard.",
-        speed(clock.mhz),
-        speed(clock.top_mhz)
+         make less heat: the performance cores run at {speed}, though their top speed is \
+         {top_speed}. Apps get less done each second, and the Mac feels slow until it cools. \
+         Keep its vents free, use it on a hard, flat surface and out of the sun, and quit Apps \
+         that work hard."
     );
     if let Some(busiest) = busiest {
         explanation.push_str(&format!(" {} uses the most CPU now.", busiest.who.name()));
@@ -1115,7 +1112,7 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
             },
             Evidence {
                 label: String::from("Performance cluster clock speed"),
-                value: format!("{} (top speed {})", speed(clock.mhz), speed(clock.top_mhz)),
+                value: format!("{speed} (top speed {top_speed})"),
             },
             Evidence {
                 label: String::from(TOTAL_CPU.name),
