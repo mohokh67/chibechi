@@ -4,17 +4,18 @@
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version, the
 //! executable path and GPU use for every Process; resource usage, task info
-//! (CPU time, memory, threads), the responsible Process and the start time
-//! only for the user's own Processes. For a Process of another user those
-//! calls fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR
-//! 0002).
+//! (CPU time, memory, disk I/O, threads), the responsible Process and the
+//! start time only for the user's own Processes. For a Process of another
+//! user those calls fail with EPERM, which ChiBeChi reports as "needs the
+//! Helper" (ADR 0002).
 //!
 //! Each call costs kernel time, so the reader makes as few as it can. For
 //! each of the user's own Processes it makes one task-and-BSD info call (name,
 //! user, parent, run state, start time, CPU time, threads), plus a resource
-//! usage call for the memory footprint only if the Process ran since the
-//! previous Sample. For every other Process it reads only the short BSD info.
-//! The PID version is read twice for every Process, on every Sample.
+//! usage call for the memory footprint and disk totals only if the Process
+//! ran since the previous Sample. For every other Process it reads only the
+//! short BSD info. The PID version is read twice for every Process, on every
+//! Sample.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
@@ -31,8 +32,9 @@ use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 use super::gpu::GpuTimeReader;
 
 /// Reads every running Process. Between Samples it remembers what it learned
-/// about each Process (its program, user, CPU time and memory), to measure CPU
-/// use since then and to skip calls whose answer cannot have changed.
+/// about each Process (its program, user, CPU time, memory and disk totals),
+/// to measure CPU and disk use since then and to skip calls whose answer
+/// cannot have changed.
 pub(super) struct ProcessReader {
     /// Each Process's GPU time, to measure GPU use since the previous Sample.
     gpu_times: GpuTimeReader,
@@ -62,7 +64,20 @@ struct Used {
     /// alone can be given to a new Process once the old one ends.
     started_at: u64,
     cpu_ticks: u64,
-    memory_bytes: Value<f64>,
+    /// Its resource usage at the newest read, or `None` when macOS refused
+    /// it.
+    rusage: Option<Rusage>,
+}
+
+/// A Process's memory footprint and the bytes it has read from and written
+/// to disk since it started, from one `proc_pid_rusage` call.
+#[derive(Clone, Copy)]
+struct Rusage {
+    footprint_bytes: u64,
+    disk_read_bytes: u64,
+    disk_write_bytes: u64,
+    /// When it was read.
+    read_at: Instant,
 }
 
 /// What a Process runs. It stays the same until the Process runs another
@@ -139,37 +154,55 @@ impl ProcessReader {
             };
             let mut program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
             let user = user.unwrap_or_else(|| self.user_name(brief.uid));
-            let (cpu_percent, memory_bytes, threads, usage) = match task {
+            let (cpu_percent, memory_bytes, disk_read, disk_write, threads, usage) = match task {
                 Ok(task) => {
                     let earlier = earlier_used.filter(|used| used.started_at == task.started_at);
                     let cpu_percent = self.cpu_percent(earlier.as_ref(), task.cpu_ticks, now);
-                    let memory_bytes = match earlier {
-                        // A Process's own memory changes only while it runs,
-                        // so one that used no CPU since the previous Sample
-                        // keeps its footprint, without a new call. (Checked on
-                        // macOS 27.3: over one second, none of ~630 Processes
-                        // that used no CPU changed footprint.)
-                        Some(earlier)
-                            if earlier.cpu_ticks == task.cpu_ticks
-                                && earlier.memory_bytes.available().is_some() =>
-                        {
-                            earlier.memory_bytes
+                    let earlier_rusage = earlier.as_ref().and_then(|used| used.rusage);
+                    let (rusage, disk_read, disk_write) = match (&earlier, earlier_rusage) {
+                        // A Process's own memory and disk use change only
+                        // while it runs, so one that used no CPU since the
+                        // previous Sample keeps its footprint and moved no
+                        // data, without a new call. (Checked on macOS 27.3:
+                        // over one second, none of ~630 Processes that used no
+                        // CPU changed footprint.)
+                        (Some(earlier), Some(rusage)) if earlier.cpu_ticks == task.cpu_ticks => {
+                            (Ok(rusage), Value::Available(0.0), Value::Available(0.0))
                         }
-                        _ => footprint(pid),
+                        _ => match Rusage::read(pid, now) {
+                            Ok(rusage) => (
+                                Ok(rusage),
+                                rusage.per_second(earlier_rusage, |r| r.disk_read_bytes),
+                                rusage.per_second(earlier_rusage, |r| r.disk_write_bytes),
+                            ),
+                            Err(reason) => (
+                                Err(reason.clone()),
+                                Value::Unavailable(reason.clone()),
+                                Value::Unavailable(reason),
+                            ),
+                        },
+                    };
+                    let memory_bytes = match &rusage {
+                        Ok(rusage) => Value::Available(rusage.footprint_bytes as f64),
+                        Err(reason) => Value::Unavailable(reason.clone()),
                     };
                     let used = Used {
                         started_at: task.started_at,
                         cpu_ticks: task.cpu_ticks,
-                        memory_bytes: memory_bytes.clone(),
+                        rusage: rusage.ok(),
                     };
                     (
                         cpu_percent,
                         memory_bytes,
+                        disk_read,
+                        disk_write,
                         Value::Available(task.threads),
                         Ok(used),
                     )
                 }
                 Err(reason) => (
+                    Value::Unavailable(reason.clone()),
+                    Value::Unavailable(reason.clone()),
                     Value::Unavailable(reason.clone()),
                     Value::Unavailable(reason.clone()),
                     Value::Unavailable(reason.clone()),
@@ -193,6 +226,8 @@ impl ProcessReader {
                 cpu_percent,
                 memory_bytes,
                 gpu_percent: gpu_times.percent(pid),
+                disk_read_bytes_per_second: disk_read,
+                disk_write_bytes_per_second: disk_write,
                 threads,
             });
             known.insert(
@@ -325,19 +360,41 @@ struct Task {
     threads: f64,
 }
 
-/// The memory footprint of `pid`: the memory only this Process uses,
-/// compressed memory included, as in Activity Monitor's Memory column.
-fn footprint(pid: u32) -> Value<f64> {
-    // SAFETY: all zeros is a valid `rusage_info_v0`.
-    let mut usage: libc::rusage_info_v0 = unsafe { mem::zeroed() };
-    // SAFETY: `usage` is a `rusage_info_v0`, as RUSAGE_INFO_V0 expects.
-    let result = unsafe {
-        libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V0, (&raw mut usage).cast())
-    };
-    if result != 0 {
-        return Value::Unavailable(os_error("proc_pid_rusage"));
+impl Rusage {
+    /// Reads the resource usage of `pid` at `now`: its memory footprint (the
+    /// memory only this Process uses, compressed memory included, as in
+    /// Activity Monitor's Memory column) and its disk totals.
+    fn read(pid: u32, now: Instant) -> Result<Self, Unavailable> {
+        // SAFETY: all zeros is a valid `rusage_info_v2`.
+        let mut usage: libc::rusage_info_v2 = unsafe { mem::zeroed() };
+        // SAFETY: `usage` is a `rusage_info_v2`, as RUSAGE_INFO_V2 expects.
+        let result = unsafe {
+            libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V2, (&raw mut usage).cast())
+        };
+        if result != 0 {
+            return Err(os_error("proc_pid_rusage"));
+        }
+        Ok(Self {
+            footprint_bytes: usage.ri_phys_footprint,
+            disk_read_bytes: usage.ri_diskio_bytesread,
+            disk_write_bytes: usage.ri_diskio_byteswritten,
+            read_at: now,
+        })
     }
-    Value::Available(usage.ri_phys_footprint as f64)
+
+    /// How much the total that `count` picks grew each second since the
+    /// `earlier` read of the same Process.
+    fn per_second(self, earlier: Option<Rusage>, count: impl Fn(&Rusage) -> u64) -> Value<f64> {
+        let Some(earlier) = earlier else {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
+        };
+        let seconds = self.read_at.duration_since(earlier.read_at).as_secs_f64();
+        let (current, then) = (count(&self), count(&earlier));
+        if current < then || seconds <= 0.0 {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        Value::Available((current - then) as f64 / seconds)
+    }
 }
 
 /// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
@@ -497,7 +554,7 @@ fn look_up_user(uid: libc::uid_t) -> String {
 }
 
 /// The text of a fixed-size C string, which may lack its closing NUL.
-fn c_string(chars: &[c_char]) -> String {
+pub(super) fn c_string(chars: &[c_char]) -> String {
     let bytes: Vec<u8> = chars
         .iter()
         .take_while(|&&char| char != 0)

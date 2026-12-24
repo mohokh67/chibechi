@@ -5,9 +5,9 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Gpu, Memory,
-    Monitor, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, QUIT_WAIT, Sample,
-    Signal, SortOrder, Subject, TableRow, Timestamp, Unavailable, Value, check_app_action,
+    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, Disk, FakePlatform, Gpu,
+    Memory, Monitor, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, QUIT_WAIT,
+    Sample, Signal, SortOrder, Subject, TableRow, Timestamp, Unavailable, Value, check_app_action,
     process_table,
 };
 
@@ -39,6 +39,8 @@ fn process(pid: u32, path: &str) -> Process {
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
         gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
     }
 }
@@ -153,6 +155,7 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
         gpu: Gpu::default(),
+        disk: Disk::default(),
         processes: Value::Available(processes),
         memory: Memory::default(),
     }

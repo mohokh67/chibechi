@@ -210,6 +210,8 @@ impl History {
                     cpu_percent: read_number(row.get_ref(4)?),
                     memory_bytes: read_number(row.get_ref(5)?),
                     gpu_percent: Value::default(),
+                    disk_read_bytes_per_second: Value::default(),
+                    disk_write_bytes_per_second: Value::default(),
                     threads: read_number(row.get_ref(6)?),
                 })
             })?

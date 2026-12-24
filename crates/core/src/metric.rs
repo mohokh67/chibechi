@@ -81,6 +81,31 @@ pub const PROCESS_GPU: Metric = Metric {
     levels: None,
 };
 
+/// How fast one Process reads from disk.
+pub const PROCESS_DISK_READ: Metric = Metric {
+    name: "Disk read",
+    summary: "How much data this Process read from disk each second in the last moment.",
+    explanation: "A Process reads from the disk when it opens files, loads its own program or \
+        looks through folders. This number is how much it read from the disk each second since \
+        the last Sample. Data that macOS already keeps in memory is not counted, because \
+        reading it does not touch the disk. A Process that reads a lot for a long time can make \
+        other Apps wait for the disk.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
+/// How fast one Process writes to disk.
+pub const PROCESS_DISK_WRITE: Metric = Metric {
+    name: "Disk write",
+    summary: "How much data this Process wrote to disk each second in the last moment.",
+    explanation: "A Process writes to the disk when it saves files, keeps caches or writes logs. \
+        This number is how much it wrote to the disk each second since the last Sample. A \
+        Process that writes a lot for a long time can make other Apps wait for the disk, and \
+        it wears the SSD a little faster.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
 /// How many threads one Process runs.
 pub const PROCESS_THREADS: Metric = Metric {
     name: "Threads",
@@ -216,10 +241,19 @@ pub enum Unit {
     /// A Level that macOS reports itself instead of an amount: 0 is green, 1
     /// yellow and 2 red. It reads as the Level's name, such as "Normal".
     Level,
+    /// A percent from 0 to 100 with no decimals, like Activity Monitor's
+    /// remaining battery charge: "87%".
+    WholePercent,
+    /// A size in bytes, written like Finder writes file and disk sizes
+    /// (base 1000): "999 bytes", "1 KB", "12.3 MB", "494.38 GB".
+    FileSize,
+    /// Bytes moved each second, written like [`Unit::FileSize`] per second,
+    /// with zero as a number: "0 bytes/s", "12.3 MB/s".
+    FileSizePerSecond,
 }
 
 impl Unit {
-    fn format(self, value: f64) -> String {
+    pub(crate) fn format(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.1}%"),
             Unit::MemorySize => format_memory_size(value, false),
@@ -234,6 +268,10 @@ impl Unit {
             Unit::MemorySizePerSecond => format!("{}/s", format_memory_size(value, true)),
             // Only a Level metric without Levels gets here; it has no names.
             Unit::Level => format!("{value:.0}"),
+            Unit::WholePercent => format!("{value:.0}%"),
+            Unit::FileSize => format_file_size(value),
+            Unit::FileSizePerSecond if value.round() == 0.0 => String::from("0 bytes/s"),
+            Unit::FileSizePerSecond => format!("{}/s", format_file_size(value)),
         }
     }
 
@@ -241,7 +279,7 @@ impl Unit {
     /// has no fixed top and a chart scales to its data.
     pub fn full_scale(self) -> Option<f64> {
         match self {
-            Unit::Percent => Some(100.0),
+            Unit::Percent | Unit::WholePercent => Some(100.0),
             Unit::Megahertz { full_scale } | Unit::Watts { full_scale } => {
                 Some(f64::from(full_scale))
             }
@@ -250,7 +288,9 @@ impl Unit {
             | Unit::Decimal
             | Unit::SystemMemorySize
             | Unit::MemorySizePerSecond
-            | Unit::Level => None,
+            | Unit::Level
+            | Unit::FileSize
+            | Unit::FileSizePerSecond => None,
         }
     }
 
@@ -258,7 +298,7 @@ impl Unit {
     /// boundary in a legend, with no decimals: "60%".
     pub fn format_scale(self, value: f64) -> String {
         match self {
-            Unit::Percent => format!("{value:.0}%"),
+            Unit::Percent | Unit::WholePercent => format!("{value:.0}%"),
             Unit::Decimal => trim_decimals(value, 2),
             Unit::Megahertz { .. } if value.round() >= 1000.0 => {
                 format!("{} GHz", trim_decimals(value / 1000.0, 1))
@@ -269,7 +309,9 @@ impl Unit {
             | Unit::Megahertz { .. }
             | Unit::SystemMemorySize
             | Unit::MemorySizePerSecond
-            | Unit::Level => self.format(value),
+            | Unit::Level
+            | Unit::FileSize
+            | Unit::FileSizePerSecond => self.format(value),
         }
     }
 }
@@ -332,6 +374,48 @@ fn format_memory_size(bytes: f64, pad: bool) -> String {
         }
     }
     unreachable!("a u64 byte count is under 16 EB")
+}
+
+/// Writes a size the way Finder writes it (`ByteCountFormatter.CountStyle
+/// .file`, checked on macOS 27.3): the same as [`format_memory_size`], but
+/// each unit is 1000 times the last and the rounded value stays under 1000:
+/// "999 bytes", "1 KB", "1 MB" for 999,500 bytes, "494.38 GB". It rounds in
+/// whole numbers, because dividing by 1000 is not exact in binary and
+/// 1,005,000,000 bytes must round up to "1.01 GB".
+fn format_file_size(bytes: f64) -> String {
+    const UNITS: [(&str, u32); 6] = [
+        ("KB", 0),
+        ("MB", 1),
+        ("GB", 2),
+        ("TB", 2),
+        ("PB", 2),
+        ("EB", 2),
+    ];
+    let bytes = bytes.round() as u64;
+    match bytes {
+        0 => return String::from("Zero KB"),
+        1 => return String::from("1 byte"),
+        2..1000 => return format!("{bytes} bytes"),
+        _ => {}
+    }
+    let mut unit_bytes: u128 = 1;
+    for (unit, decimals) in UNITS {
+        unit_bytes *= 1000;
+        let scale = 10_u128.pow(decimals);
+        // `bytes / unit_bytes` with `decimals` decimals, rounded half up.
+        let rounded = (u128::from(bytes) * scale * 2 + unit_bytes) / (unit_bytes * 2);
+        if rounded < 1000 * scale {
+            let whole = rounded / scale;
+            let fraction = format!("{:0width$}", rounded % scale, width = decimals as usize);
+            let fraction = fraction.trim_end_matches('0');
+            return if fraction.is_empty() {
+                format!("{whole} {unit}")
+            } else {
+                format!("{whole}.{fraction} {unit}")
+            };
+        }
+    }
+    unreachable!("a u64 byte count is under 19 EB")
 }
 
 /// A whole number with a comma between each group of three digits: "1,234".

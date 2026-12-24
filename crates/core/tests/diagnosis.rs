@@ -89,6 +89,8 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
         gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(8.0),
     }
 }

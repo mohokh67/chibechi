@@ -6,7 +6,8 @@ use std::cmp::Ordering;
 
 use crate::app::{app_bundles, app_name};
 use crate::{
-    Metric, PROCESS_CPU, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Subject, Value,
+    Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_GPU, PROCESS_MEMORY,
+    PROCESS_THREADS, Process, Subject, Value,
 };
 
 /// A column of the Process table.
@@ -16,6 +17,8 @@ pub enum ProcessColumn {
     Cpu,
     Memory,
     Gpu,
+    DiskRead,
+    DiskWrite,
     Threads,
     User,
     Pid,
@@ -24,11 +27,13 @@ pub enum ProcessColumn {
 
 impl ProcessColumn {
     /// Every column, in the order the table shows them.
-    pub const ALL: [ProcessColumn; 8] = [
+    pub const ALL: [ProcessColumn; 10] = [
         ProcessColumn::Name,
         ProcessColumn::Cpu,
         ProcessColumn::Memory,
         ProcessColumn::Gpu,
+        ProcessColumn::DiskRead,
+        ProcessColumn::DiskWrite,
         ProcessColumn::Threads,
         ProcessColumn::User,
         ProcessColumn::Pid,
@@ -42,6 +47,8 @@ impl ProcessColumn {
             ProcessColumn::Cpu => PROCESS_CPU.name,
             ProcessColumn::Memory => PROCESS_MEMORY.name,
             ProcessColumn::Gpu => PROCESS_GPU.name,
+            ProcessColumn::DiskRead => PROCESS_DISK_READ.name,
+            ProcessColumn::DiskWrite => PROCESS_DISK_WRITE.name,
             ProcessColumn::Threads => PROCESS_THREADS.name,
             ProcessColumn::User => "User",
             ProcessColumn::Pid => "PID",
@@ -57,6 +64,8 @@ impl ProcessColumn {
             ProcessColumn::Cpu => PROCESS_CPU.summary,
             ProcessColumn::Memory => PROCESS_MEMORY.summary,
             ProcessColumn::Gpu => PROCESS_GPU.summary,
+            ProcessColumn::DiskRead => PROCESS_DISK_READ.summary,
+            ProcessColumn::DiskWrite => PROCESS_DISK_WRITE.summary,
             ProcessColumn::Threads => PROCESS_THREADS.summary,
             ProcessColumn::User => {
                 "The user account this Process runs as, such as yours, or root for parts of macOS."
@@ -77,6 +86,12 @@ impl ProcessColumn {
             ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &process.cpu_percent),
             ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &process.memory_bytes),
             ProcessColumn::Gpu => metric_text(&PROCESS_GPU, &process.gpu_percent),
+            ProcessColumn::DiskRead => {
+                metric_text(&PROCESS_DISK_READ, &process.disk_read_bytes_per_second)
+            }
+            ProcessColumn::DiskWrite => {
+                metric_text(&PROCESS_DISK_WRITE, &process.disk_write_bytes_per_second)
+            }
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &process.threads),
             ProcessColumn::User => Value::Available(process.user.clone()),
             ProcessColumn::Pid => Value::Available(process.pid.to_string()),
@@ -98,6 +113,14 @@ impl ProcessColumn {
             ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &app.total(|p| &p.cpu_percent)),
             ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &app.total(|p| &p.memory_bytes)),
             ProcessColumn::Gpu => metric_text(&PROCESS_GPU, &app.total(|p| &p.gpu_percent)),
+            ProcessColumn::DiskRead => metric_text(
+                &PROCESS_DISK_READ,
+                &app.total(|p| &p.disk_read_bytes_per_second),
+            ),
+            ProcessColumn::DiskWrite => metric_text(
+                &PROCESS_DISK_WRITE,
+                &app.total(|p| &p.disk_write_bytes_per_second),
+            ),
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &app.total(|p| &p.threads)),
             ProcessColumn::User => Value::Available(app.users()),
             ProcessColumn::Pid => Value::Available(String::new()),
@@ -114,6 +137,8 @@ impl ProcessColumn {
             ProcessColumn::Cpu => number(&process.cpu_percent),
             ProcessColumn::Memory => number(&process.memory_bytes),
             ProcessColumn::Gpu => number(&process.gpu_percent),
+            ProcessColumn::DiskRead => number(&process.disk_read_bytes_per_second),
+            ProcessColumn::DiskWrite => number(&process.disk_write_bytes_per_second),
             ProcessColumn::Threads => number(&process.threads),
             ProcessColumn::User => Some(SortKey::Text(Cow::Borrowed(&process.user))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(process.pid))),
@@ -138,6 +163,8 @@ impl ProcessColumn {
             ProcessColumn::Cpu => number(app.total(|p| &p.cpu_percent)),
             ProcessColumn::Memory => number(app.total(|p| &p.memory_bytes)),
             ProcessColumn::Gpu => number(app.total(|p| &p.gpu_percent)),
+            ProcessColumn::DiskRead => number(app.total(|p| &p.disk_read_bytes_per_second)),
+            ProcessColumn::DiskWrite => number(app.total(|p| &p.disk_write_bytes_per_second)),
             ProcessColumn::Threads => number(app.total(|p| &p.threads)),
             ProcessColumn::User => Some(SortKey::Text(Cow::Owned(app.users()))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(lowest_pid(subject)))),
@@ -288,6 +315,8 @@ pub enum Resource {
     Cpu,
     Memory,
     Gpu,
+    DiskRead,
+    DiskWrite,
 }
 
 impl Resource {
@@ -300,6 +329,8 @@ impl Resource {
             Resource::Cpu => &PROCESS_CPU,
             Resource::Memory => &PROCESS_MEMORY,
             Resource::Gpu => &PROCESS_GPU,
+            Resource::DiskRead => &PROCESS_DISK_READ,
+            Resource::DiskWrite => &PROCESS_DISK_WRITE,
         }
     }
 
@@ -309,6 +340,8 @@ impl Resource {
             Resource::Cpu => &process.cpu_percent,
             Resource::Memory => &process.memory_bytes,
             Resource::Gpu => &process.gpu_percent,
+            Resource::DiskRead => &process.disk_read_bytes_per_second,
+            Resource::DiskWrite => &process.disk_write_bytes_per_second,
         }
     }
 
@@ -317,6 +350,8 @@ impl Resource {
             Resource::Cpu => ProcessColumn::Cpu,
             Resource::Memory => ProcessColumn::Memory,
             Resource::Gpu => ProcessColumn::Gpu,
+            Resource::DiskRead => ProcessColumn::DiskRead,
+            Resource::DiskWrite => ProcessColumn::DiskWrite,
         }
     }
 }
