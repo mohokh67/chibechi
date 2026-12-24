@@ -23,6 +23,8 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Each metric is one `Metric` const in `crates/core/src/metric.rs`: name, one-sentence `summary` (hover tooltip), longer `explanation` (the "?" popover), `Unit` and `levels` (`None` for per-Process metrics, which have no Levels). Write values with `Metric::format`, never by hand. Pages show a metric with `metric_view::live_chart` (app); a new metric needs no new UI code. New units go in `Unit`, matching how Activity Monitor or Finder writes them.
 - A resource page shows its top 5 Processes with `top_list::render(Resource::X, monitor.processes(), cx)` (app). A new Process column is a `ProcessColumn` variant (core), a `Process` field and, for a resource, a `Resource` variant.
 - Tooltips use `metric_view::plain_words_tooltip`. A table cell shows an unavailable value as "Unavailable" with `Unavailable::text()` ("Unavailable: needs the Helper") on hover, because the full text does not fit a narrow column.
+- A page of related metrics follows the Network page: an enum per group (`NetworkSpeed`, `NetworkTotal`) with `ALL` and `metric()`, and a `Monitor` query per group built on `Monitor::series` (`crates/core/src/network.rs`). A value without a chart uses `metric_view::value_card`.
+- Network totals since ChiBeChi started come from interface byte counters, kept in `NetworkTotals` inside the `Monitor` because they reach past the Live range. The Mac's speed and totals leave VPN interfaces out, because their data also crosses the Wi-Fi or Ethernet interface that carries them.
 - Level colors come only from `palette::level_color` (app). Its test simulates protanopia, deuteranopia and tritanopia on the light and dark backgrounds, so keep it passing when you change a color.
 
 ## macOS gotchas
@@ -30,6 +32,10 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Per-Process data comes from libproc in `crates/app/src/platform/processes.rs`. Without root, `proc_listallpids`, `PROC_PIDT_SHORTBSDINFO` (name, user, parent) and `proc_pidpath` work for every Process; `proc_pid_rusage`, `PROC_PIDTASKINFO` and `PROC_PIDTBSDINFO` fail with EPERM for other users' Processes. EPERM becomes `Unavailable::NeedsHelper`.
 - libproc CPU times are Mach ticks, not nanoseconds: multiply by `mach_timebase_info` (125/3 on Apple Silicon).
 - `proc_pidpath(0)` fails with ESRCH: `kernel_task` has no executable file, so it is named by its short name.
+- Per-Process network use comes from Apple's private NetworkStatistics framework (`crates/app/src/platform/network/statistics.rs`, loaded with `dlopen`), which calls back on its own dispatch queue. macOS 27.3 shows it only the user's own sockets: other users' need Apple's private `com.apple.private.network.statistics` entitlement, and so do the `pcblist_n` sysctls (ADR 0005). `nettop -L` sees all but costs about 125% CPU.
+- A socket's report carries its PID only after `NStatSourceQueryDescription`, and its description can be out of date (read before the socket connected). So Process bytes are the Wi-Fi + wired + cellular counters, which leave loopback out; `rxBytes`/`txBytes` include loopback. A VPN socket counts as the interface that carries it.
+- Interface byte counters come from the `NET_RT_IFLIST2` sysctl (64-bit; `getifaddrs` gives 32-bit ones that wrap at 4 GB) and names from SystemConfiguration. "Connected" means up, not loopback, with IPv4 or non-link-local IPv6, which leaves out idle `utun`, `awdl0` and `llw0` interfaces.
+- `host_statistics` CPU ticks can stay the same between two Samples close together, more often when one test Process takes many Samples, so the live total CPU test takes Samples until one measures (up to 3 s).
 - Reading ~1,000 Processes costs about 10 ms per Sample, almost all of it kernel time inside libproc (measured with a C program too), so about 1% CPU at a 1-second rate. Paths and user names are cached per Process to keep it there. Sampling runs on the main thread.
 
 ## Build gotchas
@@ -46,5 +52,6 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 - Core tests drive the public API with `FakePlatform` replaying a Sample file (JSON Lines) from `crates/core/tests/fixtures/`. Record one on this Mac with `cargo run -p chibechi --example record_samples -- <file.jsonl> [count]`.
 - Every Sample field after `timestamp` is `#[serde(default)]`, so a missing field reads as `Unavailable::NotRecorded`. Keep new fields defaulted so old fixtures stay valid. The same goes for new `Process` fields.
+- `crates/core/tests/fixtures/network.jsonl` was recorded while `curl` downloaded at 400 KB/s, then stripped with `python3 -I scripts/strip-network-samples.py <raw> <fixture> curl` (keeps launchd and curl, account name becomes "alice").
 - Process tests build their Samples in code (`crates/core/tests/processes.rs`) instead of recording them: a recorded Process list holds the user's account name, Apps and home folder paths.
 - `crates/app/tests/live.rs` runs the same API against `MacPlatform`.
