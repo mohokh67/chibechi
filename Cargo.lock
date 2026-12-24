@@ -693,6 +693,7 @@ dependencies = [
  "gpui_platform",
  "libc",
  "mach2",
+ "objc2 0.6.5",
 ]
 
 [[package]]

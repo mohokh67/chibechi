@@ -74,6 +74,14 @@ impl Platform for MacPlatform {
             network: self.network.read(),
         }
     }
+
+    fn watch_wifi(&mut self, watch: bool) {
+        self.network.watch_wifi(watch);
+    }
+
+    fn request_location_permission(&mut self) {
+        self.network.request_location_permission();
+    }
 }
 
 /// Time all cores together have spent in each CPU state since boot, in

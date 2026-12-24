@@ -7,7 +7,10 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, NetworkSpeed, NetworkTotal, Process, TimeRange, Unavailable, Value};
+use chibechi_core::{
+    InterfaceKind, LocationPermission, Monitor, NetworkName, NetworkSpeed, NetworkTotal, Process,
+    TimeRange, Unavailable, Value,
+};
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
@@ -181,4 +184,68 @@ fn own_process_upload_counts_what_it_sends_to_the_network_but_not_loopback() {
     if sent_to_network {
         assert!(counted >= NETWORK_BYTES as f64, "{counted} bytes counted");
     }
+}
+
+/// Reads Wi-Fi but never opens the network-name section, so it only reads
+/// whether ChiBeChi may use Location and never asks: macOS shows no dialog.
+/// The messages never print the Wi-Fi details, which hold personal data.
+#[test]
+fn wifi_details_are_read_only_while_watched_and_the_name_waits_for_location_permission() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
+
+    monitor.watch_wifi(true);
+    monitor.take_sample();
+    let Some(wifi) = monitor.wifi().unwrap().cloned() else {
+        // Wi-Fi is off or not connected on this Mac: the section is hidden.
+        assert_eq!(monitor.network_name(), None);
+        return;
+    };
+
+    let signal = *wifi.signal_dbm.available().expect("signal strength");
+    assert!((-120.0..0.0).contains(&signal), "{signal} dBm");
+    if let Some(noise) = wifi.noise_dbm.available() {
+        assert!((-130.0..0.0).contains(noise), "{noise} dBm");
+    }
+    if let Some(speed) = wifi.link_speed_mbps.available() {
+        assert!(*speed > 0.0, "{speed} Mbps");
+    }
+    assert!(wifi.channel.available().expect("channel").number > 0);
+    let interfaces = monitor.network_interfaces().unwrap();
+    if let Some(traffic) = interfaces
+        .iter()
+        .find(|traffic| traffic.interface.id == wifi.interface_id)
+    {
+        assert_eq!(traffic.interface.kind, InterfaceKind::WiFi);
+        let addresses = wifi.ip_addresses.available().expect("IP addresses");
+        assert!(
+            !addresses.is_empty(),
+            "a connected interface has an address"
+        );
+        assert!(addresses.iter().all(|ip| !ip.is_loopback()));
+    }
+    if wifi.location_permission != LocationPermission::Allowed {
+        assert_eq!(
+            wifi.network_name,
+            Value::Unavailable(Unavailable::NeedsLocationPermission)
+        );
+    }
+    assert!(
+        matches!(monitor.network_name(), Some(NetworkName::Closed { .. })),
+        "the section stays closed until the user opens it"
+    );
+
+    // Read at most every few seconds: a Sample right after shows the same
+    // reading.
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+    assert!(
+        monitor.wifi().unwrap() == Some(&wifi),
+        "read again too soon"
+    );
+
+    monitor.watch_wifi(false);
+    monitor.take_sample();
+    assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
 }
