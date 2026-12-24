@@ -11,7 +11,9 @@ use chibechi_core::{Monitor, Process, TimeRange, Unavailable, Value};
 fn total_cpu_is_measured_from_the_second_sample() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
-    thread::sleep(Duration::from_millis(200));
+    // macOS 27.3 sometimes leaves the CPU tick counters unchanged for a few
+    // hundred milliseconds, so wait one real Sample interval.
+    thread::sleep(Duration::from_secs(1));
     monitor.take_sample();
 
     let points = monitor.total_cpu(TimeRange::Live).unwrap();

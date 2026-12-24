@@ -1,5 +1,6 @@
 //! The real Platform: reads metrics from macOS.
 
+pub mod helper;
 mod processes;
 
 use std::time::SystemTime;
