@@ -19,7 +19,8 @@
 #     builds in release mode and puts chibechi, chibechi-helper and a file
 #     named version in <dir>. It needs no signing identity.
 #   CHIBECHI_SIGN_IDENTITY=... scripts/bundle-app.sh --from-binaries <dir>
-#     bundles and signs those files as <dir>/ChiBeChi.app. It runs no cargo.
+#     checks that those files are plain files and Apple Silicon programs,
+#     then bundles and signs them as <dir>/ChiBeChi.app. It runs no cargo.
 #
 # Both parts get the hardened runtime and a secure timestamp from Apple, so
 # signing with a real identity needs a network connection. An ad hoc
@@ -71,6 +72,19 @@ cd "$(dirname "$0")/.."
 case "$mode" in
   from-binaries)
     binaries=$dir
+    # Another job built these files. Sign only plain files of the expected
+    # kind, never a link to some other file on this Mac.
+    for program in chibechi chibechi-helper; do
+      if [ -L "$dir/$program" ] || [ ! -f "$dir/$program" ] ||
+        [ "$(file -b "$dir/$program")" != "Mach-O 64-bit executable arm64" ]; then
+        echo "error: $dir/$program is not an Apple Silicon program" >&2
+        exit 1
+      fi
+    done
+    if [ -L "$dir/version" ] || [ ! -f "$dir/version" ]; then
+      echo "error: $dir/version is not a plain file" >&2
+      exit 1
+    fi
     version=$(cat "$dir/version")
     ;;
   *)

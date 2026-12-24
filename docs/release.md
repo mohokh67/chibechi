@@ -9,11 +9,15 @@ build (no secrets, read-only token)
   pack dist/ as binaries.tar, pass its SHA-256 to the next job, upload it as an artifact
 
 release (environment "release", needs build, runs no cargo)
-  check the secrets; check out only scripts/, bundle/ and packaging/
-  download binaries.tar, check its SHA-256, unpack it
+  check the secrets; check out only scripts/, bundle/ and packaging/ of the tagged commit
+  take the version from the tag, not from the build job
+  download the artifact into a new temp folder outside the workspace; it must hold binaries.tar only
+  check its SHA-256, unpack only chibechi, chibechi-helper and version into another new temp folder
+  check that version is the tag's version
   import the Developer ID certificate into a temporary keychain
-  scripts/bundle-app.sh --from-binaries dist   bundle, sign both (Developer ID, hardened runtime, secure timestamp)
-  scripts/notarize.sh dist/ChiBeChi.app        notarize, staple, check Gatekeeper
+  scripts/bundle-app.sh --from-binaries <dir>  check both are plain Apple Silicon executables, bundle, sign both
+                                               (Developer ID, hardened runtime, secure timestamp)
+  scripts/notarize.sh <dir>/ChiBeChi.app       notarize, staple, check Gatekeeper
   scripts/make-dmg.sh                          pack ChiBeChi-<version>.dmg with a link to /Applications, sign it
   scripts/notarize.sh <dmg>                    notarize, staple, check Gatekeeper
   gh release create                            upload the disk image to the GitHub Release for the tag
@@ -140,6 +144,6 @@ The Developer ID certificate lives only in the `release` environment's secrets a
 ## Follow-ups
 
 - Tighten the Helper's code-signing requirement (`PeerRequirement`) to Developer ID certificates only (certificate OIDs `1.2.840.113635.100.6.2.6` and `1.2.840.113635.100.6.1.13`), and add a launchd SpawnConstraint to the Helper, as the Process Actions ticket (#10) suggests.
-- Add a `zap` stanza to the cask when ChiBeChi writes files (History).
+- Keep the cask's `zap` stanza in step with the files ChiBeChi writes. Today that is `~/Library/Application Support/ChiBeChi` (settings and the version check, on `main`). Add History's files when they move elsewhere.
 - Apply to the official Homebrew cask list when ChiBeChi meets its popularity rules.
 - `hdiutil create` prints a deprecation warning on macOS 27 (it suggests `diskutil image create from`), but it still works on every macOS that ChiBeChi supports.
