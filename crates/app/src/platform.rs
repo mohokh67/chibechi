@@ -1,11 +1,18 @@
-//! The real Platform: reads metrics from macOS.
+//! The real Platform: reads metrics from macOS and runs Process Actions.
 
+mod actions;
+mod battery;
 mod cpu;
+pub mod helper;
+mod iokit;
+mod ioreport;
 mod processes;
+mod sensors;
+mod smc;
 
 use std::time::SystemTime;
 
-use chibechi_core::{Platform, Sample, Timestamp};
+use chibechi_core::{ActionError, ActionTarget, Platform, ProcessAction, Sample, Timestamp};
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
@@ -13,11 +20,13 @@ use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
 use self::processes::ProcessReader;
+use self::sensors::SensorReader;
 
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
     host: mach_port_t,
     cpu: CpuReader,
+    sensors: SensorReader,
     processes: ProcessReader,
 }
 
@@ -27,6 +36,7 @@ impl MacPlatform {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
             cpu: CpuReader::new(),
+            sensors: SensorReader::new(),
             processes: ProcessReader::new(),
         }
     }
@@ -50,7 +60,17 @@ impl Platform for MacPlatform {
         Sample {
             timestamp: Timestamp::from(SystemTime::now()),
             cpu: self.cpu.read(self.host),
+            sensors: self.sensors.read(),
+            battery: battery::read(),
             processes: self.processes.read(),
         }
+    }
+
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        actions::run(target, action)
     }
 }

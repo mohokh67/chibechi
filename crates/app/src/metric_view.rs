@@ -6,7 +6,7 @@
 
 use std::time::Duration;
 
-use chibechi_core::{LIVE_SPAN, Level, Levels, Metric, Point, Value};
+use chibechi_core::{LIVE_SPAN, Level, Metric, Point, Value};
 use gpui::{
     AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
@@ -104,6 +104,15 @@ pub fn level_bars(
     card(metric, cx)
         .child(header(metric, Some(current)))
         .child(body)
+        .child(legend(metric, cx))
+}
+
+/// A card with `metric`'s name, current value and Level, and its legend,
+/// for a value that changes too slowly for a chart, such as a battery's
+/// cycle count.
+pub fn value_card(metric: &Metric, current: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
+    card(metric, cx)
+        .child(header(metric, current))
         .child(legend(metric, cx))
 }
 
@@ -303,17 +312,9 @@ fn chart(
 /// of its Level, or `None` for a metric with no Levels or no fixed top.
 fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
     let top = metric.unit.full_scale()?;
-    let Levels {
-        yellow_from,
-        red_from,
-        ..
-    } = metric.levels?;
+    let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
     // Each band's highest and lowest value, top band first.
-    let bands = [
-        (Level::Red, top, red_from),
-        (Level::Yellow, red_from, yellow_from),
-        (Level::Green, yellow_from, 0.),
-    ];
+    let bands = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
 
     let bands = div()
         .absolute()

@@ -1,22 +1,25 @@
 //! The Processes page: every running Process in a flat table, sortable by any
-//! column and searchable by name or PID.
+//! column and searchable by name or PID, with Process Actions for the
+//! selected Process.
 
 use chibechi_core::{
-    Process, ProcessColumn, ProcessSort, SortOrder, Unavailable, Value, process_rows,
+    ActionReport, Process, ProcessColumn, ProcessSort, SortOrder, Unavailable, Value, process_rows,
 };
 use gpui::{
-    App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
+    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable, h_flex,
     input::{Input, InputEvent, InputState},
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
+    tag::Tag,
     v_flex,
 };
 
 use crate::metric_view::plain_words_tooltip;
+use crate::process_actions::{self, RunAction};
 
 /// The order of the rows while no column is sorted.
 const UNSORTED: ProcessSort = ProcessSort {
@@ -36,8 +39,13 @@ const FIRST_SORT: ProcessSort = ProcessSort {
 pub struct ProcessesPage {
     search: Entity<InputState>,
     table: Entity<TableState<ProcessTable>>,
+    /// The newest Process Action the user ran, and its result.
+    last_action: Option<ActionReport>,
     _search_changed: Subscription,
+    _table_changed: Subscription,
 }
+
+impl EventEmitter<RunAction> for ProcessesPage {}
 
 impl ProcessesPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -55,10 +63,14 @@ impl ProcessesPage {
                 });
             }
         });
+        // The action bar follows the selected row.
+        let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
         Self {
             search,
             table,
+            last_action: None,
             _search_changed: search_changed,
+            _table_changed: table_changed,
         }
     }
 
@@ -69,11 +81,22 @@ impl ProcessesPage {
             update_rows(table, cx, |rows| rows.processes = processes);
         });
     }
+
+    /// Shows the result of the newest Process Action.
+    pub fn show_last_action(&mut self, report: Option<&ActionReport>, cx: &mut Context<Self>) {
+        if self.last_action.as_ref() != report {
+            self.last_action = report.cloned();
+            cx.notify();
+        }
+    }
 }
 
 impl Render for ProcessesPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.table.read(cx).delegate();
+        let table = self.table.read(cx);
+        let rows = table.delegate();
+        let selected = table.selected_row().and_then(|row| rows.rows.get(row));
+        let action_bar = process_actions::action_bar(selected, &cx.weak_entity(), cx);
         let (count, body) = match &rows.processes {
             Ok(processes) => {
                 let count = if rows.search.trim().is_empty() {
@@ -107,10 +130,22 @@ impl Render for ProcessesPage {
                     ),
             )
             .child(
-                Input::new(&self.search)
-                    .prefix(Icon::new(IconName::Search).small())
-                    .cleanable(true)
-                    .max_w(px(320.)),
+                h_flex()
+                    .justify_between()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        Input::new(&self.search)
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true)
+                            .max_w(px(320.)),
+                    )
+                    .child(action_bar),
+            )
+            .children(
+                self.last_action
+                    .as_ref()
+                    .map(|report| process_actions::result_line(report, cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
     }
@@ -138,17 +173,16 @@ impl Default for ProcessTable {
 }
 
 /// Changes what the table shows with `change`, then keeps the selection on
-/// the same Process, wherever its row moves, while it is still shown.
+/// the same Process, wherever its row moves, while it is still shown. The
+/// action bar acts on the selection, so a new Process that got the same PID
+/// is never selected in its place.
 fn update_rows(
     table: &mut TableState<ProcessTable>,
     cx: &mut Context<TableState<ProcessTable>>,
     change: impl FnOnce(&mut ProcessTable),
 ) {
     let rows = &table.delegate().rows;
-    let selected = table
-        .selected_row()
-        .and_then(|row| rows.get(row))
-        .map(|process| process.pid);
+    let selected = table.selected_row().and_then(|row| rows.get(row)).cloned();
 
     let delegate = table.delegate_mut();
     change(delegate);
@@ -160,12 +194,12 @@ fn update_rows(
         Err(_) => Vec::new(),
     };
 
-    if let Some(pid) = selected {
+    if let Some(selected) = selected {
         match table
             .delegate()
             .rows
             .iter()
-            .position(|process| process.pid == pid)
+            .position(|process| process.is_same_process(&selected))
         {
             Some(row) => table.set_selected_row(row, cx),
             None => table.clear_selection(cx),
@@ -258,29 +292,44 @@ impl TableDelegate for ProcessTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let text = self
-            .rows
-            .get(row_ix)
-            .map(|process| ProcessColumn::ALL[col_ix].text(process));
-        match text {
-            Some(Value::Available(text)) => div().truncate().child(text).into_any_element(),
+        let Some(process) = self.rows.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let column = ProcessColumn::ALL[col_ix];
+        match column.text(process) {
+            Value::Available(text) if column == ProcessColumn::Name && is_suspended(process) => {
+                h_flex()
+                    .gap_1()
+                    .child(div().min_w_0().truncate().child(text))
+                    .child(Tag::warning().xsmall().child("Suspended"))
+                    .into_any_element()
+            }
+            Value::Available(text) => div().truncate().child(text).into_any_element(),
             // Too long for a cell: the reason is in the tooltip.
-            Some(Value::Unavailable(reason)) => div()
+            Value::Unavailable(reason) => div()
                 .id(("unavailable", col_ix))
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
                 .child("Unavailable")
                 .tooltip(plain_words_tooltip(reason.text()))
                 .into_any_element(),
-            None => div().into_any_element(),
         }
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
-        let text = match ProcessColumn::ALL[col_ix].text(self.rows.get(row_ix)?) {
+        let process = self.rows.get(row_ix)?;
+        let column = ProcessColumn::ALL[col_ix];
+        let text = match column.text(process) {
+            Value::Available(text) if column == ProcessColumn::Name && is_suspended(process) => {
+                format!("{text}, Suspended")
+            }
             Value::Available(text) => text,
             Value::Unavailable(reason) => reason.text(),
         };
         Some(text.into())
     }
+}
+
+fn is_suspended(process: &Process) -> bool {
+    process.suspended == Value::Available(true)
 }
