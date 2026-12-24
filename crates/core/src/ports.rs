@@ -184,6 +184,17 @@ pub struct Owner {
     pub app: Option<App>,
 }
 
+impl Owner {
+    /// Whether `other` is the same Process (PID and PID version). An owner
+    /// with no Process is never the same as another.
+    fn is_same(&self, other: &Owner) -> bool {
+        match (&self.process, &other.process) {
+            (Some(process), Some(other)) => process.is_same_process(other),
+            _ => false,
+        }
+    }
+}
+
 /// A port on this Mac where a Process waits for incoming connections.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListeningPort {
@@ -214,10 +225,10 @@ impl ListeningPort {
     /// Whether `other`, maybe from another Sample, is this very Listening
     /// Port: see [`Connection::is_same`].
     pub fn is_same(&self, other: &ListeningPort) -> bool {
-        is_same_socket(
-            (self.id, self.protocol, self.port, &self.owner),
-            (other.id, other.protocol, other.port, &other.owner),
-        )
+        self.id == other.id
+            && self.protocol == other.protocol
+            && self.port == other.port
+            && self.owner.is_same(&other.owner)
     }
 }
 
@@ -262,25 +273,13 @@ impl Connection {
     /// the same socket id, protocol and local port, held by the same Process
     /// (PID and PID version). A row keeps its selection only then, so a
     /// Process Action from it never reaches the owner of another socket.
+    /// The TCP state may differ: a Connection changes state as it closes.
     pub fn is_same(&self, other: &Connection) -> bool {
-        is_same_socket(
-            (self.id, self.protocol, self.local_port, &self.owner),
-            (other.id, other.protocol, other.local_port, &other.owner),
-        )
+        self.id == other.id
+            && self.protocol.name() == other.protocol.name()
+            && self.local_port == other.local_port
+            && self.owner.is_same(&other.owner)
     }
-}
-
-/// Whether two sockets, given by id, protocol, local port and owner, are
-/// one. The TCP state may differ: a Connection changes state as it closes.
-fn is_same_socket(
-    (id, protocol, port, owner): (SocketId, Protocol, u16, &Owner),
-    (other_id, other_protocol, other_port, other_owner): (SocketId, Protocol, u16, &Owner),
-) -> bool {
-    let same_owner = match (&owner.process, &other_owner.process) {
-        (Some(process), Some(other)) => process.is_same_process(other),
-        _ => false,
-    };
-    id == other_id && protocol.name() == other_protocol.name() && port == other_port && same_owner
 }
 
 /// The Listening Ports and Connections of one Sample.

@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
     ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, Exposure, ListeningPort,
-    Owner, Ports, Protocol, Subject, Timestamp, Unavailable, Value,
+    Metric, Owner, Ports, Protocol, Subject, Timestamp, Unavailable, Value,
 };
 use gpui::{
     App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement, IntoElement,
@@ -423,14 +423,12 @@ impl Row {
             (PortColumn::State, Row::Connection(connection)) => {
                 Cell::Text(connection.state().into())
             }
-            (PortColumn::BytesIn, Row::Connection(connection)) => metric_cell(
-                CONNECTION_BYTES_IN.format(&connection.bytes_in),
-                &connection.bytes_in,
-            ),
-            (PortColumn::BytesOut, Row::Connection(connection)) => metric_cell(
-                CONNECTION_BYTES_OUT.format(&connection.bytes_out),
-                &connection.bytes_out,
-            ),
+            (PortColumn::BytesIn, Row::Connection(connection)) => {
+                metric_cell(&CONNECTION_BYTES_IN, &connection.bytes_in)
+            }
+            (PortColumn::BytesOut, Row::Connection(connection)) => {
+                metric_cell(&CONNECTION_BYTES_OUT, &connection.bytes_out)
+            }
             (PortColumn::OpenSince, Row::Connection(connection)) => match &connection.open_since {
                 Value::Available(opened) => Cell::Text(age(*opened)),
                 Value::Unavailable(reason) => Cell::Unavailable(reason.clone()),
@@ -470,9 +468,9 @@ impl Cell {
     }
 }
 
-fn metric_cell(text: String, value: &Value<f64>) -> Cell {
+fn metric_cell(metric: &Metric, value: &Value<f64>) -> Cell {
     match value {
-        Value::Available(_) => Cell::Text(text),
+        Value::Available(_) => Cell::Text(metric.format(value)),
         Value::Unavailable(reason) => Cell::Unavailable(reason.clone()),
     }
 }
