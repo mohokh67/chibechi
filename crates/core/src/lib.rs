@@ -4,6 +4,8 @@
 
 mod action;
 mod app;
+mod labels;
+mod launchd;
 mod metric;
 mod monitor;
 mod platform;
@@ -12,6 +14,8 @@ mod process;
 mod process_detail;
 mod process_view;
 mod sample;
+mod settings;
+mod version_check;
 
 pub use action::{
     ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, ActionTarget,
@@ -19,6 +23,8 @@ pub use action::{
     is_critical_pid,
 };
 pub use app::{App, Subject, apps};
+pub use labels::{SYSTEM_FOLDERS, Volume, without_system_processes};
+pub use launchd::{LaunchdDefinitions, LaunchdService, NextStep, SettingsPane};
 pub use metric::{
     CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_COMPRESSED_MEMORY,
     PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_MEMORY, PROCESS_PAGE_FAULTS,
@@ -27,7 +33,8 @@ pub use metric::{
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};
 pub use ports::{
-    Connection, Exposure, ListeningPort, Owner, Ports, Protocol, Socket, SocketId, TcpState,
+    Connection, Exposure, HiddenPorts, ListeningPort, Owner, PortRows, Ports, Protocol, Socket,
+    SocketId, TcpState,
 };
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
@@ -38,4 +45,9 @@ pub use process_detail::{
 pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
+};
+pub use settings::{Settings, UpdateRate, read_settings_file, write_settings_file};
+pub use version_check::{
+    LATEST_RELEASE_URL, Release, ReleaseResponse, VERSION_CHECK_INTERVAL, VersionCheck,
+    VersionCheckError, read_version_check_file, write_version_check_file,
 };

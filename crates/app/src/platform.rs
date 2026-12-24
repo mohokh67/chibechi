@@ -3,14 +3,17 @@
 mod actions;
 mod detail;
 pub mod helper;
+mod host_names;
+mod launchd;
 mod processes;
 mod sockets;
 
+use std::net::IpAddr;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, Cpu, DetailFields, Platform, ProcessAction, Sample, Timestamp,
-    Unavailable, Value,
+    ActionError, ActionTarget, Cpu, DetailFields, LaunchdDefinitions, Platform, ProcessAction,
+    Sample, Timestamp, Unavailable, Value,
 };
 use chibechi_helper::Client;
 use mach2::kern_return::KERN_SUCCESS;
@@ -20,6 +23,8 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::detail::DetailReader;
+use self::host_names::HostNames;
+use self::launchd::DefinitionReads;
 use self::processes::ProcessReader;
 use self::sockets::SocketReader;
 
@@ -34,6 +39,8 @@ pub struct MacPlatform {
     /// Asks the Helper to run Process Actions on Protected Processes. It
     /// reaches the Helper only at the first one.
     helper: Client,
+    launchd_definitions: DefinitionReads,
+    host_names: HostNames,
 }
 
 impl MacPlatform {
@@ -46,6 +53,8 @@ impl MacPlatform {
             sockets: SocketReader::new(),
             detail: DetailReader::new(),
             helper: Client::new(),
+            launchd_definitions: DefinitionReads::default(),
+            host_names: HostNames::new(),
         }
     }
 
@@ -115,6 +124,22 @@ impl Platform for MacPlatform {
 
     fn watch_sockets(&mut self, watch: bool) {
         self.sockets.watch(watch);
+    }
+
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definitions.start();
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        self.launchd_definitions.take_finished()
+    }
+
+    fn look_up_host_names(&mut self, on: bool) {
+        self.host_names.look_up(on);
+    }
+
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_names.name(address)
     }
 }
 

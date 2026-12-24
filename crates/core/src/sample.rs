@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Socket;
+use crate::{Socket, Volume};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -62,6 +62,9 @@ pub struct Process {
     /// one ChiBeChi runs as.
     #[serde(default)]
     pub protected: Value<bool>,
+    /// The kind of volume that holds the program file.
+    #[serde(default)]
+    pub volume: Value<Volume>,
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,

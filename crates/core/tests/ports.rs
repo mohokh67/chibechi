@@ -9,8 +9,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use chibechi_core::{
     ActionCheck, ActionTarget, CONNECTION_BYTES_IN, Connection, Cpu, Exposure, FakePlatform,
     ListeningPort, Monitor, Ports, Process, ProcessAction, Protocol, Sample, Socket, SocketId,
-    TcpState, Timestamp, Unavailable, Value, check_action, check_app_action, read_sample_file,
-    write_sample_line,
+    TcpState, Timestamp, Unavailable, Value, Volume, check_action, check_app_action,
+    read_sample_file, write_sample_line,
 };
 
 const POSTGRES: &str = "/Applications/Postgres.app/Contents/Versions/16/bin/postgres";
@@ -24,6 +24,8 @@ fn process(pid: u32, path: &str) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(Volume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -32,7 +34,6 @@ fn process(pid: u32, path: &str) -> Process {
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
         threads: Value::Available(2.0),
-        protected: Value::Available(false),
     }
 }
 

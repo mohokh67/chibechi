@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, Sample, Signal, Timestamp, Unavailable, Value, apps, check_action,
+    ProcessAction, Sample, Signal, Timestamp, Unavailable, Value, Volume, apps, check_action,
     check_app_action, read_sample_file,
 };
 
@@ -30,6 +30,7 @@ fn own(pid: u32, path: &str) -> Process {
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
         protected: Value::Available(false),
+        volume: Value::Available(Volume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),

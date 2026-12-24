@@ -1,7 +1,7 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
-use std::io::{Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -11,9 +11,10 @@ use std::time::{Duration, SystemTime};
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, Environment, Exposure,
-    ListeningPort, Monitor, OpenFileKind, Platform, Ports, Process, ProcessAction, ProcessColumn,
-    ProcessSort, ProcessView, Protocol, Signal, SortOrder, Subject, TableRow, TimeRange,
-    Unavailable, Value, apps, check_action, check_app_action, process_table,
+    LaunchdService, ListeningPort, Monitor, OpenFileKind, Platform, Ports, Process, ProcessAction,
+    ProcessColumn, ProcessSort, ProcessView, Protocol, Signal, SortOrder, Subject, TableRow,
+    TcpState, TimeRange, Unavailable, Value, Volume, apps, check_action, check_app_action,
+    process_table,
 };
 
 #[test]
@@ -134,6 +135,127 @@ fn without_the_helper_a_protected_process_needs_it_for_every_process_action() {
         check_action(launchd, ProcessAction::Suspend),
         ActionCheck::Blocked(_)
     ));
+}
+
+/// A CUPS filter that ships with macOS, in a folder on the data volume.
+const CUPS_FILTER: &str = "/usr/libexec/cups/filter/gziptoany";
+
+#[test]
+fn labels_follow_the_real_program_file_and_its_user() {
+    // A copy of sleep outside the system volume, started through a path
+    // that begins with /usr. macOS runs a copied system program only after
+    // it is signed again.
+    let folder = std::env::temp_dir().join(format!("chibechi-labels-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let copy = folder.join("sleep");
+    signed_copy("/bin/sleep", &copy);
+    let disguised = format!("/usr/bin/../..{}", copy.display());
+    let copied_sleep = Child::start(Command::new(&disguised).arg("30"));
+    let system_sleep = Child::start(Command::new("/bin/sleep").arg("30"));
+    // A CUPS filter: macOS links /usr/libexec/cups to the writable data
+    // volume. With no file named, it waits for its input.
+    let cups_filter = Child::start(
+        Command::new(CUPS_FILTER)
+            .args(["1", "alice", "title", "1", ""])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    let find = |pid: u32| -> &Process {
+        processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .unwrap_or_else(|| panic!("PID {pid} is missing"))
+    };
+    let labels = |process: &Process| (process.is_system_process(), process.protected.clone());
+    let yes = || Value::Available(true);
+    let no = || Value::Available(false);
+
+    // macOS gives the real place of the copy, so ".." cannot fake a System
+    // Process.
+    let copied = find(copied_sleep.pid());
+    let real_path = std::fs::canonicalize(&copy).unwrap();
+    assert_eq!(
+        copied.path,
+        Value::Available(real_path.to_string_lossy().into_owned())
+    );
+    assert_eq!(labels(copied), (no(), no()));
+    // The same program in /bin is a System Process run by this user.
+    assert_eq!(labels(find(system_sleep.pid())), (yes(), no()));
+    // launchd ships with macOS and runs as root.
+    let launchd = find(1);
+    assert_eq!(launchd.volume, Value::Available(Volume::System));
+    assert_eq!(labels(launchd), (yes(), yes()));
+    // A program under /usr on the data volume is not a System Process.
+    let cups = find(cups_filter.pid());
+    assert_eq!(cups.path, Value::Available(CUPS_FILTER.to_owned()));
+    assert_eq!(cups.volume, Value::Available(Volume::Other));
+    assert_eq!(labels(cups), (no(), no()));
+    // This test's own program, built by cargo, is neither.
+    assert_eq!(labels(find(std::process::id())), (no(), no()));
+    // Safari and WebKit run from cryptexes of macOS, when they run at all.
+    let in_cryptex = |path: &String| {
+        ["OS", "App"].iter().any(|cryptex| {
+            path.starts_with(&format!("/System/Volumes/Preboot/Cryptexes/{cryptex}/"))
+        })
+    };
+    for process in processes
+        .iter()
+        .filter(|process| process.path.available().is_some_and(in_cryptex))
+    {
+        assert_eq!(
+            process.volume,
+            Value::Available(Volume::Cryptex),
+            "{process:?}"
+        );
+        assert_eq!(process.is_system_process(), yes(), "{process:?}");
+    }
+
+    drop((copied_sleep, system_sleep, cups_filter));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
+    let folder = std::env::temp_dir().join(format!("chibechi-symlink-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("program");
+    signed_copy("/bin/dash", &program);
+    // The program says when it runs, then waits for a line that never comes.
+    let mut child = Child::start(
+        Command::new(&program)
+            .args(["-c", "echo running; read line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
+    let mut running = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut running)
+        .unwrap();
+    // macOS still reads the file while the program starts, so only now does
+    // the file make way for a symlink to launchd's.
+    std::fs::remove_file(&program).unwrap();
+    std::os::unix::fs::symlink("/sbin/launchd", &program).unwrap();
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let process = wait_for(&mut monitor, child.pid(), |_| true);
+
+    assert_ne!(
+        process.volume,
+        Value::Available(Volume::System),
+        "{process:?}"
+    );
+    assert_ne!(
+        process.is_system_process(),
+        Value::Available(true),
+        "{process:?}"
+    );
+    drop(child);
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// A child Process this test starts. It is the only kind of Process the live
@@ -855,4 +977,61 @@ fn the_platform_reads_no_detail_once_a_process_runs_another_program() {
     wait_for(&mut monitor, pid, |process| process.name == "sleep");
 
     assert_eq!(platform.process_detail(shell_target), None);
+}
+
+#[test]
+fn launchd_definitions_of_macos_ask_for_file_sharing_and_remote_login() {
+    let mut platform = MacPlatform::new();
+    assert_eq!(platform.new_launchd_definitions(), None);
+    platform.read_launchd_definitions();
+    // The read runs in the background.
+    let mut definitions = None;
+    for _ in 0..500 {
+        definitions = platform.new_launchd_definitions();
+        if definitions.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let services = definitions.expect("the read ends within 10 s").services;
+    // Taken once.
+    assert_eq!(platform.new_launchd_definitions(), None);
+    let macos = |label: &str, port: u16, protocol: Protocol| LaunchdService {
+        label: label.into(),
+        port,
+        protocol,
+        ships_with_macos: true,
+    };
+
+    let tcp = Protocol::Tcp(TcpState::Listen);
+    for service in [
+        macos("com.apple.smbd", 445, tcp),
+        macos("com.openssh.sshd", 22, tcp),
+        macos("com.apple.screensharing", 5900, tcp),
+        macos("com.apple.netbiosd", 137, Protocol::Udp),
+    ] {
+        assert!(services.contains(&service), "{service:?} in {services:#?}");
+    }
+}
+
+#[test]
+fn a_host_name_comes_in_the_background_only_while_host_names_are_on() {
+    // Named by /etc/hosts, so the test sends no query off this Mac.
+    let localhost: IpAddr = "127.0.0.1".parse().unwrap();
+    let mut platform = MacPlatform::new();
+    assert_eq!(platform.host_name(localhost), None);
+
+    platform.look_up_host_names(true);
+    let mut name = None;
+    for _ in 0..250 {
+        name = platform.host_name(localhost);
+        if name.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(name.as_deref(), Some("localhost"));
+
+    platform.look_up_host_names(false);
+    assert_eq!(platform.host_name(localhost), None);
 }

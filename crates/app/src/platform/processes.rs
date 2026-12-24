@@ -10,13 +10,14 @@
 //! ADR 0002).
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int};
+use std::ffi::{CString, c_char, c_int};
 use std::mem::{self, size_of};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::ptr;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chibechi_core::{Process, Timestamp, Unavailable, Value};
+use chibechi_core::{Process, SYSTEM_FOLDERS, Timestamp, Unavailable, Value, Volume};
 use chibechi_helper::Client;
 use chibechi_helper::libproc::{
     Usage, c_string, os_error, pid_info, pid_version, read_usage, short_info,
@@ -63,6 +64,7 @@ struct Program {
     pid_version: Option<u32>,
     name: String,
     path: Value<String>,
+    volume: Value<Volume>,
     /// macOS sets it when the Process starts, so it is read once too.
     responsible_pid: Value<u32>,
     /// The same for the whole life of the Process, so it is read once too.
@@ -172,6 +174,7 @@ impl ProcessReader {
                 name: program.name.clone(),
                 user: self.user_name(info.pbsi_uid),
                 protected: Value::Available(info.pbsi_uid != self.own_uid),
+                volume: program.volume.clone(),
                 path: program.path.clone(),
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
                 parent_pid: Value::Available(info.pbsi_ppid),
@@ -264,10 +267,15 @@ impl Program {
             Value::Unavailable(_) => None,
         }
         .unwrap_or_else(|| c_string(&short_name));
+        let volume = match &path {
+            Value::Available(path) => program_volume(path),
+            Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
+        };
         Self {
             pid_version: None,
             name,
             path,
+            volume,
             responsible_pid: responsible_pid(pid),
             started_at: start_time(pid),
         }
@@ -321,6 +329,9 @@ fn start_time(pid: u32) -> Value<Timestamp> {
     }
 }
 
+/// The path of the program file that `pid` runs, from the file itself, not
+/// from how the program was started: macOS has already followed symlinks,
+/// `..`, letter case and firmlinks (checked on macOS 27.3).
 fn executable_path(pid: u32) -> Value<String> {
     let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buffer` has `buffer.len()` writable bytes.
@@ -336,6 +347,71 @@ fn executable_path(pid: u32) -> Value<String> {
     }
     buffer.truncate(length as usize);
     Value::Available(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// Where macOS mounts the Preboot volume. Its cryptexes are grafted into it,
+/// so `fstatfs` reports this volume for them.
+const PREBOOT: &str = "/System/Volumes/Preboot";
+
+/// The only cryptexes that ship with macOS. Their folder,
+/// `/System/Volumes/Preboot/Cryptexes`, is writable by every user, but
+/// these two are root's and cannot be removed or renamed.
+const CRYPTEXES: [&str; 2] = [
+    "/System/Volumes/Preboot/Cryptexes/OS/",
+    "/System/Volumes/Preboot/Cryptexes/App/",
+];
+
+/// The kind of volume that holds the program file at `path`, as
+/// [`executable_path`] gives it. The sealed system volume is the read-only
+/// one mounted on `/`; firmlinked folders such as `/usr/local` are on the
+/// data volume (checked on macOS 27.3).
+fn program_volume(path: &str) -> Value<Volume> {
+    // Not opening files elsewhere also keeps a slow network volume from
+    // holding up the Sample.
+    if !SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+        return Value::Available(Volume::Other);
+    }
+    let Ok(c_path) = CString::new(path) else {
+        return Value::Unavailable(Unavailable::MacOsError("the path holds a NUL byte".into()));
+    };
+    // The file is opened, failing on a symlink anywhere in the path, and its
+    // volume read from the open file. So a symlink to /sbin swapped in after
+    // proc_pidpath cannot lend another file the system volume. O_NONBLOCK
+    // keeps a named pipe swapped in from blocking the open.
+    // SAFETY: `c_path` is a C string.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Value::Unavailable(os_error("open"));
+    }
+    // SAFETY: `fd` was just opened here and nothing else owns it, so the
+    // `OwnedFd` closes it once.
+    let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    volume_of(&file, path)
+}
+
+/// The kind of volume that holds the open `file`, which was opened at
+/// `path`. The volume comes from the open file, never from the path alone.
+pub(super) fn volume_of(file: &impl AsRawFd, path: &str) -> Value<Volume> {
+    // SAFETY: all zeros is a valid `statfs` to fill in.
+    let mut info: libc::statfs = unsafe { mem::zeroed() };
+    // SAFETY: `file` is an open descriptor and `info` a `statfs` to fill in.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut info) } != 0 {
+        return Value::Unavailable(os_error("fstatfs"));
+    }
+    let mounted_on = c_string(&info.f_mntonname);
+    let read_only = info.f_flags & libc::MNT_RDONLY as u32 != 0;
+    Value::Available(if mounted_on == "/" && read_only {
+        Volume::System
+    } else if mounted_on == PREBOOT && CRYPTEXES.iter().any(|cryptex| path.starts_with(cryptex)) {
+        Volume::Cryptex
+    } else {
+        Volume::Other
+    })
 }
 
 /// The PID of every running Process.
@@ -381,4 +457,24 @@ fn look_up_user(uid: libc::uid_t) -> String {
     unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }
         .to_string_lossy()
         .into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A test cannot put a symlink under /usr, and macOS resolves the path of
+    // a running Process, so the live suite never reaches this guard. vi is a
+    // symlink to vim that ships with macOS.
+    #[test]
+    fn a_symlink_on_the_system_volume_has_no_volume_not_the_target_volume() {
+        assert_eq!(
+            program_volume("/usr/bin/vim"),
+            Value::Available(Volume::System)
+        );
+        assert!(matches!(
+            program_volume("/usr/bin/vi"),
+            Value::Unavailable(Unavailable::MacOsError(_))
+        ));
+    }
 }

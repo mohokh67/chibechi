@@ -13,7 +13,7 @@ use chibechi_core::{
     OpenFileKind, PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES, PROCESS_FOOTPRINT,
     PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, Ports, Process, ProcessColumn, ProcessDetail,
     ProcessMemory, Protocol, Sample, Socket, SocketId, THREAD_CPU, TableRow, TcpState, Thread,
-    Timestamp, Unavailable, Value,
+    Timestamp, Unavailable, Value, Volume,
 };
 
 /// A Process of the current user, started by the Process with PID `parent`.
@@ -23,6 +23,7 @@ fn process(pid: u32, name: &str, parent: u32) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: name.into(),
         user: "alice".into(),
+        volume: Value::Available(Volume::Other),
         path: Value::Available(format!("/usr/local/bin/{name}")),
         suspended: Value::Available(false),
         parent_pid: Value::Available(parent),

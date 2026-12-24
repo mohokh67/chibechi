@@ -1,6 +1,11 @@
 //! The Platform: the only boundary between the core and macOS.
 
-use crate::{ActionError, ActionTarget, DetailFields, ProcessAction, Sample, Value};
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+use crate::{
+    ActionError, ActionTarget, DetailFields, LaunchdDefinitions, ProcessAction, Sample, Value,
+};
 
 /// The only way the core reaches macOS. It has two jobs: take a Sample (and
 /// read the Process Detail of the one Process the user opened), and run a
@@ -49,6 +54,33 @@ pub trait Platform {
     /// time, so the UI asks for it only while it shows Ports. A Platform
     /// that does not need to save that time ignores this.
     fn watch_sockets(&mut self, _watch: bool) {}
+
+    /// Starts to read launchd's service definitions offline. Reading every
+    /// definition takes time, so the Monitor asks only when launchd holds a
+    /// Listening Port it did not hold before, never on every Sample. A
+    /// Platform that must read files reads in the background and gives the
+    /// result in a later [`Platform::new_launchd_definitions`].
+    fn read_launchd_definitions(&mut self) {}
+
+    /// The definitions of the newest read once it has ended, and only once.
+    /// A newer read replaces an older one that has not ended. A read that
+    /// failed gives definitions that are not complete.
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        None
+    }
+
+    /// Whether the user allows host-name lookups (reverse DNS) for remote
+    /// addresses. It is off until the Monitor turns it on. Turned off, the
+    /// Platform sends no more DNS queries and forgets the names it found.
+    fn look_up_host_names(&mut self, _on: bool) {}
+
+    /// The host name of `address`, when the Platform has found it by now.
+    /// It never waits for the network: a Platform that must ask asks in the
+    /// background and gives the name in a later call. The Monitor calls it
+    /// only while host-name lookup is on.
+    fn host_name(&mut self, _address: IpAddr) -> Option<String> {
+        None
+    }
 }
 
 /// A Platform that replays recorded Samples in order, and records every
@@ -68,6 +100,16 @@ pub struct FakePlatform {
     /// never hold them, because the environment can hold passwords and keys.
     details: Vec<(ActionTarget, DetailFields)>,
     detail_reads: Vec<ActionTarget>,
+    launchd_definitions: LaunchdDefinitions,
+    launchd_definition_reads: usize,
+    /// The definitions of the newest read, until the Monitor takes them.
+    read_definitions: Option<LaunchdDefinitions>,
+    /// How many more times the Monitor asks before the newest read ends.
+    read_polls_left: usize,
+    /// How many times the Monitor asks before a new read ends.
+    read_polls: usize,
+    host_names: HashMap<IpAddr, String>,
+    host_name_lookups: Vec<IpAddr>,
 }
 
 impl FakePlatform {
@@ -81,7 +123,50 @@ impl FakePlatform {
             quit_apps: Vec::new(),
             details: Vec::new(),
             detail_reads: Vec::new(),
+            launchd_definitions: LaunchdDefinitions::default(),
+            launchd_definition_reads: 0,
+            read_definitions: None,
+            read_polls_left: 0,
+            read_polls: 0,
+            host_names: HashMap::new(),
+            host_name_lookups: Vec::new(),
         }
+    }
+
+    /// This Platform with `definitions` as what a read of launchd's service
+    /// definitions finds.
+    pub fn with_launchd_definitions(self, definitions: LaunchdDefinitions) -> Self {
+        Self {
+            launchd_definitions: definitions,
+            ..self
+        }
+    }
+
+    /// This Platform with each read of launchd's service definitions ending
+    /// only after the Monitor asked for its result `polls` times, as a read
+    /// in the background does.
+    pub fn with_slow_launchd_reads(self, polls: usize) -> Self {
+        Self {
+            read_polls: polls,
+            ..self
+        }
+    }
+
+    /// This Platform with `host_names` as the answers to host-name lookups.
+    pub fn with_host_names(self, host_names: HashMap<IpAddr, String>) -> Self {
+        Self { host_names, ..self }
+    }
+
+    /// How many times the Monitor asked to read launchd's service
+    /// definitions.
+    pub fn launchd_definition_reads(&self) -> usize {
+        self.launchd_definition_reads
+    }
+
+    /// Every address the Monitor asked the host name of, oldest first: each
+    /// one would be a DNS query on the real Platform.
+    pub fn host_name_lookups(&self) -> &[IpAddr] {
+        &self.host_name_lookups
     }
 
     /// Gives `fields` as the Process Detail of the Process `target`, while
@@ -194,5 +279,26 @@ impl Platform for FakePlatform {
         }
         self.quit_apps.push(target);
         Ok(())
+    }
+
+    /// Records the read, which ends at once unless reads are slow.
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definition_reads += 1;
+        self.read_definitions = Some(self.launchd_definitions.clone());
+        self.read_polls_left = self.read_polls;
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        if self.read_definitions.is_some() && self.read_polls_left > 0 {
+            self.read_polls_left -= 1;
+            return None;
+        }
+        self.read_definitions.take()
+    }
+
+    /// Records the lookup, and answers at once from the names it was given.
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_name_lookups.push(address);
+        self.host_names.get(&address).cloned()
     }
 }

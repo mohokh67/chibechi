@@ -8,7 +8,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     Cpu, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample, SortOrder,
-    Timestamp, Unavailable, Value, process_rows, top_processes,
+    Timestamp, Unavailable, Value, Volume, process_rows, top_processes,
 };
 
 /// A Process of the current user, with every value measured.
@@ -19,6 +19,7 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
         name: name.into(),
         user: "alice".into(),
         protected: Value::Available(false),
+        volume: Value::Available(Volume::Other),
         path: Value::Available(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -31,7 +32,7 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
 }
 
 /// A Protected Process: macOS hides its CPU, memory and threads without the
-/// Helper.
+/// Helper. Each one here is also a System Process.
 fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
@@ -40,6 +41,7 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
         name: name.into(),
         user: user.into(),
         protected: Value::Available(true),
+        volume: Value::Available(Volume::System),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -124,6 +126,8 @@ fn every_process_is_a_row_including_protected_processes() {
             Value::Unavailable(Unavailable::NeedsHelper),
             Value::Available("root".into()),
             Value::Available("1".into()),
+            Value::Available("Yes".into()),
+            Value::Available("Yes".into()),
             Value::Available("/sbin/launchd".into()),
         ]
     );
@@ -144,6 +148,8 @@ fn a_measured_process_shows_every_column_like_activity_monitor() {
             Value::Available("14".into()),
             Value::Available("alice".into()),
             Value::Available("812".into()),
+            Value::Available("No".into()),
+            Value::Available("No".into()),
             Value::Available("/Applications/Safari.app/Contents/MacOS/Safari".into()),
         ]
     );

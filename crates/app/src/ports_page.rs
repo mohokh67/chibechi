@@ -1,13 +1,16 @@
 //! The Ports page: the Listening Ports and Connections of the user's own
 //! Processes, who can reach each Listening Port, and Process Actions on the
 //! owner of the selected row. A search for a port number shows its owner at
-//! once.
+//! once. A port launchd holds for a service names the service and points to
+//! where System Settings turns it off. "Hide System Processes" is on by
+//! default here, and a chip counts the ports it hides.
 
 use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
-    ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, Exposure, ListeningPort,
-    Metric, Owner, Ports, Protocol, Subject, Timestamp, Unavailable, Value,
+    ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, Exposure, HiddenPorts,
+    ListeningPort, Metric, NextStep, Owner, Ports, Protocol, Subject, Timestamp, Unavailable,
+    Value,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement,
@@ -19,6 +22,7 @@ use gpui_component::{
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
+    switch::Switch,
     table::{Column, DataTable, TableDelegate, TableState},
     tag::Tag,
     v_flex,
@@ -26,6 +30,7 @@ use gpui_component::{
 
 use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
+use crate::settings;
 
 /// What macOS hides from ChiBeChi without the Helper.
 pub(crate) const LIMITED_MODE: &str = "Limited Mode: macOS shows ChiBeChi only the ports of your own \
@@ -40,6 +45,7 @@ pub struct PortsPage {
     last_action: Option<ActionReport>,
     _search_changed: Subscription,
     _table_changed: Subscription,
+    _settings_changed: Subscription,
 }
 
 impl EventEmitter<RunAction> for PortsPage {}
@@ -49,8 +55,12 @@ impl PortsPage {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder("Search by port number, App or Process")
         });
+        let rows = PortsTable {
+            hide_system_processes: settings::get(cx).ports_page_hides_system_processes,
+            ..PortsTable::default()
+        };
         let table = cx.new(|cx| {
-            TableState::new(PortsTable::default(), window, cx)
+            TableState::new(rows, window, cx)
                 .col_movable(false)
                 .col_selectable(false)
         });
@@ -65,12 +75,19 @@ impl PortsPage {
         });
         // The action bar follows the selected row.
         let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
+        let settings_changed = settings::observe(cx, |this, cx| {
+            let hide = settings::get(cx).ports_page_hides_system_processes;
+            this.table.update(cx, |table, cx| {
+                update_rows(table, cx, |rows| rows.hide_system_processes = hide);
+            });
+        });
         Self {
             search,
             table,
             last_action: None,
             _search_changed: search_changed,
             _table_changed: table_changed,
+            _settings_changed: settings_changed,
         }
     }
 
@@ -100,13 +117,22 @@ impl Render for PortsPage {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let table = self.table.read(cx);
         let rows = table.delegate();
-        // Process Actions go to the Process that holds the selected port.
-        let owner = table
-            .selected_row()
-            .and_then(|row| rows.rows.get(row))
-            .and_then(|row| row.owner().process.clone())
-            .map(Subject::Process);
-        let action_bar = process_actions::action_bar(owner.as_ref(), &cx.weak_entity(), cx);
+        let selected = table.selected_row().and_then(|row| rows.rows.get(row));
+        // A port launchd holds for a service closes in System Settings; any
+        // other port by a Process Action on the Process that holds it.
+        let next_step = selected
+            .and_then(Row::listening_port)
+            .and_then(ListeningPort::launchd_next_step);
+        let action_bar = match next_step {
+            Some(step) => next_step_bar(step, cx),
+            None => {
+                let owner = selected
+                    .and_then(|row| row.owner().process.clone())
+                    .map(Subject::Process);
+                process_actions::action_bar(owner.as_ref(), &cx.weak_entity(), cx)
+                    .into_any_element()
+            }
+        };
         let views = ButtonGroup::new("ports-view")
             .small()
             .outline()
@@ -124,7 +150,7 @@ impl Render for PortsPage {
         let (count, body) = match &rows.ports {
             Ok(_) => {
                 let name = rows.view.name();
-                let count = if rows.search.trim().is_empty() {
+                let count = if rows.search.trim().is_empty() && !rows.hide_system_processes {
                     format!("{} {name}", rows.total)
                 } else {
                     format!("{} of {} {name}", rows.rows.len(), rows.total)
@@ -152,10 +178,30 @@ impl Render for PortsPage {
                     .gap_4()
                     .child(div().text_2xl().child("Ports"))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
+                        h_flex()
+                            .gap_4()
+                            .children(hidden_chip(rows.hidden))
+                            .child(
+                                Switch::new("ports-hide-system-processes")
+                                    .small()
+                                    .label("Hide System Processes")
+                                    .tooltip(
+                                        "Hides the ports of Processes that run programs shipped \
+                                         with macOS, so the ports of your own Apps stand out.",
+                                    )
+                                    .checked(rows.hide_system_processes)
+                                    .on_change(|on, _, cx| {
+                                        settings::update(cx, |settings| {
+                                            settings.ports_page_hides_system_processes = *on;
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(count),
+                            ),
                     ),
             )
             .child(
@@ -189,6 +235,55 @@ impl Render for PortsPage {
             )
             .child(div().flex_1().min_h_0().child(body))
     }
+}
+
+/// The chip that counts the rows "Hide System Processes" hides, or nothing
+/// when it hides none. A click shows them.
+fn hidden_chip(hidden: HiddenPorts) -> Option<Button> {
+    if hidden.count == 0 {
+        return None;
+    }
+    let label = match hidden.open_to_network {
+        0 => format!("{} hidden", hidden.count),
+        open => format!("{} hidden, {open} open to the network", hidden.count),
+    };
+    Some(
+        Button::new("show-hidden-ports")
+            .small()
+            .outline()
+            .label(label)
+            .tooltip("The ports of System Processes. Click to show them.")
+            .on_click(|_, _, cx| {
+                settings::update(cx, |settings| {
+                    settings.ports_page_hides_system_processes = false;
+                });
+            }),
+    )
+}
+
+/// What the user can do about a port launchd holds for a service, in place
+/// of the Process Actions, which are blocked on launchd.
+fn next_step_bar(step: NextStep, cx: &App) -> AnyElement {
+    h_flex()
+        .gap_2()
+        .max_w(px(560.))
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(step.text),
+        )
+        .children(step.settings_pane.map(|pane| {
+            // A fixed link of ChiBeChi's own, never made from a definition.
+            let url = pane.url;
+            Button::new("open-system-settings")
+                .small()
+                .outline()
+                .label("Open System Settings")
+                .tooltip(pane.place)
+                .on_click(move |_, _, cx| cx.open_url(url))
+        }))
+        .into_any_element()
 }
 
 /// The two lists of the page.
@@ -299,8 +394,9 @@ impl PortColumn {
                  network the Mac is on."
             }
             PortColumn::RemoteAddress => {
-                "The address and port at the other end, as numbers. ChiBeChi does not look up \
-                 their names."
+                "The address and port at the other end. With host names on in Settings, the \
+                 name the address gives for itself comes after it. Whoever owns the address \
+                 picks that name."
             }
             PortColumn::Exposure => "Who can reach the port: only this Mac, or the network too.",
             PortColumn::State => "What the port or Connection does now.",
@@ -308,7 +404,10 @@ impl PortColumn {
             PortColumn::BytesOut => CONNECTION_BYTES_OUT.summary,
             PortColumn::OpenSince => "How long ago the Connection opened.",
             PortColumn::App => "The App of the Process that holds the port.",
-            PortColumn::Process => "The Process that holds the port.",
+            PortColumn::Process => {
+                "The Process that holds the port, and for launchd, the service it likely holds \
+                 the port for."
+            }
             PortColumn::Pid => "The Process ID of the Process that holds the port.",
         }
     }
@@ -342,9 +441,13 @@ struct PortsTable {
     ports: Result<Ports, Unavailable>,
     view: PortsView,
     search: String,
-    /// The rows of the view that match the search, in the core's order.
+    hide_system_processes: bool,
+    /// The rows of the view that match the search and are not hidden, in
+    /// the core's order.
     rows: Vec<Row>,
-    /// How many rows the view has without the search.
+    /// The rows that match the search but "Hide System Processes" hides.
+    hidden: HiddenPorts,
+    /// How many rows the view has without the search or hiding.
     total: usize,
 }
 
@@ -354,7 +457,9 @@ impl Default for PortsTable {
             ports: Err(Unavailable::NeedsEarlierSample),
             view: PortsView::default(),
             search: String::new(),
+            hide_system_processes: false,
             rows: Vec::new(),
+            hidden: HiddenPorts::default(),
             total: 0,
         }
     }
@@ -396,6 +501,13 @@ impl Row {
         matches!(self, Row::Listening(port) if port.exposure == Exposure::OpenToNetwork)
     }
 
+    fn listening_port(&self) -> Option<&ListeningPort> {
+        match self {
+            Row::Listening(port) => Some(port),
+            Row::Connection(_) => None,
+        }
+    }
+
     /// The cell of `column` in row `row_ix`, as either list shows it.
     pub(crate) fn cell_element(&self, column: PortColumn, row_ix: usize, cx: &App) -> AnyElement {
         // Each cell with a tooltip needs an id of its own.
@@ -427,6 +539,29 @@ impl Row {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
                 .into_any_element(),
+            Cell::Remote {
+                address,
+                host_name,
+                full,
+            } => div()
+                .id(id)
+                .flex()
+                .gap_1()
+                .overflow_hidden()
+                .child(div().flex_shrink_0().whitespace_nowrap().child(address))
+                .when_some(host_name, |cell, name| {
+                    cell.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(name),
+                    )
+                })
+                .tooltip(plain_words_tooltip(full))
+                .into_any_element(),
             // Too long for a cell: the reason is in the tooltip.
             Cell::Unavailable(reason) => div()
                 .id(id)
@@ -457,9 +592,11 @@ impl Row {
                 Cell::Text(String::from("Every address"))
             }
             (PortColumn::Address, Row::Listening(port)) => Cell::Text(port.address.to_string()),
-            (PortColumn::RemoteAddress, Row::Connection(connection)) => {
-                Cell::Text(connection.remote.to_string())
-            }
+            (PortColumn::RemoteAddress, Row::Connection(connection)) => Cell::Remote {
+                address: connection.remote.to_string(),
+                host_name: connection.remote_host_name_text(),
+                full: connection.remote_full_text(),
+            },
             (PortColumn::Exposure, Row::Listening(port)) => Cell::Exposure(port.exposure),
             (PortColumn::State, Row::Listening(port)) => Cell::Text(port.state().into()),
             (PortColumn::State, Row::Connection(connection)) => {
@@ -479,10 +616,17 @@ impl Row {
                 Some(app) => Cell::Text(app.name.clone()),
                 None => Cell::Muted(String::from("No App")),
             },
-            (PortColumn::Process, _) => match &owner.process {
-                Some(process) => Cell::Text(process.name.clone()),
-                None => Cell::Muted(String::from("Ended")),
-            },
+            (PortColumn::Process, _) => {
+                // launchd, with the service it holds the port for.
+                let launchd = self
+                    .listening_port()
+                    .and_then(ListeningPort::launchd_owner_text);
+                match (launchd, &owner.process) {
+                    (Some(text), _) => Cell::Text(text),
+                    (None, Some(process)) => Cell::Text(process.name.clone()),
+                    (None, None) => Cell::Muted(String::from("Ended")),
+                }
+            }
             (PortColumn::Pid, _) => Cell::Text(owner.pid.to_string()),
             // A column of the other list.
             _ => Cell::Muted(String::new()),
@@ -495,6 +639,14 @@ enum Cell {
     Text(String),
     /// Text in a softer color, for an owner the row does not have.
     Muted(String),
+    /// The remote address, which is never cut, then the host name its owner
+    /// picked, cut from its start so its domain stays. The tooltip has the
+    /// whole text.
+    Remote {
+        address: String,
+        host_name: Option<String>,
+        full: String,
+    },
     Unavailable(Unavailable),
     Exposure(Exposure),
 }
@@ -503,7 +655,7 @@ impl Cell {
     /// The cell as a screen reader reads it.
     fn label(&self) -> String {
         match self {
-            Cell::Text(text) | Cell::Muted(text) => text.clone(),
+            Cell::Text(text) | Cell::Muted(text) | Cell::Remote { full: text, .. } => text.clone(),
             Cell::Unavailable(reason) => reason.text(),
             Cell::Exposure(exposure) => exposure.name().into(),
         }
@@ -558,32 +710,38 @@ fn update_rows(
 
     let delegate = table.delegate_mut();
     change(delegate);
-    let (rows, total) = match &delegate.ports {
+    let (search, hide) = (&delegate.search, delegate.hide_system_processes);
+    let (rows, hidden, total) = match &delegate.ports {
         Ok(ports) => match delegate.view {
-            PortsView::ListeningPorts => (
-                ports
-                    .listening_ports
-                    .iter()
-                    .filter(|port| port.matches(&delegate.search))
-                    .cloned()
-                    .map(Row::Listening)
-                    .collect(),
-                ports.listening_ports.len(),
-            ),
-            PortsView::Connections => (
-                ports
-                    .connections
-                    .iter()
-                    .filter(|connection| connection.matches(&delegate.search))
-                    .cloned()
-                    .map(Row::Connection)
-                    .collect(),
-                ports.connections.len(),
-            ),
+            PortsView::ListeningPorts => {
+                let rows = ports.listening_port_rows(search, hide);
+                (
+                    rows.shown
+                        .into_iter()
+                        .cloned()
+                        .map(Row::Listening)
+                        .collect(),
+                    rows.hidden,
+                    ports.listening_ports.len(),
+                )
+            }
+            PortsView::Connections => {
+                let rows = ports.connection_rows(search, hide);
+                (
+                    rows.shown
+                        .into_iter()
+                        .cloned()
+                        .map(Row::Connection)
+                        .collect(),
+                    rows.hidden,
+                    ports.connections.len(),
+                )
+            }
         },
-        Err(_) => (Vec::new(), 0),
+        Err(_) => (Vec::new(), HiddenPorts::default(), 0),
     };
     delegate.rows = rows;
+    delegate.hidden = hidden;
     delegate.total = total;
     if delegate.view != view {
         // The other list has other columns.
