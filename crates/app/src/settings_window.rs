@@ -9,7 +9,7 @@ use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Sw
 
 use crate::settings;
 
-/// The settings window: the update rate and the version check.
+/// The settings window: the update rate, the version check and host names.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -40,7 +40,7 @@ pub fn open(cx: &mut App) {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(440.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(620.)), cx)),
         is_resizable: false,
         ..Default::default()
     };
@@ -106,9 +106,35 @@ impl Render for SettingsWindow {
                     .child(
                         "ChiBeChi asks GitHub once a day if a newer version exists, and shows \
                          a notice with a link. It never downloads or installs anything, and \
-                         it sends no data about you or your Mac. With this off, ChiBeChi \
-                         makes no network requests.",
+                         it sends no data about you or your Mac.",
                     ),
+            )
+            .child(div().pt_3().font_semibold().child("Host names"))
+            .child(
+                Switch::new("look-up-host-names")
+                    .label("Show host names on the Ports page")
+                    .checked(current.look_up_host_names)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.look_up_host_names = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "While the Ports page shows, ChiBeChi asks your DNS server for the name \
+                         of each address a Connection goes to, such as dns.google for 8.8.8.8. \
+                         Your DNS server then sees those addresses. Whoever controls an address \
+                         picks its name, so the address stays next to it.",
+                    ),
+            )
+            .child(
+                div()
+                    .pt_3()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("With both switches off, ChiBeChi makes no network requests."),
             )
     }
 }

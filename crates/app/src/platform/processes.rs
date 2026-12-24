@@ -423,6 +423,12 @@ fn program_volume(path: &str) -> Value<Volume> {
     // SAFETY: `fd` was just opened here and nothing else owns it, so the
     // `OwnedFd` closes it once.
     let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    volume_of(&file, path)
+}
+
+/// The kind of volume that holds the open `file`, which was opened at
+/// `path`. The volume comes from the open file, never from the path alone.
+pub(super) fn volume_of(file: &impl AsRawFd, path: &str) -> Value<Volume> {
     // SAFETY: all zeros is a valid `statfs` to fill in.
     let mut info: libc::statfs = unsafe { mem::zeroed() };
     // SAFETY: `file` is an open descriptor and `info` a `statfs` to fill in.

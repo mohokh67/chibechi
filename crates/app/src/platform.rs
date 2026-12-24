@@ -1,13 +1,17 @@
 //! The real Platform: reads metrics from macOS and runs Process Actions.
 
 mod actions;
+mod host_names;
+mod launchd;
 mod processes;
 mod sockets;
 
+use std::net::IpAddr;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, Cpu, Platform, ProcessAction, Sample, Timestamp, Unavailable, Value,
+    ActionError, ActionTarget, Cpu, LaunchdService, Platform, ProcessAction, Sample, Timestamp,
+    Unavailable, Value,
 };
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_init::mach_host_self;
@@ -15,6 +19,7 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
+use self::host_names::HostNames;
 use self::processes::ProcessReader;
 use self::sockets::SocketReader;
 
@@ -25,6 +30,7 @@ pub struct MacPlatform {
     previous_ticks: Option<CpuTicks>,
     processes: ProcessReader,
     sockets: SocketReader,
+    host_names: HostNames,
 }
 
 impl MacPlatform {
@@ -35,6 +41,7 @@ impl MacPlatform {
             previous_ticks: None,
             processes: ProcessReader::new(),
             sockets: SocketReader::new(),
+            host_names: HostNames::new(),
         }
     }
 
@@ -92,6 +99,18 @@ impl Platform for MacPlatform {
 
     fn watch_sockets(&mut self, watch: bool) {
         self.sockets.watch(watch);
+    }
+
+    fn launchd_services(&mut self) -> Vec<LaunchdService> {
+        launchd::read_services()
+    }
+
+    fn look_up_host_names(&mut self, on: bool) {
+        self.host_names.look_up(on);
+    }
+
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_names.name(address)
     }
 }
 

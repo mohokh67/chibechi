@@ -1,7 +1,7 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -10,10 +10,10 @@ use std::time::{Duration, SystemTime};
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, App, Exposure, ListeningPort, Monitor, Ports, Process,
-    ProcessAction, ProcessColumn, ProcessSort, ProcessView, Protocol, Signal, SortOrder, Subject,
-    TableRow, TimeRange, Unavailable, Value, Volume, apps, check_action, check_app_action,
-    process_table,
+    ActionCheck, ActionError, ActionResult, App, Exposure, LaunchdService, ListeningPort, Monitor,
+    Platform, Ports, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, Protocol,
+    Signal, SortOrder, Subject, TableRow, TcpState, TimeRange, Unavailable, Value, Volume, apps,
+    check_action, check_app_action, process_table,
 };
 
 #[test]
@@ -708,4 +708,47 @@ fn a_loopback_connection_shows_its_state_bytes_and_open_time() {
             .expect("macOS says when it opened"),
     );
     assert!((start..end).contains(&opened), "{opened:?}");
+}
+
+#[test]
+fn launchd_definitions_of_macos_ask_for_file_sharing_and_remote_login() {
+    let services = MacPlatform::new().launchd_services();
+    let macos = |label: &str, port: u16, protocol: Protocol| LaunchdService {
+        label: label.into(),
+        port,
+        protocol,
+        ships_with_macos: true,
+    };
+
+    let tcp = Protocol::Tcp(TcpState::Listen);
+    for service in [
+        macos("com.apple.smbd", 445, tcp),
+        macos("com.openssh.sshd", 22, tcp),
+        macos("com.apple.screensharing", 5900, tcp),
+        macos("com.apple.netbiosd", 137, Protocol::Udp),
+    ] {
+        assert!(services.contains(&service), "{service:?} in {services:#?}");
+    }
+}
+
+#[test]
+fn a_host_name_comes_in_the_background_only_while_host_names_are_on() {
+    // Named by /etc/hosts, so the test sends no query off this Mac.
+    let localhost: IpAddr = "127.0.0.1".parse().unwrap();
+    let mut platform = MacPlatform::new();
+    assert_eq!(platform.host_name(localhost), None);
+
+    platform.look_up_host_names(true);
+    let mut name = None;
+    for _ in 0..250 {
+        name = platform.host_name(localhost);
+        if name.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(name.as_deref(), Some("localhost"));
+
+    platform.look_up_host_names(false);
+    assert_eq!(platform.host_name(localhost), None);
 }

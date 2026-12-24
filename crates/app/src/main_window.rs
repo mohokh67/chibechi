@@ -53,6 +53,7 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut monitor = Monitor::new(MacPlatform::new());
+        monitor.look_up_host_names(settings::get(cx).look_up_host_names);
         monitor.take_sample();
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
@@ -111,7 +112,13 @@ impl MainWindow {
     }
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        let update_rate = settings::get(cx).update_rate;
+        let settings = settings::get(cx);
+        self.monitor.look_up_host_names(settings.look_up_host_names);
+        // Host names go at once when the user turns them off.
+        if self.page == Page::Ports {
+            self.show_ports(cx);
+        }
+        let update_rate = settings.update_rate;
         if update_rate != self.update_rate {
             self.update_rate = update_rate;
             // Dropping the old task stops its loop.

@@ -14,9 +14,15 @@ Select a Process to Quit, Force Kill, Suspend or Resume it, or to send it any Un
 
 The Ports page lists every Listening Port (a port where a Process waits for others to connect) and every Connection over TCP and UDP, IPv4 and IPv6, with the App and Process that own it. Each Listening Port shows its Exposure: "This Mac only" when it listens on a loopback address, or "Open to network", highlighted, when other devices can reach it. Connections show the remote address as numbers, their state, bytes in and out and how long ago they opened. Type a port number in the search box to see its owner at once, and select a row to Quit or Force Kill the owner with the usual confirmation. Ports data is live only: ChiBeChi never saves it. Without the Helper, macOS shows ChiBeChi only the ports of your own Processes.
 
+When `launchd` holds a port for a service, such as File Sharing on port 445, the row names the service. ChiBeChi finds it offline in launchd's service definitions and never runs anything they name. Instead of Quit or Force Kill, the row tells you how to close the port, with a button that opens the System Settings pane for it. A service another App added points to Login Items & Extensions. When more than one definition asks for the same port, ChiBeChi lists them all and links to no pane, because it cannot tell which one it is.
+
+"Hide System Processes" is on by default on the Ports page, and ChiBeChi remembers it apart from the Processes page. A chip shows how many ports it hides and how many of them are open to the network; click it to show them. A port `launchd` holds stays shown unless only a definition that ships with macOS asks for it, so a service another App added is never hidden.
+
+Settings has a switch to show host names on the Ports page, off by default. With it on, ChiBeChi asks your DNS server for the name of each address a Connection goes to, in the background, and shows it next to the address. With it off, ChiBeChi sends no DNS queries for Connections. Names stay in memory only.
+
 ChiBeChi takes a Sample and redraws at the update rate: every second by default. To change it, open Settings (Cmd-,) and pick 0.5, 1, 2 or 5 seconds. ChiBeChi remembers the choice. While its window is hidden (minimized, covered or behind a locked screen), ChiBeChi stops drawing but keeps taking Samples.
 
-Once a day, ChiBeChi asks GitHub Releases if a newer version exists. When one does, the main window shows a notice with a link to its release page. ChiBeChi never downloads or installs anything, and the request carries no data about you or your Mac. This check is ChiBeChi's only network request. To turn it off, open Settings and switch off "Check for a new version once a day". ChiBeChi sends no telemetry, analytics or crash reports.
+Once a day, ChiBeChi asks GitHub Releases if a newer version exists. When one does, the main window shows a notice with a link to its release page. ChiBeChi never downloads or installs anything, and the request carries no data about you or your Mac. To turn it off, open Settings and switch off "Check for a new version once a day". With that switch and the host names switch off, ChiBeChi makes no network requests. ChiBeChi sends no telemetry, analytics or crash reports.
 
 ## Requirements
 

@@ -169,8 +169,8 @@ impl<P: Platform> Monitor<P> {
     /// Whether the next Samples read the socket list for [`Monitor::ports`].
     /// The UI turns it on only while it shows Ports, because reading the
     /// list costs CPU time. Turning it on (from off) also reads launchd's
-    /// service definitions again, once. Turning it off forgets the list at once, so
-    /// Ports never shows sockets from before the user came back.
+    /// service definitions again, once. Turning it off forgets the list at
+    /// once, so Ports never shows sockets from before the user came back.
     pub fn watch_ports(&mut self, watch: bool) {
         self.platform.watch_sockets(watch);
         if watch && !self.watching_ports {
