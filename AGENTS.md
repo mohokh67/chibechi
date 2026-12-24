@@ -43,10 +43,19 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - gpui comes from `zed-industries/gpui` and gpui-component from `longbridge/gpui-kit` (the renamed gpui-component repo; the crate is still `gpui-component`), each pinned to one `rev` in the root `Cargo.toml` (ADR 0003).
 - gpui-component asks for gpui `=0.3.0` from crates.io. The root `[patch.crates-io]` points every gpui crate at our pinned git rev, so there is one copy. Bump all the revs together, then check `cargo tree -d | grep gpui` prints nothing.
 - `gpui_platform` must keep the `runtime_shaders` feature. This Mac has Xcode Command Line Tools only, with no `metal` compiler, so gpui's offline shader build fails without it. The shaders compile when the app starts.
-- CI (`.github/workflows/ci.yml`) pins Rust in `RUST_TOOLCHAIN`, so a new release's clippy lints never break CI unasked. Bump it on purpose.
+- CI (`.github/workflows/ci.yml`) pins Rust in `RUST_TOOLCHAIN`, so a new release's clippy lints never break CI unasked. Bump it on purpose, together with the same line in `release.yml`.
 - gpui-component's theme starts in Light. `main.rs` syncs it with the system appearance when the window opens and on every change.
 - The Level bands in `metric_view` sit behind a `LineChart` and assume its plot fills the chart above the x-axis gap (`TEXT_SIZE + TEXT_GAP * 4`, the chart's private `AXIS_GAP`), with `y_padding(0., 0.)` and y labels `Inside`. After a gpui-component bump, check the bands still meet the y-axis ticks.
 - To confirm the app window opened, run `swift scripts/list-windows.swift chibechi` while the app runs (`ChiBeChi` for the bundled app, whose window owner is its bundle name). `screencapture` fails here: there is no Screen Recording permission.
+
+## Release
+
+- `.github/workflows/release.yml` runs only on a pushed `v*.*.*` tag. Each of its steps is a script in `scripts/` (`bundle-app.sh`, `notarize.sh`, `make-dmg.sh`, `render-cask.sh`, `update-tap.sh`), so a maintainer can run a release by hand. `docs/release.md` lists the secrets (in the `release` environment) and the steps.
+- Never run `notarize.sh` or `update-tap.sh` for real from an agent session: they send code to Apple and commit to the tap. Test them with a fake `xcrun` or `gh` first on `PATH`. Ad hoc builds (`CHIBECHI_SIGN_IDENTITY=-`) go through `bundle-app.sh` and `make-dmg.sh`, and Gatekeeper (`spctl`) rejects them.
+- The app's entitlements are in `bundle/chibechi.entitlements`. Under the hardened runtime, each protected resource (Location today) needs an entitlement there and a usage text in `bundle/Info.plist`, or macOS never shows its permission dialog.
+- `codesign` always gets `--timestamp`: a real identity needs the network to sign, and ad hoc signing skips the timestamp without an error.
+- `bundle-app.sh` builds with `--locked`. After a version bump, run `cargo update --workspace` so `Cargo.lock` agrees.
+- `brew ruby` turns on Homebrew developer mode for good. To load a cask with Homebrew's DSL, set `HOMEBREW_DEVELOPER=1` on the command instead.
 
 ## Testing
 
