@@ -8,7 +8,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use chibechi_core::{
-    Metric, Monitor, Platform, Point, Process, QueryError, Resource, TimeRange, Timestamp,
+    Metric, Monitor, Platform, Point, Process, QueryError, RANGE_POINTS, Resource, TimeRange,
+    Timestamp,
 };
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
@@ -176,7 +177,7 @@ impl TimeRangeView {
             read_at.get_or_insert_with(Instant::now);
             monitor.processes_at(moment)
         });
-        let minute = local_time(moment, &TimeZone::system(), MOMENT_FORMAT);
+        let minute = local_time(moment.into(), &TimeZone::system(), MOMENT_FORMAT);
         match processes {
             Ok(processes) if !processes.is_empty() => Ok((minute, processes)),
             Ok(_) => Err(format!(
@@ -240,26 +241,34 @@ pub fn toolbar(
 }
 
 /// Gives each point of a `range` from History its labels, in local time.
+/// Each point is the average of a stretch of time, so its full label names
+/// the stretch: "Thu 24 Dec 14:00 to 16:00".
 fn range_points(points: Vec<Point>, range: TimeRange) -> Vec<RangePoint> {
-    let (label_format, when_format) = match range {
-        TimeRange::Live | TimeRange::OneHour => ("%H:%M", "%H:%M:%S"),
-        TimeRange::TwentyFourHours => ("%a %H:%M", MOMENT_FORMAT),
-        TimeRange::ThirtyDays => ("%-d %b", MOMENT_FORMAT),
+    let (label_format, start_format, end_format) = match range {
+        TimeRange::Live | TimeRange::OneHour => ("%H:%M", "%H:%M:%S", "%H:%M:%S"),
+        TimeRange::TwentyFourHours => ("%a %H:%M", MOMENT_FORMAT, "%H:%M"),
+        TimeRange::ThirtyDays => ("%-d %b", MOMENT_FORMAT, "%H:%M"),
     };
+    let length = range.span() / RANGE_POINTS as u32;
     let zone = TimeZone::system();
     points
         .into_iter()
-        .map(|point| RangePoint {
-            label: local_time(point.timestamp, &zone, label_format).into(),
-            when: local_time(point.timestamp, &zone, when_format).into(),
-            point,
+        .map(|point| {
+            let start = SystemTime::from(point.timestamp);
+            let from = local_time(start, &zone, start_format);
+            let to = local_time(start + length, &zone, end_format);
+            RangePoint {
+                label: local_time(start, &zone, label_format).into(),
+                when: format!("{from} to {to}").into(),
+                point,
+            }
         })
         .collect()
 }
 
-/// `timestamp` in the Mac's time zone, written with the strftime `format`.
-fn local_time(timestamp: Timestamp, zone: &TimeZone, format: &str) -> String {
-    jiff::Timestamp::try_from(SystemTime::from(timestamp))
+/// `time` in the Mac's time zone, written with the strftime `format`.
+fn local_time(time: SystemTime, zone: &TimeZone, format: &str) -> String {
+    jiff::Timestamp::try_from(time)
         .map(|time| {
             time.to_zoned_datetime(zone.clone())
                 .strftime(format)

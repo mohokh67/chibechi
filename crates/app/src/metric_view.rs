@@ -43,7 +43,8 @@ pub struct RangePoint {
     pub point: Point,
     /// The x-axis label, such as "14:00".
     pub label: SharedString,
-    /// When the point starts, in full, such as "Tue 23 Dec 03:04".
+    /// The stretch of time the point averages, in full, such as
+    /// "Tue 23 Dec 02:00 to 04:00".
     pub when: SharedString,
 }
 
@@ -97,9 +98,7 @@ pub fn range_chart(
             .iter()
             .position(|point| point.point.timestamp == moment)
     });
-    let shown = picked
-        .or(points.len().checked_sub(1))
-        .map(|index| &points[index]);
+    let shown = picked.map(|index| &points[index]).or(points.last());
 
     card(metric, cx)
         .child(header(
@@ -131,7 +130,8 @@ fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
 }
 
 /// The name and current value, which show the one-sentence summary on hover,
-/// and the "?" button. `when` names the moment of a value from History.
+/// and the "?" button. `when` names the stretch of time a value from
+/// History averages.
 fn header(
     metric: &Metric,
     current: Option<&Value<f64>>,
@@ -165,7 +165,7 @@ fn header(
                 .children(when.map(|when| {
                     div()
                         .text_color(cx.theme().muted_foreground)
-                        .child(format!("at {when}"))
+                        .child(format!("from {when}"))
                 }))
                 .tooltip(tooltip),
         )
