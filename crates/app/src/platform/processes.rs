@@ -167,9 +167,10 @@ impl ProcessReader {
             return Value::Unavailable(Unavailable::NeedsEarlierSample);
         };
         let seconds = now.duration_since(*then).as_secs_f64();
-        match previous.get(&started).map(&count) {
-            Some(earlier) if count(totals) >= earlier && seconds > 0.0 => {
-                Value::Available((count(totals) - earlier) as f64 / seconds)
+        let current = count(totals);
+        match previous.get(&started).map(count) {
+            Some(earlier) if current >= earlier && seconds > 0.0 => {
+                Value::Available((current - earlier) as f64 / seconds)
             }
             _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
         }

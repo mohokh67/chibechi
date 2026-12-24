@@ -6,12 +6,11 @@
 
 use std::fs::File;
 use std::io::BufReader;
-use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     Disk, DiskMetric, FakePlatform, Level, Monitor, Point, Process, ProcessColumn, Resource,
-    SPACE_USED, Sample, SsdMetric, TimeRange, Timestamp, Unavailable, Value, Volume,
-    read_sample_file, top_processes, write_sample_line,
+    SPACE_USED, Sample, SsdMetric, TimeRange, Unavailable, Value, Volume, read_sample_file,
+    top_processes, write_sample_line,
 };
 
 fn recorded_samples() -> Vec<Sample> {
@@ -48,12 +47,11 @@ fn find<'a>(processes: &'a [Process], name: &str) -> &'a Process {
         .unwrap_or_else(|| panic!("{name} is missing"))
 }
 
-/// A Sample at `seconds` with only `disk` measured.
-fn sample_with(seconds: u64, disk: Disk) -> Sample {
-    let mut sample = read_sample_file(&b"{\"timestamp\":0}\n"[..])
+/// A Sample with only `disk` measured.
+fn sample_with(disk: Disk) -> Sample {
+    let mut sample = read_sample_file(&b"{\"timestamp\":1000}\n"[..])
         .unwrap()
         .remove(0);
-    sample.timestamp = Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds));
     sample.disk = disk;
     sample
 }
@@ -249,7 +247,7 @@ fn ssd_health_that_macos_does_not_give_is_not_reported() {
         ssds: Value::Unavailable(Unavailable::NotReported),
         ..Disk::default()
     };
-    let monitor = monitor_after(vec![sample_with(1, disk)], 1);
+    let monitor = monitor_after(vec![sample_with(disk)], 1);
 
     let reason = monitor.ssds().unwrap_err();
 

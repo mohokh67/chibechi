@@ -394,46 +394,28 @@ const IO_CF_PLUGIN_INTERFACE: [u8; 16] = [
     0xC2, 0x44, 0xE8, 0x58, 0x10, 0x9C, 0x11, 0xD4, 0x91, 0xD4, 0x00, 0x50, 0xE4, 0xC6, 0x42, 0x6F,
 ];
 
-/// The constant CFUUID with `bytes`, which is never released.
-fn uuid(bytes: [u8; 16]) -> CFUUIDRef {
-    let [
-        b0,
-        b1,
-        b2,
-        b3,
-        b4,
-        b5,
-        b6,
-        b7,
-        b8,
-        b9,
-        b10,
-        b11,
-        b12,
-        b13,
-        b14,
-        b15,
-    ] = bytes;
+/// The constant CFUUID with the bytes `b`, which is never released.
+fn uuid(b: [u8; 16]) -> CFUUIDRef {
     // SAFETY: no preconditions; constant UUIDs live as long as the app.
     unsafe {
         CFUUIDGetConstantUUIDWithBytes(
             null(),
-            b0,
-            b1,
-            b2,
-            b3,
-            b4,
-            b5,
-            b6,
-            b7,
-            b8,
-            b9,
-            b10,
-            b11,
-            b12,
-            b13,
-            b14,
-            b15,
+            b[0],
+            b[1],
+            b[2],
+            b[3],
+            b[4],
+            b[5],
+            b[6],
+            b[7],
+            b[8],
+            b[9],
+            b[10],
+            b[11],
+            b[12],
+            b[13],
+            b[14],
+            b[15],
         )
     }
 }
