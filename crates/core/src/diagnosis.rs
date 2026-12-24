@@ -15,7 +15,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use crate::app::{app_bundles, app_name};
+use crate::app::{app_bundle, app_bundles, app_name};
 use crate::{
     App, Level, MemoryMetric, Metric, Monitor, Platform, Point, Process, ProcessAction, Resource,
     Sample, Subject, TOTAL_CPU, Timestamp, Unit, Value,
@@ -163,6 +163,16 @@ impl<P: Platform> Monitor<P> {
         });
         findings
     }
+
+    /// How far back the Diagnosis looks now: [`DIAGNOSIS_SPAN`], or less
+    /// until ChiBeChi has taken Samples for that long.
+    pub fn diagnosis_covers(&self) -> Duration {
+        let moments = &self.recent().moments;
+        match (moments.front(), moments.back()) {
+            (Some(oldest), Some(newest)) => newest.timestamp.duration_since(oldest.timestamp),
+            _ => Duration::ZERO,
+        }
+    }
 }
 
 fn rank(level: Level) -> u8 {
@@ -214,16 +224,44 @@ impl Recent {
 
 /// The App or Process among `processes` that uses most of the CPU: more
 /// than half of all CPU use, and at least one core.
+///
+/// It runs on every Sample, so it groups only the Processes that can change
+/// a total: most used no CPU since the previous Sample. Their totals are the
+/// same as with every Process grouped.
 fn cpu_hog(processes: &[Process]) -> Option<Who> {
-    let all = total(processes, Resource::Cpu);
-    // Below one core in all, nothing can use one core, so skip the grouping.
+    let counted: Vec<&Process> = processes
+        .iter()
+        .filter(|process| process.cpu_percent != Value::Available(0.0))
+        .collect();
+    let all: f64 = counted
+        .iter()
+        .filter_map(|process| process.cpu_percent.available())
+        .sum();
+    // Below one core in all, nothing can use one core.
     if all < ONE_CORE {
         return None;
     }
-    let bundles = app_bundles(processes);
-    let top = users(processes, &bundles, Resource::Cpu)
-        .into_iter()
-        .max_by(|a, b| a.amount.total_cmp(&b.amount))?;
+    // The Processes that macOS holds responsible for the counted ones, which
+    // tell their App.
+    let mut responsible: Vec<u32> = counted
+        .iter()
+        .filter_map(|process| process.responsible_pid.available().copied())
+        .collect();
+    responsible.sort_unstable();
+    responsible.dedup();
+    let by_pid: HashMap<u32, &Process> = processes
+        .iter()
+        .filter(|process| responsible.binary_search(&process.pid).is_ok())
+        .map(|process| (process.pid, process))
+        .collect();
+    let top = users(
+        counted
+            .into_iter()
+            .map(|process| (process, app_bundle(process, &by_pid))),
+        Resource::Cpu,
+    )
+    .into_iter()
+    .max_by(|a, b| a.amount.total_cmp(&b.amount))?;
     uses_most_cpu(top.amount, all).then(|| top.who.key())
 }
 
@@ -297,20 +335,20 @@ impl UserRef<'_> {
     }
 }
 
-/// Each App and each Process outside any App among `processes`, with its use
-/// of `resource`, in the order of the Sample. `bundles` is the App of each
-/// Process. A Process whose use is unavailable is left out, never counted as
-/// 0; so is an App with one, because its total would look smaller than it is.
+/// Each App and each Process outside any App among `processes`, which come
+/// with the bundle path of their App, and its use of `resource`, in the
+/// order of the Sample. A Process whose use is unavailable is left out, never
+/// counted as 0; so is an App with one, because its total would look smaller
+/// than it is.
 fn users<'a>(
-    processes: &'a [Process],
-    bundles: &[Option<&'a str>],
+    processes: impl IntoIterator<Item = (&'a Process, Option<&'a str>)>,
     resource: Resource,
 ) -> Vec<User<'a>> {
     let mut users: Vec<User> = Vec::new();
     // Each App's place in `users`, or `None` once one of its Processes has an
     // unavailable use.
     let mut app_index: HashMap<&str, Option<usize>> = HashMap::new();
-    for (process, bundle) in processes.iter().zip(bundles) {
+    for (process, bundle) in processes {
         let amount = resource.value(process).available().copied();
         match (bundle, amount) {
             (Some(bundle_path), amount) => {
@@ -341,23 +379,24 @@ fn users<'a>(
     users
 }
 
-/// The `TOP_USERS` biggest users of `resource` among `processes`, largest
-/// first.
-fn top_users<'a>(
+/// Every user of `resource` among `processes`, largest first. `bundles` is
+/// the App of each Process.
+fn ranked_users<'a>(
     processes: &'a [Process],
     bundles: &[Option<&'a str>],
     resource: Resource,
 ) -> Vec<User<'a>> {
-    let mut users = users(processes, bundles, resource);
+    let mut users = users(processes.iter().zip(bundles.iter().copied()), resource);
     users.sort_by(|a, b| b.amount.total_cmp(&a.amount));
-    users.truncate(TOP_USERS);
     users
 }
 
-/// The top users as evidence, such as "Google Chrome: 2.40 GB".
-fn top_users_evidence(users: &[User], resource: Resource) -> Vec<Evidence> {
-    users
+/// The [`TOP_USERS`] first of `ranked` as evidence, such as "Google Chrome:
+/// 2.4 GB".
+fn top_users_evidence(ranked: &[User], resource: Resource) -> Vec<Evidence> {
+    ranked
         .iter()
+        .take(TOP_USERS)
         .map(|user| Evidence {
             label: user.who.name().to_owned(),
             value: resource.metric().format(&Value::Available(user.amount)),
@@ -430,78 +469,88 @@ fn slow_since(
 /// most of it (yellow).
 fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Finding> {
     let newest = moments.back()?;
-    let cpu_chart = || chart(&TOTAL_CPU, moments, |moment| moment.cpu_load.clone());
-    let total_load = Evidence {
-        label: String::from(TOTAL_CPU.name),
-        value: reading(&TOTAL_CPU, &newest.cpu_load),
+    // First the cause and its start, from the few numbers kept; the
+    // Processes are grouped only once there is a Finding.
+    let at_limit = slow_since(moments, |_, moment| {
+        TOTAL_CPU.level(&moment.cpu_load) == Some(Level::Red)
+    });
+    let (since, hog) = match at_limit {
+        Some(since) => (since, None),
+        None => {
+            // The App or Process that used most of the CPU last, if that was
+            // within a dip of now.
+            let hog = moments
+                .iter()
+                .rev()
+                .take_while(|moment| newest.timestamp.duration_since(moment.timestamp) <= DIP)
+                .find_map(|moment| moment.cpu_hog.as_ref())?;
+            let since = slow_since(moments, |_, moment| moment.cpu_hog.as_ref() == Some(hog))?;
+            (since, Some(hog))
+        }
+    };
+
+    let bundles = app_bundles(processes);
+    let ranked = ranked_users(processes, &bundles, Resource::Cpu);
+    // The App or Process to name: the hog, which must still run to be named
+    // and acted on, or else the busiest.
+    let named = match hog {
+        Some(hog) => Some(ranked.iter().find(|user| user.who.key() == *hog)?),
+        None => ranked.first(),
     };
     let all = total(processes, Resource::Cpu);
-    let share = |user: &User| Evidence {
+    let share = named.map(|user| Evidence {
         label: format!("{}'s part of all CPU use", user.who.name()),
         value: Unit::Percent.format_scale(user.amount / all * 100.0),
+    });
+    let total_load = Some(Evidence {
+        label: String::from(TOTAL_CPU.name),
+        value: reading(&TOTAL_CPU, &newest.cpu_load),
+    });
+
+    let (level, title, explanation, evidence) = match (hog, named) {
+        (Some(_), Some(named)) => {
+            let name = named.who.name();
+            (
+                Level::Yellow,
+                format!("{name} uses most of the CPU"),
+                format!(
+                    "{name} keeps at least one core of the processor busy, and uses more of \
+                     the CPU than everything else together. That is normal while it does \
+                     heavy work you asked for, such as exporting a video. If it should be \
+                     resting, it may be stuck: quit it, and open it again if you need it."
+                ),
+                [share, total_load],
+            )
+        }
+        (_, busiest) => {
+            let next = match busiest {
+                Some(busiest) => format!(
+                    "{} uses the most CPU now. If you do not need it at the moment, quit it.",
+                    busiest.who.name()
+                ),
+                None => String::from("The Processes page shows which Processes use the most CPU."),
+            };
+            (
+                Level::Red,
+                String::from("The CPU is at its limit"),
+                format!(
+                    "Every core of the processor is busy, so Apps must wait for their turn \
+                     and the Mac feels slow. {next}"
+                ),
+                [total_load, share],
+            )
+        }
     };
-    let bundles = app_bundles(processes);
-    let top = top_users(processes, &bundles, Resource::Cpu);
-
-    let at_limit = |_, moment: &Moment| TOTAL_CPU.level(&moment.cpu_load) == Some(Level::Red);
-    if let Some(since) = slow_since(moments, at_limit) {
-        let busiest = top.first();
-        let explanation = match busiest {
-            Some(busiest) => format!(
-                "Every core of the processor is busy, so Apps must wait for their turn and \
-                 the Mac feels slow. {} uses the most CPU now. If you do not need it at the \
-                 moment, quit it.",
-                busiest.who.name()
-            ),
-            None => String::from(
-                "Every core of the processor is busy, so Apps must wait for their turn and \
-                 the Mac feels slow. The Processes page shows which Processes use the most \
-                 CPU.",
-            ),
-        };
-        return Some(Finding {
-            check: Check::Cpu,
-            level: Level::Red,
-            title: String::from("The CPU is at its limit"),
-            explanation,
-            since,
-            evidence: [Some(total_load), busiest.map(share)]
-                .into_iter()
-                .flatten()
-                .collect(),
-            top_users: top_users_evidence(&top, Resource::Cpu),
-            chart: cpu_chart(),
-            next_step: busiest.map(|busiest| quit(busiest, processes, &bundles)),
-        });
-    }
-
-    // The App or Process that used most of the CPU last, if that was within
-    // a dip of now.
-    let hog = moments
-        .iter()
-        .rev()
-        .take_while(|moment| newest.timestamp.duration_since(moment.timestamp) <= DIP)
-        .find_map(|moment| moment.cpu_hog.as_ref())?;
-    let since = slow_since(moments, |_, moment| moment.cpu_hog.as_ref() == Some(hog))?;
-    // It must still run, to be named and acted on.
-    let users = users(processes, &bundles, Resource::Cpu);
-    let hog = users.iter().find(|user| user.who.key() == *hog)?;
-    let name = hog.who.name();
     Some(Finding {
         check: Check::Cpu,
-        level: Level::Yellow,
-        title: format!("{name} uses most of the CPU"),
-        explanation: format!(
-            "{name} keeps at least one core of the processor busy, and uses more of the CPU \
-             than everything else together. That is normal while it does heavy work you \
-             asked for, such as exporting a video. If it should be resting, it may be stuck: \
-             quit it, and open it again if you need it."
-        ),
+        level,
+        title,
+        explanation,
         since,
-        evidence: vec![share(hog), total_load],
-        top_users: top_users_evidence(&top, Resource::Cpu),
-        chart: cpu_chart(),
-        next_step: Some(quit(hog, processes, &bundles)),
+        evidence: evidence.into_iter().flatten().collect(),
+        top_users: top_users_evidence(&ranked, Resource::Cpu),
+        chart: chart(&TOTAL_CPU, moments, |moment| moment.cpu_load.clone()),
+        next_step: named.map(|user| quit(user, processes, &bundles)),
     })
 }
 
@@ -561,14 +610,14 @@ fn memory_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Fin
     }
 
     let bundles = app_bundles(processes);
-    let top = top_users(processes, &bundles, Resource::Memory);
+    let ranked = ranked_users(processes, &bundles, Resource::Memory);
     let mut explanation = String::from(
         "The Mac is short of memory. To make room, macOS compresses data and moves it to the \
          disk (swap). The disk is much slower than memory, so Apps must wait when they need \
          that data again, and the Mac feels slow. Quit the Apps you do not need, starting with \
          the ones that use the most memory.",
     );
-    if let Some(biggest) = top.first() {
+    if let Some(biggest) = ranked.first() {
         explanation.push_str(&format!(" {} uses the most now.", biggest.who.name()));
     }
     Some(Finding {
@@ -578,9 +627,9 @@ fn memory_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Fin
         explanation,
         since,
         evidence,
-        top_users: top_users_evidence(&top, Resource::Memory),
+        top_users: top_users_evidence(&ranked, Resource::Memory),
         chart,
-        next_step: top
+        next_step: ranked
             .first()
             .map(|biggest| quit(biggest, processes, &bundles)),
     })

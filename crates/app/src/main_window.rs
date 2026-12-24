@@ -8,6 +8,9 @@ use gpui_component::{
     v_flex,
 };
 
+use chibechi_core::{ActionReport, ActionRequest};
+
+use crate::diagnosis_page::DiagnosisPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{cpu_page, memory_page, sampler, settings, version_check, windows};
@@ -15,16 +18,18 @@ use crate::{cpu_page, memory_page, sampler, settings, version_check, windows};
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Diagnosis,
     Cpu,
     Memory,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Cpu, Page::Memory, Page::Processes];
+    const ALL: [Page; 4] = [Page::Diagnosis, Page::Cpu, Page::Memory, Page::Processes];
 
     fn name(self) -> &'static str {
         match self {
+            Page::Diagnosis => "Diagnosis",
             Page::Cpu => "CPU",
             Page::Memory => "Memory",
             Page::Processes => "Processes",
@@ -36,10 +41,11 @@ impl Page {
 /// ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
     page: Page,
+    diagnosis_page: Entity<DiagnosisPage>,
     processes_page: Entity<ProcessesPage>,
     _sample_taken: Subscription,
     _version_check_changed: Subscription,
-    _run_actions: Subscription,
+    _run_actions: [Subscription; 2],
 }
 
 /// Opens the main window, or brings it to the front when it is open.
@@ -78,16 +84,21 @@ pub fn open(cx: &mut App) {
 
 impl MainWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diagnosis_page = cx.new(|_| DiagnosisPage::new());
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
-        // The only place a Process Action runs: after the user clicked it.
-        let run_actions = cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
-            let monitor = sampler::monitor(cx);
-            let mut monitor = monitor.lock();
-            let report = monitor.run_action(request.clone());
-            page.update(cx, |page, cx| page.show_last_action(Some(report), cx));
-        });
+        let run_actions = [
+            cx.subscribe(&diagnosis_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+            cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+        ];
         let mut main_window = Self {
             page: Page::Cpu,
+            diagnosis_page,
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
@@ -98,10 +109,24 @@ impl MainWindow {
     }
 
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
-        if self.page == Page::Processes {
-            self.show_processes(cx);
+        match self.page {
+            Page::Diagnosis => self.show_diagnosis(cx),
+            Page::Processes => self.show_processes(cx),
+            Page::Cpu | Page::Memory => {}
         }
         cx.notify();
+    }
+
+    /// Fills the Diagnosis page with the newest Diagnosis and the newest
+    /// Process Action's result. The checks run only while the page is on
+    /// show.
+    fn show_diagnosis(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        self.diagnosis_page.update(cx, |page, cx| {
+            page.show(monitor.diagnosis(), monitor.diagnosis_covers(), cx);
+            page.show_last_action(monitor.last_action(), cx);
+        });
     }
 
     /// Fills the Processes page with the newest Sample's Processes and the
@@ -117,6 +142,14 @@ impl MainWindow {
     }
 }
 
+/// Runs a Process Action that the user clicked on a page, and returns its
+/// result. The only place a Process Action runs.
+fn run_action(request: &ActionRequest, cx: &App) -> ActionReport {
+    let monitor = sampler::monitor(cx);
+    let mut monitor = monitor.lock();
+    monitor.run_action(request.clone()).clone()
+}
+
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
@@ -124,14 +157,13 @@ impl Render for MainWindow {
                 .active(page == self.page)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
-                    if page == Page::Processes {
-                        this.show_processes(cx);
-                    }
-                    cx.notify();
+                    // Fill the page now, as after a Sample.
+                    this.sample_taken(cx);
                 }))
         }));
         let interval = settings::get(cx).update_rate.interval();
         let body = match self.page {
+            Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
             Page::Cpu => {
                 cpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
             }

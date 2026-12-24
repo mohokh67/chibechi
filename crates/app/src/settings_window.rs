@@ -7,8 +7,8 @@ use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Sw
 
 use crate::{settings, windows};
 
-/// The settings window: the update rate, the version check and open at
-/// login.
+/// The settings window: the update rate, the version check, open at login and
+/// record mode.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -32,7 +32,7 @@ pub fn open(cx: &mut App) {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(600.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(760.)), cx)),
         is_resizable: false,
         ..Default::default()
     };
@@ -120,6 +120,28 @@ impl Render for SettingsWindow {
                          keeps it running and recording; Cmd-Q stops it. With this on, \
                          ChiBeChi starts without a window when you log in, so History \
                          starts then. Click its Dock icon to see the window.",
+                    ),
+            )
+            .child(div().pt_3().font_semibold().child("Developer"))
+            .child(
+                Switch::new("record-samples")
+                    .label("Record mode: save every Sample to a file")
+                    .checked(current.record_samples)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.record_samples = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "For contributors: each time you turn this on, ChiBeChi saves every \
+                         Sample to a new file in ~/Library/Application Support/ChiBeChi/\
+                         Recordings, so a real slowdown can become a Diagnosis test. At the \
+                         1-second update rate a file grows by about 1.7 GB an hour. It holds \
+                         the name, path and user of every Process: remove what is private \
+                         before you share it.",
                     ),
             )
     }

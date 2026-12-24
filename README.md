@@ -2,7 +2,7 @@
 
 A free and open-source activity monitor for Apple Silicon Macs, written in Rust. It aims to show everything the Mac is doing (CPU, GPU, memory, disk, network, Sensors and every Process) in one window, and to explain it in plain words.
 
-ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a CPU page, a Memory page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
+ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a Diagnosis page, a CPU page, a Memory page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
 
 The Memory page shows memory pressure for the last 60 seconds as a strip of green, yellow and red cells (Normal, High, Very high), the same Level macOS itself reports and Activity Monitor shows. Below it are the memory categories Activity Monitor uses (physical memory, memory used, App memory, wired memory, compressed memory and cached files), written the same way ("32.00 GB"), then live charts of swap used and swap activity, and the 5 Processes that use the most memory. Each category has a hover tooltip and a "?" that explains it in plain words, for example what wired memory is.
 
@@ -11,6 +11,8 @@ The CPU page also shows each cluster on its own: performance cores apart from ef
 The Processes page groups Processes by App by default: one row per App (such as "Google Chrome") with the totals of its Processes, which opens to show its helpers and XPC services. Click the arrow or double-click the row to open it. An App is the one macOS holds responsible for a Process, or else the `.app` bundle its program is in; a Process with neither has a row of its own. The Tree view shows each Process under the Process that started it, and the Flat view lists every Process on its own. The page keeps the chosen view while ChiBeChi runs. The search box also finds an App by name. A Process Action on an App goes to every Process of the App, except Quit, which asks the App to quit the same way Cmd-Q does.
 
 Select a Process to Quit, Force Kill, Suspend or Resume it, or to send it any Unix signal from the Send Signal menu. ChiBeChi asks before every Force Kill, and blocks every Process Action on `kernel_task` and `launchd`, because stopping them would crash the Mac. A line above the table shows the result: done, refused (a Process that is still running after Quit) or failed with the reason. Suspended Processes are tagged in the table. Without the Helper, macOS lets ChiBeChi act only on your own Processes.
+
+The Diagnosis page answers "why is this Mac slow?" with Findings, the one that slows the Mac the most first. Fixed rules look at the last 10 minutes of Samples, on the Mac itself: Diagnosis makes no network requests and uses no AI. The CPU check fires when the CPU stays at its limit, or when one App or Process keeps at least one core busy and uses most of the CPU, such as a runaway Process. The memory check fires when memory pressure is yellow or red, or when swap keeps growing. A cause must last 30 seconds to count, so a short peak while an App opens is not a Finding. Each Finding names the App or Process behind it, shows the numbers, the top users and a small chart of the last 10 minutes, explains the cause in plain words and says when the slowness started ("Slow since 14:02, for 4 minutes"). Its next step is a button such as "Quit Google Chrome", which goes through the same checks and confirmations as the Processes page. ChiBeChi never acts on its own. When no check finds anything, the page says so.
 
 ChiBeChi takes a Sample and redraws at the update rate: every second by default. To change it, open Settings (Cmd-,) and pick 0.5, 1, 2 or 5 seconds. ChiBeChi remembers the choice. While its window is hidden (minimized, covered or behind a locked screen), ChiBeChi stops drawing but keeps taking Samples.
 
@@ -51,6 +53,8 @@ To record new Samples from your Mac into a test file (one Sample per second):
 ```sh
 cargo run -p chibechi --example record_samples -- samples.jsonl 70
 ```
+
+To catch a real slowdown as it happens, turn on record mode under Developer in Settings. While it is on, the app saves every Sample to a new file in `~/Library/Application Support/ChiBeChi/Recordings/`. These files hold the name, path and user of every Process, so remove the Processes before you commit one as a test fixture: `jq -c "del(.processes)" samples.jsonl`.
 
 ## License
 

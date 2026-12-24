@@ -28,6 +28,10 @@ const CHROME_HELPER: &str = "/Applications/Google Chrome.app/Contents/Frameworks
                              Google Chrome Framework.framework/Versions/1/Helpers/\
                              Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper";
 const XCODE: &str = "/Applications/Xcode.app/Contents/MacOS/Xcode";
+const SAFARI: &str = "/Applications/Safari.app/Contents/MacOS/Safari";
+const WEB_CONTENT: &str = "/System/Library/Frameworks/WebKit.framework/Versions/A/XPCServices/\
+                           com.apple.WebKit.WebContent.xpc/Contents/MacOS/\
+                           com.apple.WebKit.WebContent";
 const MDS: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/\
                    Metadata.framework/Support/mds";
 
@@ -194,9 +198,22 @@ fn the_cpu_check_stays_quiet_on_a_calm_mac() {
         0,
         &[process(300, MDS, 0.4, 50.0 * MB), chrome, chrome_helper],
     );
-    let monitor = monitor_with(samples);
+    let monitor = monitor_with(samples.clone());
 
     assert_eq!(monitor.diagnosis(), []);
+    // The page says how far back the checks looked so far.
+    assert_eq!(
+        monitor.diagnosis_covers(),
+        samples[69].timestamp.duration_since(samples[0].timestamp)
+    );
+}
+
+#[test]
+fn before_the_first_sample_the_diagnosis_covers_nothing() {
+    let monitor = Monitor::new(FakePlatform::new(calm()));
+
+    assert_eq!(monitor.diagnosis(), []);
+    assert_eq!(monitor.diagnosis_covers(), Duration::ZERO);
 }
 
 #[test]
@@ -236,6 +253,33 @@ fn the_cpu_check_names_an_app_that_uses_most_of_the_cpu() {
         finding.next_step.as_ref().unwrap().label(),
         "Quit Google Chrome"
     );
+}
+
+#[test]
+fn an_app_counts_the_cpu_of_the_services_it_uses_even_while_it_rests() {
+    // Safari's web pages run in WebKit services outside its bundle, which
+    // macOS holds Safari responsible for.
+    let mut samples = calm();
+    let web_content = |pid| Process {
+        responsible_pid: Value::Available(500),
+        ..process(pid, WEB_CONTENT, 80.0, GB)
+    };
+    run(
+        &mut samples,
+        0,
+        &[
+            process(500, SAFARI, 0.0, GB),
+            web_content(501),
+            web_content(502),
+            process(300, MDS, 10.0, 50.0 * MB),
+        ],
+    );
+    let monitor = monitor_with(samples);
+
+    let finding = only_finding(&monitor);
+
+    assert_eq!(finding.title, "Safari uses most of the CPU");
+    assert_eq!(finding.top_users[0], evidence("Safari", "160.0%"));
 }
 
 #[test]
@@ -511,6 +555,7 @@ fn slow_since_reaches_back_at_most_10_minutes() {
         Duration::from_secs(10 * 60)
     );
     assert_eq!(finding.chart.points.len(), 121);
+    assert_eq!(monitor.diagnosis_covers(), Duration::from_secs(10 * 60));
 }
 
 // Ranking.
