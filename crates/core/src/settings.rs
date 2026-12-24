@@ -21,6 +21,9 @@ pub struct Settings {
     /// Whether ChiBeChi starts, with no window, when the user logs in, so
     /// History starts recording then.
     pub open_at_login: bool,
+    /// Record mode, a developer setting: whether ChiBeChi saves every live
+    /// Sample to a Sample file, so a real slowdown can become test data.
+    pub record_samples: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +32,7 @@ impl Default for Settings {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
             open_at_login: false,
+            record_samples: false,
         }
     }
 }

@@ -89,7 +89,7 @@ impl MemoryMetric {
         }
     }
 
-    fn value(self, memory: &Memory) -> Value<f64> {
+    pub(crate) fn value(self, memory: &Memory) -> Value<f64> {
         match self {
             MemoryMetric::Physical => memory.physical_bytes.clone(),
             MemoryMetric::Used => used(memory),
