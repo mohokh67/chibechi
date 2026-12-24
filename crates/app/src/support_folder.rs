@@ -44,9 +44,22 @@ pub fn save(file_name: &str, write: impl FnOnce(File) -> io::Result<()>) {
     }
 }
 
+/// The path of `file_name`, for a file that is opened by its path (such as a
+/// database). Makes the folder first if needed.
+pub fn prepare(file_name: &str) -> io::Result<PathBuf> {
+    let path = path(file_name).ok_or_else(|| io::Error::other("no home folder"))?;
+    make_folder(&path)?;
+    Ok(path)
+}
+
 fn write_file(path: &Path, write: impl FnOnce(File) -> io::Result<()>) -> io::Result<()> {
+    make_folder(path)?;
+    write(File::create(path)?)
+}
+
+fn make_folder(path: &Path) -> io::Result<()> {
     if let Some(folder) = path.parent() {
         fs::create_dir_all(folder)?;
     }
-    write(File::create(path)?)
+    Ok(())
 }

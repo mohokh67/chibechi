@@ -32,6 +32,12 @@ pub struct EnergyCounters {
     previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
 }
 
+// SAFETY: the CF objects are owned by `EnergyCounters` alone (CF retain and
+// release are thread-safe) and only used through `&mut self`, so from one
+// thread at a time. The sampler moves the Platform to a background thread to
+// sample.
+unsafe impl Send for EnergyCounters {}
+
 impl EnergyCounters {
     /// Subscribes to the energy counters. `None` when macOS gives none.
     pub fn new() -> Option<Self> {

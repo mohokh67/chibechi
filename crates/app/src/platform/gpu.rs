@@ -40,6 +40,12 @@ pub(super) struct GpuReader {
     previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
 }
 
+// SAFETY: the CF objects are owned by `GpuReader` alone (CF retain and
+// release are thread-safe) and only used through `&mut self`, so from one
+// thread at a time. The sampler moves the Platform to a background thread to
+// sample.
+unsafe impl Send for GpuReader {}
+
 /// A subscription to the GPU's IOReport channels.
 struct Counters {
     subscription: CFType,

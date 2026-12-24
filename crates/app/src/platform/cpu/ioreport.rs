@@ -39,6 +39,11 @@ pub(super) struct Counters {
     cpu_energy: bool,
 }
 
+// SAFETY: the CF objects are owned by `Counters` alone (CF retain and release
+// are thread-safe) and only used through `&mut self`, so from one thread at a
+// time. The sampler moves the Platform to a background thread to sample.
+unsafe impl Send for Counters {}
+
 /// What the counters show since the previous reading.
 pub(super) struct Change {
     pub seconds: f64,

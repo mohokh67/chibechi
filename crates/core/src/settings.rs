@@ -18,6 +18,9 @@ pub struct Settings {
     pub update_rate: UpdateRate,
     /// Whether ChiBeChi asks GitHub Releases once a day for a newer version.
     pub check_for_new_versions: bool,
+    /// Whether ChiBeChi starts, with no window, when the user logs in, so
+    /// History starts recording then.
+    pub open_at_login: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +28,7 @@ impl Default for Settings {
         Self {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
+            open_at_login: false,
         }
     }
 }
