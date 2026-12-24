@@ -93,6 +93,11 @@ impl<P: Platform> Monitor<P> {
         self.series(range, |sample| sample.cpu.total_load_percent.clone())
     }
 
+    /// The newest Sample, if any.
+    pub(crate) fn newest(&self) -> Option<&Sample> {
+        self.live.back()
+    }
+
     /// Every Process that was running at the newest Sample, in no set order,
     /// or why the list is unavailable.
     pub fn processes(&self) -> Result<&[Process], Unavailable> {
@@ -102,7 +107,8 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    fn series(
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

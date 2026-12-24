@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Disk;
+
 /// One snapshot of every metric at one moment.
 ///
 /// A Sample file holds Samples as JSON Lines (one Sample per line). Every
@@ -19,6 +21,9 @@ pub struct Sample {
     /// System-wide CPU metrics.
     #[serde(default)]
     pub cpu: Cpu,
+    /// Disk read and write speed, the space on each volume and SSD health.
+    #[serde(default)]
+    pub disk: Disk,
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
@@ -56,6 +61,13 @@ pub struct Process {
     /// compressed memory included, as in Activity Monitor's Memory column.
     #[serde(default)]
     pub memory_bytes: Value<f64>,
+    /// Bytes read from disk per second since the previous Sample. Data
+    /// macOS already held in memory does not count.
+    #[serde(default)]
+    pub disk_read_bytes_per_second: Value<f64>,
+    /// Bytes written to disk per second since the previous Sample.
+    #[serde(default)]
+    pub disk_write_bytes_per_second: Value<f64>,
     /// How many threads the Process runs.
     #[serde(default)]
     pub threads: Value<f64>,
@@ -118,6 +130,8 @@ pub enum Unavailable {
     NeedsHelper,
     /// The Sample was saved before ChiBeChi measured this value.
     NotRecorded,
+    /// This Mac does not report the value, for example a Sensor it lacks.
+    NotReported,
 }
 
 impl fmt::Display for Unavailable {
@@ -129,6 +143,7 @@ impl fmt::Display for Unavailable {
             Unavailable::MacOsError(error) => write!(f, "macOS did not give this value ({error})"),
             Unavailable::NeedsHelper => f.write_str("needs the Helper"),
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
+            Unavailable::NotReported => f.write_str("this Mac does not report it"),
         }
     }
 }

@@ -1,5 +1,6 @@
 //! The real Platform: reads metrics from macOS.
 
+mod disk;
 mod processes;
 
 use std::time::SystemTime;
@@ -11,6 +12,7 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
+use self::disk::DiskReader;
 use self::processes::ProcessReader;
 
 /// The Platform that reads this Mac.
@@ -18,6 +20,7 @@ pub struct MacPlatform {
     host: mach_port_t,
     /// CPU ticks from the previous Sample, to measure load since then.
     previous_ticks: Option<CpuTicks>,
+    disk: DiskReader,
     processes: ProcessReader,
 }
 
@@ -27,6 +30,7 @@ impl MacPlatform {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
             previous_ticks: None,
+            disk: DiskReader::new(),
             processes: ProcessReader::new(),
         }
     }
@@ -66,6 +70,7 @@ impl Platform for MacPlatform {
             cpu: Cpu {
                 total_load_percent: self.total_load_percent(),
             },
+            disk: self.disk.read(),
             processes: self.processes.read(),
         }
     }

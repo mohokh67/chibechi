@@ -1,17 +1,18 @@
 //! The Process table and the top Processes lists, through the core API with a
 //! FakePlatform. The Samples are built here, shaped like the ones the real
 //! Platform takes on macOS 27.3 without the Helper: Processes of other users
-//! (Protected Processes) have a name, PID, user and path, but no CPU, memory
-//! or thread count.
+//! (Protected Processes) have a name, PID, user and path, but no CPU, memory,
+//! disk or thread count.
 
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample, SortOrder,
-    Timestamp, Unavailable, Value, process_rows, top_processes,
+    Cpu, Disk, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample,
+    SortOrder, Timestamp, Unavailable, Value, process_rows, top_processes,
 };
 
-/// A Process of the current user, with every value measured.
+/// A Process of the current user, with every value measured and no disk
+/// use.
 fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Process {
     Process {
         pid,
@@ -20,12 +21,23 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
         path: Value::Available(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(threads),
     }
 }
 
-/// A Protected Process: macOS hides its CPU, memory and threads without the
-/// Helper.
+/// `process`, reading and writing `read` and `write` bytes per second.
+fn using_disk(process: Process, read: f64, write: f64) -> Process {
+    Process {
+        disk_read_bytes_per_second: Value::Available(read),
+        disk_write_bytes_per_second: Value::Available(write),
+        ..process
+    }
+}
+
+/// A Protected Process: macOS hides its CPU, memory, disk use and threads
+/// without the Helper.
 fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
@@ -35,6 +47,8 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
         path: Value::Available(path.into()),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
+        disk_read_bytes_per_second: hidden(),
+        disk_write_bytes_per_second: hidden(),
         threads: hidden(),
     }
 }
@@ -43,6 +57,7 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
+        disk: Disk::default(),
         processes: Value::Available(processes),
     }
 }
@@ -52,15 +67,27 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
 fn limited_mode_processes() -> Vec<Process> {
     vec![
         protected_process(1, "launchd", "root", "/sbin/launchd"),
-        own_process(812, "Safari", 12.5, 450_000_000.0, 14.0),
+        using_disk(
+            own_process(812, "Safari", 12.5, 450_000_000.0, 14.0),
+            2_500_000.0,
+            900_000.0,
+        ),
         protected_process(
             583,
             "WindowServer",
             "_windowserver",
             "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer",
         ),
-        own_process(2048, "Terminal", 0.4, 95_000_000.0, 8.0),
-        own_process(4096, "cargo", 230.0, 1_500_000_000.0, 24.0),
+        using_disk(
+            own_process(2048, "Terminal", 0.4, 95_000_000.0, 8.0),
+            0.0,
+            1_200_000.0,
+        ),
+        using_disk(
+            own_process(4096, "cargo", 230.0, 1_500_000_000.0, 24.0),
+            48_000_000.0,
+            310_500_000.0,
+        ),
         protected_process(
             538,
             "mds",
@@ -109,6 +136,8 @@ fn every_process_is_a_row_including_protected_processes() {
             Value::Unavailable(Unavailable::NeedsHelper),
             Value::Unavailable(Unavailable::NeedsHelper),
             Value::Unavailable(Unavailable::NeedsHelper),
+            Value::Unavailable(Unavailable::NeedsHelper),
+            Value::Unavailable(Unavailable::NeedsHelper),
             Value::Available("root".into()),
             Value::Available("1".into()),
             Value::Available("/sbin/launchd".into()),
@@ -128,6 +157,8 @@ fn a_measured_process_shows_every_column_like_activity_monitor() {
             Value::Available("Safari".into()),
             Value::Available("12.5%".into()),
             Value::Available("429.2 MB".into()),
+            Value::Available("2.5 MB/s".into()),
+            Value::Available("900 KB/s".into()),
             Value::Available("14".into()),
             Value::Available("alice".into()),
             Value::Available("812".into()),
@@ -149,6 +180,8 @@ fn hidden_values_show_as_unavailable_with_a_reason_never_as_zero() {
         for column in [
             ProcessColumn::Cpu,
             ProcessColumn::Memory,
+            ProcessColumn::DiskRead,
+            ProcessColumn::DiskWrite,
             ProcessColumn::Threads,
         ] {
             let Value::Unavailable(reason) = column.text(process) else {
@@ -198,6 +231,16 @@ fn every_column_sorts_both_ways() {
             ProcessColumn::Memory,
             [2048, 812, 4096, 1, 538, 583],
             [4096, 812, 2048, 1, 538, 583],
+        ),
+        (
+            ProcessColumn::DiskRead,
+            [2048, 812, 4096, 1, 538, 583],
+            [4096, 812, 2048, 1, 538, 583],
+        ),
+        (
+            ProcessColumn::DiskWrite,
+            [812, 2048, 4096, 1, 538, 583],
+            [4096, 2048, 812, 1, 538, 583],
         ),
         (
             ProcessColumn::Threads,

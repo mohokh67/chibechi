@@ -686,6 +686,7 @@ name = "chibechi"
 version = "0.1.0"
 dependencies = [
  "chibechi-core",
+ "core-foundation",
  "gpui",
  "gpui-component",
  "gpui_platform",

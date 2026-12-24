@@ -11,5 +11,6 @@ chibechi-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+core-foundation = "0.10"
 libc = "0.2"
 mach2 = "0.6"
