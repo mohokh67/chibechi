@@ -46,6 +46,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - CI (`.github/workflows/ci.yml`) pins Rust in `RUST_TOOLCHAIN`, so a new release's clippy lints never break CI unasked. Bump it on purpose.
 - gpui-component's theme starts in Light. `main.rs` syncs it with the system appearance when the window opens and on every change.
 - The Level bands in `metric_view` sit behind a `LineChart` and assume its plot fills the chart above the x-axis gap (`TEXT_SIZE + TEXT_GAP * 4`, the chart's private `AXIS_GAP`), with `y_padding(0., 0.)` and y labels `Inside`. After a gpui-component bump, check the bands still meet the y-axis ticks.
+- Measure the CPU budget in a release build: a debug build draws about 10 times slower (the CPU page took about 10% CPU in debug and about 1.3% in release). Each live chart on a page adds drawing work every second.
 - To confirm the app window opened, run `swift scripts/list-windows.swift chibechi` while the app runs. `screencapture` fails here: there is no Screen Recording permission.
 
 ## Testing
