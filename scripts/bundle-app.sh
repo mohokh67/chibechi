@@ -11,6 +11,11 @@
 # The app lands in target/debug/ChiBeChi.app (target/release with --release).
 # Move it to /Applications before you install the Helper from its menu.
 # See docs/release-checklist.md for the checks to run on it.
+#
+# Both parts get the hardened runtime and a secure timestamp from Apple, so
+# signing with a real identity needs a network connection. An ad hoc
+# identity (-) gets no timestamp. For a release, notarize the result:
+# docs/release.md.
 set -eu
 
 cd "$(dirname "$0")/.."
@@ -39,7 +44,7 @@ helper_label=$(plutil -extract Label raw bundle/helper-launchd.plist)
 version=$(cargo pkgid -p chibechi | sed 's/.*[#@]//')
 
 # shellcheck disable=SC2086 # cargo_flags is empty or one flag
-cargo build $cargo_flags -p chibechi -p chibechi-helper
+cargo build --locked $cargo_flags -p chibechi -p chibechi-helper
 
 app="target/$profile/ChiBeChi.app"
 rm -rf "$app"
@@ -53,10 +58,14 @@ cp -c "target/$profile/chibechi-helper" "$app/Contents/MacOS/chibechi-helper"
 cp bundle/helper-launchd.plist "$app/Contents/Library/LaunchDaemons/$helper_label.plist"
 
 # Sign the Helper first, then the app that seals it. The Helper is a bare
-# executable, so its code-signing identifier is set here.
-codesign --force --options runtime --identifier "$helper_label" \
+# executable, so its code-signing identifier is set here. Only the app gets
+# entitlements: with the hardened runtime, macOS shows the Location dialog
+# (for the Wi-Fi network name) only to an app entitled to ask.
+codesign --force --options runtime --timestamp --identifier "$helper_label" \
   --sign "$CHIBECHI_SIGN_IDENTITY" "$app/Contents/MacOS/chibechi-helper"
-codesign --force --options runtime --sign "$CHIBECHI_SIGN_IDENTITY" "$app"
+codesign --force --options runtime --timestamp \
+  --entitlements bundle/chibechi.entitlements \
+  --sign "$CHIBECHI_SIGN_IDENTITY" "$app"
 codesign --verify --strict --verbose=2 "$app"
 
 echo "Built $app (version $version, Team ID $CHIBECHI_TEAM_ID)."
