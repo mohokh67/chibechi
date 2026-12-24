@@ -5,7 +5,9 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::app::{app_bundles, app_name};
-use crate::{Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Subject, Value};
+use crate::{
+    Metric, PROCESS_CPU, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Subject, Value,
+};
 
 /// A column of the Process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -13,6 +15,7 @@ pub enum ProcessColumn {
     Name,
     Cpu,
     Memory,
+    Gpu,
     Threads,
     User,
     Pid,
@@ -21,10 +24,11 @@ pub enum ProcessColumn {
 
 impl ProcessColumn {
     /// Every column, in the order the table shows them.
-    pub const ALL: [ProcessColumn; 7] = [
+    pub const ALL: [ProcessColumn; 8] = [
         ProcessColumn::Name,
         ProcessColumn::Cpu,
         ProcessColumn::Memory,
+        ProcessColumn::Gpu,
         ProcessColumn::Threads,
         ProcessColumn::User,
         ProcessColumn::Pid,
@@ -37,6 +41,7 @@ impl ProcessColumn {
             ProcessColumn::Name => "Name",
             ProcessColumn::Cpu => PROCESS_CPU.name,
             ProcessColumn::Memory => PROCESS_MEMORY.name,
+            ProcessColumn::Gpu => PROCESS_GPU.name,
             ProcessColumn::Threads => PROCESS_THREADS.name,
             ProcessColumn::User => "User",
             ProcessColumn::Pid => "PID",
@@ -51,6 +56,7 @@ impl ProcessColumn {
             ProcessColumn::Name => "The name of the program this Process runs.",
             ProcessColumn::Cpu => PROCESS_CPU.summary,
             ProcessColumn::Memory => PROCESS_MEMORY.summary,
+            ProcessColumn::Gpu => PROCESS_GPU.summary,
             ProcessColumn::Threads => PROCESS_THREADS.summary,
             ProcessColumn::User => {
                 "The user account this Process runs as, such as yours, or root for parts of macOS."
@@ -70,6 +76,7 @@ impl ProcessColumn {
             ProcessColumn::Name => Value::Available(process.name.clone()),
             ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &process.cpu_percent),
             ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &process.memory_bytes),
+            ProcessColumn::Gpu => metric_text(&PROCESS_GPU, &process.gpu_percent),
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &process.threads),
             ProcessColumn::User => Value::Available(process.user.clone()),
             ProcessColumn::Pid => Value::Available(process.pid.to_string()),
@@ -90,6 +97,7 @@ impl ProcessColumn {
             ProcessColumn::Name => Value::Available(app.name.clone()),
             ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &app.total(|p| &p.cpu_percent)),
             ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &app.total(|p| &p.memory_bytes)),
+            ProcessColumn::Gpu => metric_text(&PROCESS_GPU, &app.total(|p| &p.gpu_percent)),
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &app.total(|p| &p.threads)),
             ProcessColumn::User => Value::Available(app.users()),
             ProcessColumn::Pid => Value::Available(String::new()),
@@ -105,6 +113,7 @@ impl ProcessColumn {
             ProcessColumn::Name => Some(SortKey::Text(Cow::Borrowed(&process.name))),
             ProcessColumn::Cpu => number(&process.cpu_percent),
             ProcessColumn::Memory => number(&process.memory_bytes),
+            ProcessColumn::Gpu => number(&process.gpu_percent),
             ProcessColumn::Threads => number(&process.threads),
             ProcessColumn::User => Some(SortKey::Text(Cow::Borrowed(&process.user))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(process.pid))),
@@ -128,6 +137,7 @@ impl ProcessColumn {
             ProcessColumn::Name => Some(SortKey::Text(Cow::Borrowed(&app.name))),
             ProcessColumn::Cpu => number(app.total(|p| &p.cpu_percent)),
             ProcessColumn::Memory => number(app.total(|p| &p.memory_bytes)),
+            ProcessColumn::Gpu => number(app.total(|p| &p.gpu_percent)),
             ProcessColumn::Threads => number(app.total(|p| &p.threads)),
             ProcessColumn::User => Some(SortKey::Text(Cow::Owned(app.users()))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(lowest_pid(subject)))),
@@ -277,6 +287,7 @@ pub fn process_rows<'a>(
 pub enum Resource {
     Cpu,
     Memory,
+    Gpu,
 }
 
 impl Resource {
@@ -288,6 +299,7 @@ impl Resource {
         match self {
             Resource::Cpu => &PROCESS_CPU,
             Resource::Memory => &PROCESS_MEMORY,
+            Resource::Gpu => &PROCESS_GPU,
         }
     }
 
@@ -296,6 +308,7 @@ impl Resource {
         match self {
             Resource::Cpu => &process.cpu_percent,
             Resource::Memory => &process.memory_bytes,
+            Resource::Gpu => &process.gpu_percent,
         }
     }
 
@@ -303,6 +316,7 @@ impl Resource {
         match self {
             Resource::Cpu => ProcessColumn::Cpu,
             Resource::Memory => ProcessColumn::Memory,
+            Resource::Gpu => ProcessColumn::Gpu,
         }
     }
 }

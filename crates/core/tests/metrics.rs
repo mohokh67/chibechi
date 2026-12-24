@@ -5,8 +5,8 @@ use std::fs::File;
 use std::io::BufReader;
 
 use chibechi_core::{
-    FakePlatform, Level, Metric, Monitor, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU,
-    TimeRange, Unavailable, Unit, Value, read_sample_file,
+    FakePlatform, GpuMetric, Level, Metric, Monitor, PROCESS_CPU, PROCESS_GPU, PROCESS_MEMORY,
+    PROCESS_THREADS, TOTAL_CPU, TimeRange, Unavailable, Unit, Value, read_sample_file,
 };
 
 #[test]
@@ -104,7 +104,9 @@ fn percent_scale_marks_have_no_decimals() {
 
 #[test]
 fn every_metric_has_a_one_sentence_summary_and_a_longer_explanation() {
-    for metric in [TOTAL_CPU, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS] {
+    let gpu = GpuMetric::ALL.map(|metric| *metric.metric());
+    let process = [PROCESS_CPU, PROCESS_MEMORY, PROCESS_GPU, PROCESS_THREADS];
+    for metric in [TOTAL_CPU].into_iter().chain(gpu).chain(process) {
         let summary = metric.summary;
         assert!(summary.ends_with('.'), "{summary}");
         assert!(
@@ -227,7 +229,7 @@ fn load_averages_read_with_two_decimals_like_terminal_tools() {
 
 #[test]
 fn a_metric_with_no_levels_has_no_level_and_no_legend() {
-    let metrics: [Metric; 3] = [PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS];
+    let metrics: [Metric; 4] = [PROCESS_CPU, PROCESS_MEMORY, PROCESS_GPU, PROCESS_THREADS];
     for metric in metrics {
         assert_eq!(
             metric.level(&Value::Available(1_000.0)),
@@ -241,7 +243,7 @@ fn a_metric_with_no_levels_has_no_level_and_no_legend() {
 
 #[test]
 fn an_unavailable_process_metric_reads_as_unavailable_with_its_reason_not_zero() {
-    for metric in [PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS] {
+    for metric in [PROCESS_CPU, PROCESS_MEMORY, PROCESS_GPU, PROCESS_THREADS] {
         assert_eq!(
             metric.format(&Value::Unavailable(Unavailable::NeedsHelper)),
             "Unavailable: needs the Helper"

@@ -6,6 +6,7 @@ mod action;
 mod app;
 mod cpu;
 mod diagnosis;
+mod gpu;
 mod history;
 mod memory;
 mod metric;
@@ -26,10 +27,12 @@ pub use cpu::{
     CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
 pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep};
+pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
 pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
-    Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
+    Level, Levels, Metric, PROCESS_CPU, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU,
+    Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};

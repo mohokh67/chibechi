@@ -2,6 +2,7 @@
 
 mod actions;
 mod cpu;
+mod gpu;
 mod memory;
 mod processes;
 
@@ -14,6 +15,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
+use self::gpu::GpuReader;
 use self::memory::MemoryReader;
 use self::processes::ProcessReader;
 
@@ -21,6 +23,7 @@ use self::processes::ProcessReader;
 pub struct MacPlatform {
     host: mach_port_t,
     cpu: CpuReader,
+    gpu: GpuReader,
     processes: ProcessReader,
     memory: MemoryReader,
 }
@@ -31,6 +34,7 @@ impl MacPlatform {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
             cpu: CpuReader::new(),
+            gpu: GpuReader::new(),
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
         }
@@ -55,6 +59,7 @@ impl Platform for MacPlatform {
         Sample {
             timestamp: Timestamp::from(SystemTime::now()),
             cpu: self.cpu.read(self.host),
+            gpu: self.gpu.read(),
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
         }

@@ -1,5 +1,6 @@
 mod cpu_page;
 mod diagnosis_page;
+mod gpu_page;
 mod main_window;
 mod memory_page;
 mod metric_view;

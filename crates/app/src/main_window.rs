@@ -13,7 +13,7 @@ use chibechi_core::{ActionReport, ActionRequest};
 use crate::diagnosis_page::DiagnosisPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
-use crate::{cpu_page, memory_page, sampler, settings, version_check, windows};
+use crate::{cpu_page, gpu_page, memory_page, sampler, settings, version_check, windows};
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,17 +21,25 @@ enum Page {
     Diagnosis,
     Cpu,
     Memory,
+    Gpu,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Diagnosis, Page::Cpu, Page::Memory, Page::Processes];
+    const ALL: [Page; 5] = [
+        Page::Diagnosis,
+        Page::Cpu,
+        Page::Memory,
+        Page::Gpu,
+        Page::Processes,
+    ];
 
     fn name(self) -> &'static str {
         match self {
             Page::Diagnosis => "Diagnosis",
             Page::Cpu => "CPU",
             Page::Memory => "Memory",
+            Page::Gpu => "GPU",
             Page::Processes => "Processes",
         }
     }
@@ -112,7 +120,7 @@ impl MainWindow {
         match self.page {
             Page::Diagnosis => self.show_diagnosis(cx),
             Page::Processes => self.show_processes(cx),
-            Page::Cpu | Page::Memory => {}
+            Page::Cpu | Page::Memory | Page::Gpu => {}
         }
         cx.notify();
     }
@@ -169,6 +177,9 @@ impl Render for MainWindow {
             }
             Page::Memory => {
                 memory_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
+            }
+            Page::Gpu => {
+                gpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
             }
             Page::Processes => self.processes_page.clone().into_any_element(),
         };

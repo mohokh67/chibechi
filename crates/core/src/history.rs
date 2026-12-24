@@ -209,6 +209,7 @@ impl History {
                     started_at: Value::default(),
                     cpu_percent: read_number(row.get_ref(4)?),
                     memory_bytes: read_number(row.get_ref(5)?),
+                    gpu_percent: Value::default(),
                     threads: read_number(row.get_ref(6)?),
                 })
             })?

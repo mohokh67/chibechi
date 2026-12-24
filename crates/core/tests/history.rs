@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, FakePlatform, HISTORY_SIZE_CAP, History, Memory, Monitor, Point, Process, Sample,
+    Cpu, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, Memory, Monitor, Point, Process, Sample,
     Timestamp, Unavailable, Value,
 };
 
@@ -63,6 +63,7 @@ fn sample(seconds: u64, total_cpu: Value<f64>, processes: Vec<Process>) -> Sampl
             total_load_percent: total_cpu,
             ..Cpu::default()
         },
+        gpu: Gpu::default(),
         processes: Value::Available(processes),
         memory: Memory::default(),
     }
@@ -73,8 +74,8 @@ fn cpu(percent: f64) -> Value<f64> {
 }
 
 /// A Process of the current user, with every value History keeps measured.
-/// History keeps no PID version, parent, responsible PID, start time or
-/// Suspended state, so those are left unrecorded.
+/// History keeps no PID version, parent, responsible PID, start time, GPU use
+/// or Suspended state, so those are left unrecorded.
 fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
     Process {
         pid,
@@ -90,6 +91,7 @@ fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
         started_at: Value::default(),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
+        gpu_percent: Value::default(),
         threads: Value::Available(4.0),
     }
 }
@@ -110,6 +112,7 @@ fn protected_process(pid: u32) -> Process {
         started_at: Value::default(),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
+        gpu_percent: Value::default(),
         threads: hidden(),
     }
 }

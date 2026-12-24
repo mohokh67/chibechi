@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuCluster, LoadAverage, Memory};
+use crate::{CpuCluster, Gpu, LoadAverage, Memory};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -21,6 +21,9 @@ pub struct Sample {
     /// System-wide CPU metrics.
     #[serde(default)]
     pub cpu: Cpu,
+    /// GPU load, clock speed and power.
+    #[serde(default)]
+    pub gpu: Gpu,
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
@@ -98,6 +101,11 @@ pub struct Process {
     /// compressed memory included, as in Activity Monitor's Memory column.
     #[serde(default)]
     pub memory_bytes: Value<f64>,
+    /// GPU use since the previous Sample, where 100 is the whole GPU busy all
+    /// the time. macOS gives it for every Process, Protected Processes
+    /// included, and a Process that has not used the GPU reads 0.
+    #[serde(default)]
+    pub gpu_percent: Value<f64>,
     /// How many threads the Process runs.
     #[serde(default)]
     pub threads: Value<f64>,

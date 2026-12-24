@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, App, ClusterKind, CpuDetail, MemoryMetric, Monitor,
-    Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, Signal, SortOrder, Subject,
-    TableRow, TimeRange, Unavailable, Value, apps, check_action, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, App, ClusterKind, CpuDetail, GpuMetric, MemoryMetric,
+    Monitor, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, Signal, SortOrder,
+    Subject, TableRow, TimeRange, Unavailable, Value, apps, check_action, check_app_action,
+    process_table,
 };
 
 #[test]
@@ -572,4 +573,56 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     );
     drop(child);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Whether `value` is in `range`, or unavailable because this Mac has no
+/// such counter (a virtual Mac, such as a CI runner, may have no GPU
+/// counters). Never 0 for a missing value.
+fn measured_or_not_reported(value: &Value<f64>, range: std::ops::RangeInclusive<f64>) -> bool {
+    match value {
+        Value::Available(value) => range.contains(value),
+        Value::Unavailable(reason) => *reason == Unavailable::NotReported,
+    }
+}
+
+#[test]
+fn gpu_is_measured_from_the_second_sample() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    for (metric, range) in [
+        (GpuMetric::Load, 0.0..=100.0),
+        (GpuMetric::ClockSpeed, 0.0..=5_000.0),
+        (GpuMetric::Power, 0.0..=500.0),
+    ] {
+        let points = monitor.gpu(metric, TimeRange::Live).unwrap();
+        assert!(
+            matches!(
+                points[0].value,
+                Value::Unavailable(Unavailable::NeedsEarlierSample | Unavailable::NotReported)
+            ),
+            "{metric:?}: {:?}",
+            points[0].value
+        );
+        assert!(
+            measured_or_not_reported(&points[1].value, range),
+            "{metric:?}: {:?}",
+            points[1].value
+        );
+    }
+
+    // launchd is a Protected Process, but its GPU use needs no Helper.
+    let launchd = monitor
+        .processes()
+        .unwrap()
+        .iter()
+        .find(|process| process.pid == 1)
+        .unwrap();
+    assert!(
+        measured_or_not_reported(&launchd.gpu_percent, 0.0..=100.0),
+        "{:?}",
+        launchd.gpu_percent
+    );
 }
