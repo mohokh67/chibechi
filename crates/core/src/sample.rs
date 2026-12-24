@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Battery, Sensors};
+use crate::{Battery, CpuCluster, LoadAverage, Sensors};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -39,6 +39,18 @@ pub struct Sample {
 pub struct Cpu {
     /// How busy all cores are together, from 0 (idle) to 100 (every core busy).
     pub total_load_percent: Value<f64>,
+    /// The part of the total load spent running the code of Processes
+    /// ("user" time in Terminal tools), from 0 to 100.
+    pub user_load_percent: Value<f64>,
+    /// The part of the total load macOS itself spent working for Processes
+    /// ("system" time in Terminal tools), from 0 to 100.
+    pub system_load_percent: Value<f64>,
+    /// How many threads were running or waiting for a core, on average.
+    pub load_average: Value<LoadAverage>,
+    /// The power all CPU cores drew since the previous Sample, in watts.
+    pub power_watts: Value<f64>,
+    /// The CPU's clusters of cores, performance clusters first.
+    pub clusters: Value<Vec<CpuCluster>>,
 }
 
 /// One running Process at the moment of a Sample.
@@ -138,6 +150,9 @@ pub enum Unavailable {
     NotRecorded,
     /// This Mac does not report the value, for example a Sensor it lacks.
     NotReported,
+    /// The value is a clock speed, and the cores rested the whole time since
+    /// the previous Sample, so they had no speed to measure.
+    Resting,
     /// The value is a battery detail, and this Mac has no battery.
     NoBattery,
     /// The value is about a charger, and none is connected.
@@ -158,6 +173,7 @@ impl fmt::Display for Unavailable {
             Unavailable::NeedsHelper => f.write_str("needs the Helper"),
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
             Unavailable::NotReported => f.write_str("this Mac does not report it"),
+            Unavailable::Resting => f.write_str("the cores rested the whole time"),
             Unavailable::NoBattery => f.write_str("this Mac has no battery"),
             Unavailable::NoCharger => f.write_str("no charger is connected"),
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),

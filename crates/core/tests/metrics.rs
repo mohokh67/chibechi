@@ -180,6 +180,51 @@ fn units_without_a_fixed_top_let_a_chart_scale_to_its_data() {
     assert_eq!(Unit::Count.full_scale(), None);
 }
 
+/// How a value of `unit` reads.
+fn reading(unit: Unit, value: f64) -> String {
+    let metric = Metric {
+        unit,
+        ..PROCESS_CPU
+    };
+    metric.format(&Value::Available(value))
+}
+
+#[test]
+fn clock_speeds_read_in_megahertz_under_1_ghz_and_in_gigahertz_above() {
+    let unit = Unit::Megahertz { full_scale: 5000 };
+    for (megahertz, text) in [
+        (600.0, "600 MHz"),
+        (999.4, "999 MHz"),
+        (999.6, "1.00 GHz"),
+        (1440.0, "1.44 GHz"),
+        (4788.0, "4.79 GHz"),
+    ] {
+        assert_eq!(reading(unit, megahertz), text);
+    }
+    assert_eq!(unit.full_scale(), Some(5000.0));
+    assert_eq!(unit.format_scale(600.0), "600 MHz");
+    assert_eq!(unit.format_scale(2900.0), "2.9 GHz");
+    assert_eq!(unit.format_scale(3000.0), "3 GHz");
+}
+
+#[test]
+fn power_reads_in_watts_with_one_decimal() {
+    let unit = Unit::Watts { full_scale: 40 };
+    assert_eq!(reading(unit, 0.43), "0.4 W");
+    assert_eq!(reading(unit, 15.0), "15.0 W");
+    assert_eq!(unit.full_scale(), Some(40.0));
+    assert_eq!(unit.format_scale(15.0), "15 W");
+}
+
+#[test]
+fn load_averages_read_with_two_decimals_like_terminal_tools() {
+    assert_eq!(reading(Unit::Decimal, 1.0693359375), "1.07");
+    assert_eq!(reading(Unit::Decimal, 12.0), "12.00");
+    assert_eq!(Unit::Decimal.full_scale(), None);
+    assert_eq!(Unit::Decimal.format_scale(8.4), "8.4");
+    assert_eq!(Unit::Decimal.format_scale(12.0), "12");
+}
+
 #[test]
 fn a_metric_with_no_levels_has_no_level_and_no_legend() {
     let metrics: [Metric; 3] = [PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS];

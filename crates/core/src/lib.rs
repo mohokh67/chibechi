@@ -3,6 +3,7 @@
 //! macOS comes in through a [`Platform`].
 
 mod action;
+mod cpu;
 mod metric;
 mod monitor;
 mod platform;
@@ -15,6 +16,9 @@ mod version_check;
 pub use action::{
     ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, ActionTarget,
     Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action,
+};
+pub use cpu::{
+    CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,

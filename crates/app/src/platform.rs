@@ -2,6 +2,7 @@
 
 mod actions;
 mod battery;
+mod cpu;
 pub mod helper;
 mod iokit;
 mod ioreport;
@@ -11,24 +12,20 @@ mod smc;
 
 use std::time::SystemTime;
 
-use chibechi_core::{
-    ActionError, ActionTarget, Cpu, Platform, ProcessAction, Sample, Timestamp, Unavailable, Value,
-};
-
-use self::sensors::SensorReader;
-use mach2::kern_return::KERN_SUCCESS;
+use chibechi_core::{ActionError, ActionTarget, Platform, ProcessAction, Sample, Timestamp};
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
+use self::cpu::CpuReader;
 use self::processes::ProcessReader;
+use self::sensors::SensorReader;
 
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
     host: mach_port_t,
-    /// CPU ticks from the previous Sample, to measure load since then.
-    previous_ticks: Option<CpuTicks>,
+    cpu: CpuReader,
     sensors: SensorReader,
     processes: ProcessReader,
 }
@@ -38,23 +35,9 @@ impl MacPlatform {
         Self {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
-            previous_ticks: None,
+            cpu: CpuReader::new(),
             sensors: SensorReader::new(),
             processes: ProcessReader::new(),
-        }
-    }
-
-    fn total_load_percent(&mut self) -> Value<f64> {
-        let ticks = match cpu_ticks(self.host) {
-            Ok(ticks) => ticks,
-            Err(error) => {
-                self.previous_ticks = None;
-                return Value::Unavailable(error);
-            }
-        };
-        match self.previous_ticks.replace(ticks) {
-            Some(previous) => ticks.load_percent_since(previous),
-            None => Value::Unavailable(Unavailable::NeedsEarlierSample),
         }
     }
 }
@@ -76,9 +59,7 @@ impl Platform for MacPlatform {
     fn sample(&mut self) -> Sample {
         Sample {
             timestamp: Timestamp::from(SystemTime::now()),
-            cpu: Cpu {
-                total_load_percent: self.total_load_percent(),
-            },
+            cpu: self.cpu.read(self.host),
             sensors: self.sensors.read(),
             battery: battery::read(),
             processes: self.processes.read(),
@@ -92,49 +73,4 @@ impl Platform for MacPlatform {
     ) -> Result<(), ActionError> {
         actions::run(target, action)
     }
-}
-
-/// Time all cores together have spent in each CPU state since boot, in
-/// ticks, indexed by `libc::CPU_STATE_*`.
-#[derive(Clone, Copy)]
-struct CpuTicks([libc::natural_t; libc::CPU_STATE_MAX as usize]);
-
-impl CpuTicks {
-    fn load_percent_since(self, earlier: CpuTicks) -> Value<f64> {
-        // Each counter is 32-bit and wraps, so subtract with wrapping.
-        let delta = |state: libc::c_int| {
-            f64::from(self.0[state as usize].wrapping_sub(earlier.0[state as usize]))
-        };
-        let busy = delta(libc::CPU_STATE_USER)
-            + delta(libc::CPU_STATE_SYSTEM)
-            + delta(libc::CPU_STATE_NICE);
-        let total = busy + delta(libc::CPU_STATE_IDLE);
-        if total == 0.0 {
-            return Value::Unavailable(Unavailable::NeedsEarlierSample);
-        }
-        Value::Available(busy / total * 100.0)
-    }
-}
-
-fn cpu_ticks(host: mach_port_t) -> Result<CpuTicks, Unavailable> {
-    let mut info = libc::host_cpu_load_info {
-        cpu_ticks: [0; libc::CPU_STATE_MAX as usize],
-    };
-    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-    // SAFETY: `info` is a `host_cpu_load_info` and `count` is its size in
-    // `integer_t` units, as HOST_CPU_LOAD_INFO expects.
-    let result = unsafe {
-        libc::host_statistics(
-            host,
-            libc::HOST_CPU_LOAD_INFO,
-            (&raw mut info).cast(),
-            &mut count,
-        )
-    };
-    if result != KERN_SUCCESS {
-        return Err(Unavailable::MacOsError(format!(
-            "host_statistics returned {result}"
-        )));
-    }
-    Ok(CpuTicks(info.cpu_ticks))
 }
