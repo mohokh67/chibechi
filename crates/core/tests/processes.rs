@@ -15,11 +15,13 @@ use chibechi_core::{
 fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Process {
     Process {
         pid,
+        pid_version: Value::Available(pid + 100_000),
         name: name.into(),
         user: "alice".into(),
         protected: Value::Available(false),
         volume: Value::Available(Volume::Other),
         path: Value::Available(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
+        suspended: Value::Available(false),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
         threads: Value::Available(threads),
@@ -32,11 +34,13 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
         pid,
+        pid_version: Value::Available(pid + 100_000),
         name: name.into(),
         user: user.into(),
         protected: Value::Available(true),
         volume: Value::Available(Volume::System),
         path: Value::Available(path.into()),
+        suspended: Value::Available(false),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),

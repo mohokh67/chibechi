@@ -1,30 +1,38 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::process::ExitStatusExt;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, Process, TimeRange, Unavailable, Value, Volume};
+use chibechi_core::{
+    ActionCheck, ActionError, ActionResult, Monitor, Process, ProcessAction, Signal, TimeRange,
+    Unavailable, Value, Volume, check_action,
+};
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
-    thread::sleep(Duration::from_millis(200));
-    monitor.take_sample();
+    // macOS adds CPU ticks in bursts, with gaps of up to about a second, so
+    // a Sample right after another may have no ticks to measure yet.
+    let percent = (0..30)
+        .find_map(|_| {
+            thread::sleep(Duration::from_millis(100));
+            monitor.take_sample();
+            let points = monitor.total_cpu(TimeRange::Live).unwrap();
+            points.last().unwrap().value.available().copied()
+        })
+        .expect("a later Sample measures total CPU load");
 
     let points = monitor.total_cpu(TimeRange::Live).unwrap();
 
-    assert_eq!(points.len(), 2);
     assert_eq!(
         points[0].value,
         Value::Unavailable(Unavailable::NeedsEarlierSample)
     );
-    let percent = *points[1]
-        .value
-        .available()
-        .expect("the second Sample measures total CPU load");
     assert!(
         (0.0..=100.0).contains(&percent),
         "{percent}% is out of range"
@@ -96,25 +104,19 @@ fn labels_follow_the_real_program_file_and_its_user() {
     let folder = std::env::temp_dir().join(format!("chibechi-labels-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let copy = folder.join("sleep");
-    std::fs::copy("/bin/sleep", &copy).unwrap();
-    let signed = Command::new("codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&copy)
-        .output()
-        .unwrap();
-    assert!(signed.status.success(), "{signed:?}");
+    signed_copy("/bin/sleep", &copy);
     let disguised = format!("/usr/bin/../..{}", copy.display());
-    let mut copied_sleep = Command::new(&disguised).arg("30").spawn().unwrap();
-    let mut system_sleep = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    let copied_sleep = Child::start(Command::new(&disguised).arg("30"));
+    let system_sleep = Child::start(Command::new("/bin/sleep").arg("30"));
     // A CUPS filter: macOS links /usr/libexec/cups to the writable data
     // volume. With no file named, it waits for its input.
-    let mut cups_filter = Command::new(CUPS_FILTER)
-        .args(["1", "alice", "title", "1", ""])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let cups_filter = Child::start(
+        Command::new(CUPS_FILTER)
+            .args(["1", "alice", "title", "1", ""])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
 
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
@@ -131,7 +133,7 @@ fn labels_follow_the_real_program_file_and_its_user() {
 
     // macOS gives the real place of the copy, so ".." cannot fake a System
     // Process.
-    let copied = find(copied_sleep.id());
+    let copied = find(copied_sleep.pid());
     let real_path = std::fs::canonicalize(&copy).unwrap();
     assert_eq!(
         copied.path,
@@ -139,13 +141,13 @@ fn labels_follow_the_real_program_file_and_its_user() {
     );
     assert_eq!(labels(copied), (no(), no()));
     // The same program in /bin is a System Process run by this user.
-    assert_eq!(labels(find(system_sleep.id())), (yes(), no()));
+    assert_eq!(labels(find(system_sleep.pid())), (yes(), no()));
     // launchd ships with macOS and runs as root.
     let launchd = find(1);
     assert_eq!(launchd.volume, Value::Available(Volume::System));
     assert_eq!(labels(launchd), (yes(), yes()));
     // A program under /usr on the data volume is not a System Process.
-    let cups = find(cups_filter.id());
+    let cups = find(cups_filter.pid());
     assert_eq!(cups.path, Value::Available(CUPS_FILTER.to_owned()));
     assert_eq!(cups.volume, Value::Available(Volume::Other));
     assert_eq!(labels(cups), (no(), no()));
@@ -169,9 +171,284 @@ fn labels_follow_the_real_program_file_and_its_user() {
         assert_eq!(process.is_system_process(), yes(), "{process:?}");
     }
 
-    for child in [&mut copied_sleep, &mut system_sleep, &mut cups_filter] {
-        child.kill().unwrap();
-        child.wait().unwrap();
+    drop((copied_sleep, system_sleep, cups_filter));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
+    let folder = std::env::temp_dir().join(format!("chibechi-symlink-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("program");
+    signed_copy("/bin/dash", &program);
+    // The program says when it runs, then waits for a line that never comes.
+    let mut child = Child::start(
+        Command::new(&program)
+            .args(["-c", "echo running; read line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
+    let mut running = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut running)
+        .unwrap();
+    // Only now, as macOS still reads the file while the program starts, the
+    // file makes way for a symlink to launchd's.
+    std::fs::remove_file(&program).unwrap();
+    std::os::unix::fs::symlink("/sbin/launchd", &program).unwrap();
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let process = wait_for(&mut monitor, child.pid(), |_| true);
+
+    assert_ne!(
+        process.volume,
+        Value::Available(Volume::System),
+        "{process:?}"
+    );
+    assert_ne!(
+        process.is_system_process(),
+        Value::Available(true),
+        "{process:?}"
+    );
+    drop(child);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Copies the macOS program at `from` to `to` and signs the copy again, as
+/// macOS runs a copy of its own program only then.
+fn signed_copy(from: &str, to: &std::path::Path) {
+    std::fs::copy(from, to).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+}
+
+/// A child Process this test starts. It is the only kind of Process the live
+/// tests act on. Dropping it ends it, even when a test fails half way.
+struct Child(std::process::Child);
+
+impl Child {
+    fn start(command: &mut Command) -> Self {
+        Self(command.spawn().unwrap())
     }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Waits for the child to end, and returns the signal that ended it.
+    fn ending_signal(&mut self) -> Option<i32> {
+        self.0.wait().unwrap().signal()
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Takes Samples until the Process with `pid` matches `condition`, and
+/// returns it as the newest Sample shows it.
+fn wait_for(
+    monitor: &mut Monitor<MacPlatform>,
+    pid: u32,
+    condition: impl Fn(&Process) -> bool,
+) -> Process {
+    for _ in 0..100 {
+        monitor.take_sample();
+        let found = monitor
+            .processes()
+            .unwrap()
+            .iter()
+            .find(|process| process.pid == pid && condition(process));
+        if let Some(process) = found {
+            return process.clone();
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("PID {pid} never reached the expected state");
+}
+
+fn run(
+    monitor: &mut Monitor<MacPlatform>,
+    process: &Process,
+    action: ProcessAction,
+) -> ActionResult {
+    let request = match check_action(process, action) {
+        ActionCheck::RunsNow(request) => request,
+        ActionCheck::NeedsConfirmation(confirmation) => confirmation.confirm(),
+        ActionCheck::Blocked(reason) => panic!("{} is blocked: {reason}", action.name()),
+    };
+    monitor.run_action(request).result.clone()
+}
+
+#[test]
+fn a_child_process_is_suspended_resumed_and_force_killed() {
+    let mut child = Child::start(Command::new("/bin/sleep").arg("60"));
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+
+    let sleep = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(sleep.name, "sleep");
+    assert!(sleep.pid_version.available().is_some());
+    assert_eq!(sleep.suspended, Value::Available(false));
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::Suspend),
+        ActionResult::Done
+    );
+    let sleep = wait_for(&mut monitor, pid, |process| {
+        process.suspended == Value::Available(true)
+    });
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::Resume),
+        ActionResult::Done
+    );
+    let sleep = wait_for(&mut monitor, pid, |process| {
+        process.suspended == Value::Available(false)
+    });
+
+    assert!(matches!(
+        check_action(&sleep, ProcessAction::ForceKill),
+        ActionCheck::NeedsConfirmation(_)
+    ));
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::ForceKill),
+        ActionResult::Done
+    );
+    assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
+    monitor.take_sample();
+    assert!(
+        !monitor
+            .processes()
+            .unwrap()
+            .iter()
+            .any(|process| process.pid == pid && process.pid_version == sleep.pid_version),
+        "the Force Killed Process is gone"
+    );
+}
+
+#[test]
+fn quit_sends_sigterm_and_its_result_follows_the_process() {
+    let mut child = Child::start(Command::new("/bin/sleep").arg("60"));
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let sleep = wait_for(&mut monitor, child.pid(), |_| true);
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::Quit),
+        ActionResult::Waiting
+    );
+    assert_eq!(child.ending_signal(), Some(libc::SIGTERM));
+    monitor.take_sample();
+
+    assert_eq!(monitor.last_action().unwrap().result, ActionResult::Done);
+}
+
+#[test]
+fn send_signal_sends_the_signal_the_user_picks() {
+    for (signal, number) in [
+        (Signal::SIGHUP, libc::SIGHUP),
+        (Signal::SIGINT, libc::SIGINT),
+        (Signal::SIGALRM, libc::SIGALRM),
+        (Signal::SIGUSR1, libc::SIGUSR1),
+        (Signal::SIGUSR2, libc::SIGUSR2),
+    ] {
+        let mut child = Child::start(Command::new("/bin/sleep").arg("60"));
+        let mut monitor = Monitor::new(MacPlatform::new());
+        let sleep = wait_for(&mut monitor, child.pid(), |_| true);
+
+        assert_eq!(
+            run(&mut monitor, &sleep, ProcessAction::SendSignal(signal)),
+            ActionResult::Done
+        );
+
+        assert_eq!(child.ending_signal(), Some(number), "{}", signal.name());
+    }
+}
+
+#[test]
+fn a_process_action_never_reaches_a_process_once_it_runs_another_program() {
+    // The child waits for a line, then runs another program in the same PID.
+    let mut child = Child::start(
+        Command::new("/bin/sh")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let shell = wait_for(&mut monitor, pid, |_| true);
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let sleep = wait_for(&mut monitor, pid, |process| process.name == "sleep");
+    assert_ne!(sleep.pid_version, shell.pid_version);
+
+    // The user acts on the row they saw before the exec.
+    assert_eq!(
+        run(&mut monitor, &shell, ProcessAction::ForceKill),
+        ActionResult::Failed(ActionError::Ended)
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the child still runs"
+    );
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::ForceKill),
+        ActionResult::Done
+    );
+    assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
+}
+
+#[test]
+fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
+    // macOS keeps only the first 16 characters of a program's name as its
+    // short name, so these two programs share one.
+    let folder = std::env::temp_dir().join(format!("chibechi-live-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // The path macOS gives, without links such as /var to /private/var.
+    let folder = folder.canonicalize().unwrap();
+    let first = folder.join("chibechi-program-first");
+    let second = folder.join("chibechi-program-second");
+    // Not /bin/sh: it is a small program that runs /bin/bash at once, which
+    // changes the PID version before the test asks.
+    std::fs::copy("/bin/dash", &first).unwrap();
+    std::fs::copy("/bin/sleep", &second).unwrap();
+    // macOS runs a copy of its own program only once it is signed again.
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .args([&first, &second])
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+
+    let mut child = Child::start(
+        Command::new(&first)
+            .arg("-c")
+            .arg(format!("read line; exec {} 60", second.display()))
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let before = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(before.name, "chibechi-program-first");
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let after = wait_for(&mut monitor, pid, |process| {
+        process.pid_version != before.pid_version
+    });
+
+    assert_eq!(after.name, "chibechi-program-second");
+    assert_eq!(
+        after.path,
+        Value::Available(second.to_string_lossy().into_owned())
+    );
+    drop(child);
     std::fs::remove_dir_all(&folder).unwrap();
 }

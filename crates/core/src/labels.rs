@@ -24,6 +24,12 @@ pub enum Volume {
 /// The folders where the programs that ship with macOS live.
 const SYSTEM_FOLDERS: [&str; 4] = ["/System/", "/usr/", "/bin/", "/sbin/"];
 
+/// Folders inside [`SYSTEM_FOLDERS`] that are always on the writable data
+/// volume: other programs install into `/usr/local`, and
+/// `/System/Volumes/Data` is the data volume itself. Checked as well as the
+/// volume, as a second guard.
+const DATA_FOLDERS: [&str; 2] = ["/usr/local/", "/System/Volumes/Data/"];
+
 impl Process {
     /// Whether this is a System Process: its program lives under `/System`,
     /// `/usr`, `/bin` or `/sbin`, on the read-only system volume or in a
@@ -38,7 +44,8 @@ impl Process {
             Value::Available(path) => path,
             Value::Unavailable(reason) => return Value::Unavailable(reason.clone()),
         };
-        if !SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+        let under = |folder: &&str| path.starts_with(folder);
+        if !SYSTEM_FOLDERS.iter().any(under) || DATA_FOLDERS.iter().any(under) {
             return Value::Available(false);
         }
         match &self.volume {

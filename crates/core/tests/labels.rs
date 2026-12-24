@@ -34,11 +34,13 @@ fn process(pid: u32, user: &str, path: &str, volume: Volume) -> Process {
     };
     Process {
         pid,
+        pid_version: Value::Available(1),
         name: path.rsplit('/').next().unwrap_or(path).into(),
         user: user.into(),
         protected: Value::Available(!own),
         volume: Value::Available(volume),
         path: Value::Available(path.into()),
+        suspended: Value::Available(false),
         cpu_percent: usage(1.5),
         memory_bytes: usage(20_000_000.0),
         threads: usage(4.0),
@@ -185,6 +187,13 @@ fn a_program_in_usr_local_is_not_a_system_process() {
 
     // macOS links /usr/local to the writable data volume.
     assert_eq!(labels(&monitor, 950), [no(), no()]);
+}
+
+#[test]
+fn usr_local_and_the_data_volume_are_never_system_processes_whatever_the_volume() {
+    for path in ["/usr/local/bin/node", "/System/Volumes/Data/tools/tool"] {
+        assert_eq!(labels_of_path(path, Volume::System), [no(), no()], "{path}");
+    }
 }
 
 #[test]

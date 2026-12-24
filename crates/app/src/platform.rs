@@ -1,10 +1,13 @@
-//! The real Platform: reads metrics from macOS.
+//! The real Platform: reads metrics from macOS and runs Process Actions.
 
+mod actions;
 mod processes;
 
 use std::time::SystemTime;
 
-use chibechi_core::{Cpu, Platform, Sample, Timestamp, Unavailable, Value};
+use chibechi_core::{
+    ActionError, ActionTarget, Cpu, Platform, ProcessAction, Sample, Timestamp, Unavailable, Value,
+};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
@@ -68,6 +71,14 @@ impl Platform for MacPlatform {
             },
             processes: self.processes.read(),
         }
+    }
+
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        actions::run(target, action)
     }
 }
 
