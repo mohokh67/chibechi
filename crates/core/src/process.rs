@@ -4,8 +4,8 @@
 use std::cmp::Ordering;
 
 use crate::{
-    Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_MEMORY, PROCESS_THREADS,
-    Process, Value,
+    Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_GPU, PROCESS_MEMORY,
+    PROCESS_THREADS, Process, Value,
 };
 
 /// A column of the Process table.
@@ -14,6 +14,7 @@ pub enum ProcessColumn {
     Name,
     Cpu,
     Memory,
+    Gpu,
     DiskRead,
     DiskWrite,
     Threads,
@@ -24,10 +25,11 @@ pub enum ProcessColumn {
 
 impl ProcessColumn {
     /// Every column, in the order the table shows them.
-    pub const ALL: [ProcessColumn; 9] = [
+    pub const ALL: [ProcessColumn; 10] = [
         ProcessColumn::Name,
         ProcessColumn::Cpu,
         ProcessColumn::Memory,
+        ProcessColumn::Gpu,
         ProcessColumn::DiskRead,
         ProcessColumn::DiskWrite,
         ProcessColumn::Threads,
@@ -42,6 +44,7 @@ impl ProcessColumn {
             ProcessColumn::Name => "Name",
             ProcessColumn::Cpu => PROCESS_CPU.name,
             ProcessColumn::Memory => PROCESS_MEMORY.name,
+            ProcessColumn::Gpu => PROCESS_GPU.name,
             ProcessColumn::DiskRead => PROCESS_DISK_READ.name,
             ProcessColumn::DiskWrite => PROCESS_DISK_WRITE.name,
             ProcessColumn::Threads => PROCESS_THREADS.name,
@@ -58,6 +61,7 @@ impl ProcessColumn {
             ProcessColumn::Name => "The name of the program this Process runs.",
             ProcessColumn::Cpu => PROCESS_CPU.summary,
             ProcessColumn::Memory => PROCESS_MEMORY.summary,
+            ProcessColumn::Gpu => PROCESS_GPU.summary,
             ProcessColumn::DiskRead => PROCESS_DISK_READ.summary,
             ProcessColumn::DiskWrite => PROCESS_DISK_WRITE.summary,
             ProcessColumn::Threads => PROCESS_THREADS.summary,
@@ -79,6 +83,7 @@ impl ProcessColumn {
             ProcessColumn::Name => Value::Available(process.name.clone()),
             ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &process.cpu_percent),
             ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &process.memory_bytes),
+            ProcessColumn::Gpu => metric_text(&PROCESS_GPU, &process.gpu_percent),
             ProcessColumn::DiskRead => {
                 metric_text(&PROCESS_DISK_READ, &process.disk_read_bytes_per_second)
             }
@@ -100,6 +105,7 @@ impl ProcessColumn {
             ProcessColumn::Name => Some(SortKey::Text(&process.name)),
             ProcessColumn::Cpu => number(&process.cpu_percent),
             ProcessColumn::Memory => number(&process.memory_bytes),
+            ProcessColumn::Gpu => number(&process.gpu_percent),
             ProcessColumn::DiskRead => number(&process.disk_read_bytes_per_second),
             ProcessColumn::DiskWrite => number(&process.disk_write_bytes_per_second),
             ProcessColumn::Threads => number(&process.threads),
@@ -201,6 +207,7 @@ pub fn process_rows<'a>(
 pub enum Resource {
     Cpu,
     Memory,
+    Gpu,
     DiskRead,
     DiskWrite,
 }
@@ -211,6 +218,7 @@ impl Resource {
         match self {
             Resource::Cpu => &PROCESS_CPU,
             Resource::Memory => &PROCESS_MEMORY,
+            Resource::Gpu => &PROCESS_GPU,
             Resource::DiskRead => &PROCESS_DISK_READ,
             Resource::DiskWrite => &PROCESS_DISK_WRITE,
         }
@@ -221,6 +229,7 @@ impl Resource {
         match self {
             Resource::Cpu => &process.cpu_percent,
             Resource::Memory => &process.memory_bytes,
+            Resource::Gpu => &process.gpu_percent,
             Resource::DiskRead => &process.disk_read_bytes_per_second,
             Resource::DiskWrite => &process.disk_write_bytes_per_second,
         }
@@ -230,6 +239,7 @@ impl Resource {
         match self {
             Resource::Cpu => ProcessColumn::Cpu,
             Resource::Memory => ProcessColumn::Memory,
+            Resource::Gpu => ProcessColumn::Gpu,
             Resource::DiskRead => ProcessColumn::DiskRead,
             Resource::DiskWrite => ProcessColumn::DiskWrite,
         }
