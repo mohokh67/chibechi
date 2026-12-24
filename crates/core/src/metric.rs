@@ -125,16 +125,18 @@ impl Metric {
     /// "Normal: under 60%", or `None` when the metric has no Levels.
     pub fn legend(&self) -> Option<[(Level, String); 3]> {
         let levels = self.levels?;
-        let yellow = self.unit.format_scale(levels.yellow_from);
-        let red = self.unit.format_scale(levels.red_from);
-        Some(
-            [
-                (Level::Green, format!("under {yellow}")),
-                (Level::Yellow, format!("{yellow} to {red}")),
-                (Level::Red, format!("{red} or more")),
-            ]
-            .map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))),
-        )
+        let [(bottom, _), (middle, low), (top, high)] = levels.bands();
+        let low = self.unit.format_scale(low);
+        let high = self.unit.format_scale(high);
+        let mut legend = [
+            (bottom, format!("under {low}")),
+            (middle, format!("{low} to {high}")),
+            (top, format!("{high} or more")),
+        ];
+        if levels.lower_is_worse() {
+            legend.reverse();
+        }
+        Some(legend.map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))))
     }
 }
 
@@ -147,12 +149,16 @@ pub enum Level {
 }
 
 /// Where a metric turns yellow and red, and what each Level is called for it.
-/// A higher value is always the less healthy one.
+///
+/// Usually a higher value is the less healthy one. When `red_from` is below
+/// `yellow_from`, a lower value is the less healthy one, as for Wi-Fi signal
+/// strength. Either way, each Level starts at its boundary value and goes up
+/// to the next boundary, not included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
-    /// The lowest yellow value. Every lower value is green.
+    /// The value where yellow starts.
     pub yellow_from: f64,
-    /// The lowest red value.
+    /// The value where red starts.
     pub red_from: f64,
     /// What green means for this metric, in plain words.
     pub green_name: &'static str,
@@ -164,12 +170,37 @@ pub struct Levels {
 
 impl Levels {
     fn level(&self, value: f64) -> Level {
-        if value >= self.red_from {
-            Level::Red
-        } else if value >= self.yellow_from {
-            Level::Yellow
+        let [(bottom, _), (middle, low), (top, high)] = self.bands();
+        if value >= high {
+            top
+        } else if value >= low {
+            middle
         } else {
-            Level::Green
+            bottom
+        }
+    }
+
+    /// Whether a lower value is the less healthy one, as for Wi-Fi signal
+    /// strength.
+    fn lower_is_worse(&self) -> bool {
+        self.red_from < self.yellow_from
+    }
+
+    /// Each Level with the value where it starts, lowest values first. The
+    /// first Level covers every value below the second one's start.
+    pub fn bands(&self) -> [(Level, f64); 3] {
+        if self.lower_is_worse() {
+            [
+                (Level::Red, f64::NEG_INFINITY),
+                (Level::Yellow, self.red_from),
+                (Level::Green, self.yellow_from),
+            ]
+        } else {
+            [
+                (Level::Green, f64::NEG_INFINITY),
+                (Level::Yellow, self.yellow_from),
+                (Level::Red, self.red_from),
+            ]
         }
     }
 
@@ -200,6 +231,11 @@ pub enum Unit {
     /// Bytes moved each second, written like [`Unit::FileSize`] per second,
     /// with zero as a number: "0 bytes/s", "12.3 MB/s".
     FileSizePerSecond,
+    /// A radio signal level in decibel-milliwatts, as the Wi-Fi menu writes
+    /// it: "-57 dBm". It is below 0, and closer to 0 is stronger.
+    Dbm,
+    /// A link speed in megabits per second, with no decimals: "1,200 Mbps".
+    Mbps,
 }
 
 impl Unit {
@@ -211,6 +247,8 @@ impl Unit {
             Unit::FileSize => format_file_size(value),
             Unit::FileSizePerSecond if value.round() == 0.0 => String::from("0 bytes/s"),
             Unit::FileSizePerSecond => format!("{}/s", format_file_size(value)),
+            Unit::Dbm => format!("{value:.0} dBm"),
+            Unit::Mbps => format!("{} Mbps", group_thousands(value.round() as u64)),
         }
     }
 
@@ -219,7 +257,12 @@ impl Unit {
     pub fn full_scale(self) -> Option<f64> {
         match self {
             Unit::Percent => Some(100.0),
-            Unit::MemorySize | Unit::Count | Unit::FileSize | Unit::FileSizePerSecond => None,
+            Unit::MemorySize
+            | Unit::Count
+            | Unit::FileSize
+            | Unit::FileSizePerSecond
+            | Unit::Dbm
+            | Unit::Mbps => None,
         }
     }
 
@@ -228,9 +271,12 @@ impl Unit {
     pub fn format_scale(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.0}%"),
-            Unit::MemorySize | Unit::Count | Unit::FileSize | Unit::FileSizePerSecond => {
-                self.format(value)
-            }
+            Unit::MemorySize
+            | Unit::Count
+            | Unit::FileSize
+            | Unit::FileSizePerSecond
+            | Unit::Dbm
+            | Unit::Mbps => self.format(value),
         }
     }
 }

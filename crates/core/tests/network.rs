@@ -73,7 +73,10 @@ fn sample(seconds: u64, interfaces: Value<Vec<NetworkInterface>>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Default::default(),
         processes: Value::Available(Vec::new()),
-        network: Network { interfaces },
+        network: Network {
+            interfaces,
+            ..Default::default()
+        },
     }
 }
 

@@ -132,6 +132,9 @@ pub enum Unavailable {
     NeedsHelper,
     /// The Sample was saved before ChiBeChi measured this value.
     NotRecorded,
+    /// macOS gives the value only to Apps that may use Location, such as
+    /// the Wi-Fi network name.
+    NeedsLocationPermission,
 }
 
 impl fmt::Display for Unavailable {
@@ -143,6 +146,7 @@ impl fmt::Display for Unavailable {
             Unavailable::MacOsError(error) => write!(f, "macOS did not give this value ({error})"),
             Unavailable::NeedsHelper => f.write_str("needs the Helper"),
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
+            Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
         }
     }
 }
