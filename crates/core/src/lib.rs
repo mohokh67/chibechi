@@ -13,6 +13,7 @@ mod memory;
 mod metric;
 mod monitor;
 mod network;
+mod overview;
 mod platform;
 mod process;
 mod process_view;
@@ -42,6 +43,7 @@ pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, RANGE_POINTS, TimeRange
 pub use network::{
     InterfaceKind, InterfaceTraffic, Network, NetworkInterface, NetworkSpeed, NetworkTotal,
 };
+pub use overview::{Tile, TileValue};
 pub use platform::{FakePlatform, Platform};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,

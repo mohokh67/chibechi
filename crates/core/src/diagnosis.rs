@@ -175,7 +175,7 @@ impl<P: Platform> Monitor<P> {
     }
 }
 
-fn rank(level: Level) -> u8 {
+pub(crate) fn rank(level: Level) -> u8 {
     match level {
         Level::Green => 0,
         Level::Yellow => 1,
@@ -288,12 +288,12 @@ enum Who {
 
 /// An App or a Process outside any App in one Sample, and how much of a
 /// resource it uses: an App counts all its Processes together.
-struct User<'a> {
-    who: UserRef<'a>,
-    amount: f64,
+pub(crate) struct User<'a> {
+    pub(crate) who: UserRef<'a>,
+    pub(crate) amount: f64,
 }
 
-enum UserRef<'a> {
+pub(crate) enum UserRef<'a> {
     /// The App's bundle path.
     App(&'a str),
     Process(&'a Process),
@@ -310,7 +310,7 @@ impl UserRef<'_> {
         }
     }
 
-    fn name(&self) -> &str {
+    pub(crate) fn name(&self) -> &str {
         match self {
             UserRef::App(bundle_path) => app_name(bundle_path),
             UserRef::Process(process) => &process.name,
@@ -340,7 +340,7 @@ impl UserRef<'_> {
 /// order of the Sample. A Process whose use is unavailable is left out, never
 /// counted as 0; so is an App with one, because its total would look smaller
 /// than it is.
-fn users<'a>(
+pub(crate) fn users<'a>(
     processes: impl IntoIterator<Item = (&'a Process, Option<&'a str>)>,
     resource: Resource,
 ) -> Vec<User<'a>> {

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use chibechi_core::{TimeRange, Timestamp};
+use chibechi_core::{Tile, TimeRange, Timestamp};
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
@@ -14,6 +14,7 @@ use gpui_component::{
 use chibechi_core::{ActionReport, ActionRequest};
 
 use crate::diagnosis_page::DiagnosisPage;
+use crate::overview_page::{self, Overview};
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::time_range::{self, TimeRangeView};
@@ -24,7 +25,8 @@ use crate::{
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub enum Page {
+    Overview,
     Diagnosis,
     Cpu,
     Memory,
@@ -36,7 +38,8 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 9] = [
+        Page::Overview,
         Page::Diagnosis,
         Page::Cpu,
         Page::Memory,
@@ -49,6 +52,7 @@ impl Page {
 
     fn name(self) -> &'static str {
         match self {
+            Page::Overview => "Overview",
             Page::Diagnosis => "Diagnosis",
             Page::Cpu => "CPU",
             Page::Memory => "Memory",
@@ -67,7 +71,7 @@ impl Page {
     /// metrics yet.
     fn live_only(self) -> bool {
         match self {
-            Page::Cpu | Page::Processes => false,
+            Page::Overview | Page::Cpu | Page::Processes => false,
             Page::Diagnosis
             | Page::Memory
             | Page::Gpu
@@ -76,13 +80,38 @@ impl Page {
             | Page::Sensors => true,
         }
     }
+
+    /// Whether the page shows values of the newest Sample whatever time
+    /// range is picked, so it changes with each Sample. The Overview does:
+    /// its summary, top Finding and tiles are never from History.
+    fn shows_newest_sample(self) -> bool {
+        self.live_only() || self == Page::Overview
+    }
+
+    /// The page a tile of the Overview opens.
+    pub fn of(tile: Tile) -> Page {
+        match tile {
+            Tile::Cpu => Page::Cpu,
+            Tile::Memory => Page::Memory,
+            Tile::Gpu => Page::Gpu,
+            Tile::Disk => Page::Disk,
+            Tile::Network => Page::Network,
+            Tile::Sensors => Page::Sensors,
+        }
+    }
 }
+
+/// What to do when the user clicks a link to a page, such as a tile of the
+/// Overview.
+pub type OpenPage = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 
 /// The main window: the toolbar, the sidebar and the page it selects.
 /// Closing it leaves ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
     page: Page,
     time: TimeRangeView,
+    open_page: OpenPage,
+    overview: Overview,
     diagnosis_page: Entity<DiagnosisPage>,
     processes_page: Entity<ProcessesPage>,
     _sample_taken: Subscription,
@@ -143,9 +172,15 @@ impl MainWindow {
             this.update(cx, |this, cx| this.pick_moment(moment, cx))
                 .ok();
         });
+        let this = cx.weak_entity();
+        let open_page = Rc::new(move |page: Page, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.open_page(page, cx)).ok();
+        });
         let mut main_window = Self {
-            page: Page::Cpu,
+            page: Page::Overview,
             time: TimeRangeView::new(on_pick),
+            open_page,
+            overview: Overview::default(),
             diagnosis_page,
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
@@ -159,10 +194,19 @@ impl MainWindow {
     /// Redraws for the new Sample. A range from History changes only about
     /// once a minute, so it costs nothing between its reads.
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
-        if self.page.live_only() || self.time.needs_redraw() {
+        // Ask the range first: a page that redraws anyway still needs it to
+        // read History again once a minute.
+        let range_changed = self.time.needs_redraw();
+        if range_changed || self.page.shows_newest_sample() {
             self.show_page(cx);
             cx.notify();
         }
+    }
+
+    fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.show_page(cx);
+        cx.notify();
     }
 
     fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
@@ -180,6 +224,7 @@ impl MainWindow {
     /// what they show.
     fn show_page(&mut self, cx: &mut Context<Self>) {
         match self.page {
+            Page::Overview => self.overview = Overview::read(&sampler::monitor(cx).lock()),
             Page::Diagnosis => self.show_diagnosis(cx),
             Page::Processes => self.show_processes(cx),
             Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => {}
@@ -232,15 +277,19 @@ impl Render for MainWindow {
         let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
             SidebarMenuItem::new(page.name())
                 .active(page == self.page)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = page;
-                    this.show_page(cx);
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_page(page, cx)))
         }));
         let interval = settings::get(cx).update_rate.interval();
         let body =
             match self.page {
+                Page::Overview => overview_page::render(
+                    &self.overview,
+                    &sampler::monitor(cx).lock(),
+                    &mut self.time,
+                    &self.open_page,
+                    cx,
+                )
+                .into_any_element(),
                 Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
                 Page::Cpu => cpu_page::render(&sampler::monitor(cx).lock(), &mut self.time, cx)
                     .into_any_element(),

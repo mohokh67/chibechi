@@ -84,7 +84,7 @@ impl NetworkSpeed {
     /// This speed for the whole Mac: the sum over every Network Interface
     /// except VPNs, whose traffic would count twice. It is unavailable while
     /// any interface's speed is, so a part is never shown as the whole.
-    fn of_mac(self, network: &Network) -> Value<f64> {
+    pub(crate) fn of_mac(self, network: &Network) -> Value<f64> {
         let interfaces = match &network.interfaces {
             Value::Available(interfaces) => interfaces,
             Value::Unavailable(reason) => return Value::Unavailable(reason.clone()),

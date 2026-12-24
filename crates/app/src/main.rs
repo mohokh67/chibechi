@@ -7,6 +7,7 @@ mod memory_page;
 mod metric_view;
 mod network_page;
 mod open_at_login;
+mod overview_page;
 mod palette;
 mod process_actions;
 mod processes_page;

@@ -39,7 +39,7 @@ impl GpuMetric {
         }
     }
 
-    fn value(self, gpu: &Gpu) -> Value<f64> {
+    pub(crate) fn value(self, gpu: &Gpu) -> Value<f64> {
         match self {
             GpuMetric::Load => gpu.load_percent.clone(),
             GpuMetric::ClockSpeed => gpu.clock_mhz.clone(),

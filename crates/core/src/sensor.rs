@@ -103,7 +103,7 @@ impl Sensor {
         }
     }
 
-    fn value(self, sensors: &Sensors) -> Value<f64> {
+    pub(crate) fn value(self, sensors: &Sensors) -> Value<f64> {
         match self {
             Sensor::ChipTemperature => sensors.chip_temperature.clone(),
             Sensor::PerformanceCoresTemperature => sensors.performance_cores_temperature.clone(),
