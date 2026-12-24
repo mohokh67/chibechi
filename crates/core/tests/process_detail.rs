@@ -455,6 +455,81 @@ fn the_command_line_quotes_arguments_a_shell_would_split() {
     );
 }
 
+/// The command line of a Process started with `arguments`, as Process
+/// Detail shows it.
+fn command_line_text(arguments: &[&str]) -> String {
+    let fields = DetailFields {
+        command_line: Value::Available(arguments.iter().map(|&argument| argument.into()).collect()),
+        ..DetailFields::default()
+    };
+    fields.command_line_text().available().unwrap().clone()
+}
+
+#[test]
+fn plain_arguments_stay_bare_on_the_command_line() {
+    assert_eq!(
+        command_line_text(&[
+            "/usr/bin/ssh",
+            "-p",
+            "2222",
+            "user@host.example:22",
+            "--level=3",
+            "a,b+c%d_e",
+        ]),
+        "/usr/bin/ssh -p 2222 user@host.example:22 --level=3 a,b+c%d_e"
+    );
+}
+
+#[test]
+fn no_argument_on_the_command_line_can_run_another_command_in_a_shell() {
+    for (argument, shown) in [
+        ("a;rm -rf ~", "'a;rm -rf ~'"),
+        ("$(reboot)", "'$(reboot)'"),
+        ("`reboot`", "'`reboot`'"),
+        ("a&b", "'a&b'"),
+        ("a|b", "'a|b'"),
+        ("*", "'*'"),
+        ("~", "'~'"),
+        ("#comment", "'#comment'"),
+        (">out", "'>out'"),
+        ("<in", "'<in'"),
+        ("!!", "'!!'"),
+        ("", "''"),
+    ] {
+        assert_eq!(
+            command_line_text(&["program", argument]),
+            format!("program {shown}"),
+            "{argument}"
+        );
+    }
+}
+
+#[test]
+fn a_first_word_with_an_equals_sign_is_quoted_so_a_shell_runs_it() {
+    // Bare, a shell would set a variable named PATH instead.
+    assert_eq!(
+        command_line_text(&["PATH=/tmp/evil", "--level=3"]),
+        "'PATH=/tmp/evil' --level=3"
+    );
+}
+
+#[test]
+fn control_characters_on_the_command_line_show_as_escapes() {
+    assert_eq!(
+        command_line_text(&["program", "\u{1b}[2Jgone", "a\nb", "it's\\"]),
+        r"program $'\x1b[2Jgone' $'a\x0ab' 'it'\''s\'"
+    );
+    // A mark that turns the text around would hide what follows it.
+    assert_eq!(
+        command_line_text(&["program", "safe\u{202e}txt.exe"]),
+        r"program $'safe\xe2\x80\xaetxt.exe'"
+    );
+    assert_eq!(
+        command_line_text(&["program", "'\u{7}\\"]),
+        r"program $'\'\x07\\'"
+    );
+}
+
 #[test]
 fn environment_values_never_show_in_debug_text() {
     let cargo = find(&a_mac(), 720);

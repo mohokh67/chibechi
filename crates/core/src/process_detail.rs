@@ -87,15 +87,18 @@ impl DetailFields {
         .any(|reason| reason == Some(&Unavailable::NeedsHelper))
     }
 
-    /// The command line on one line, the way a shell takes it: an argument
-    /// that is empty or holds a space, a quote or a backslash is in single
-    /// quotes, such as `open -a 'Google Chrome'`.
+    /// The command line on one line, quoted so that a shell reads back
+    /// exactly the same arguments, such as `open -a 'Google Chrome'`. A
+    /// Process chooses its own arguments, so if the user copies the line into
+    /// Terminal, no argument can run another command, and no control
+    /// character reaches the screen raw.
     pub fn command_line_text(&self) -> Value<String> {
         match &self.command_line {
             Value::Available(arguments) => Value::Available(
                 arguments
                     .iter()
-                    .map(|argument| quoted(argument))
+                    .enumerate()
+                    .map(|(index, argument)| quoted(argument, index == 0))
                     .collect::<Vec<_>>()
                     .join(" "),
             ),
@@ -111,17 +114,52 @@ fn reason<T>(value: &Value<T>) -> Option<&Unavailable> {
     }
 }
 
-/// `argument` as a shell takes it.
-fn quoted(argument: &str) -> String {
-    let plain = !argument.is_empty()
-        && !argument
-            .chars()
-            .any(|char| char.is_whitespace() || matches!(char, '\'' | '"' | '\\'));
-    if plain {
-        argument.to_owned()
-    } else {
-        format!("'{}'", argument.replace('\'', r"'\''"))
+/// `argument` written so that a shell reads it back as one argument, with
+/// no other meaning.
+///
+/// Only an argument made of letters, digits and `_ - . / : , + @ %` stays
+/// bare, and `=` too, except in the `first` word, where a shell reads it as
+/// a variable to set. Any other argument is in single quotes (`'\''` for a
+/// quote in it), or in `$'...'` with each control character written as the
+/// escapes of its UTF-8 bytes, such as `$'\x1b'` for ESC.
+fn quoted(argument: &str, first: bool) -> String {
+    let bare = !argument.is_empty()
+        && argument.chars().all(|char| {
+            char.is_ascii_alphanumeric() || "_-./:,+@%".contains(char) || (char == '=' && !first)
+        });
+    if bare {
+        return argument.to_owned();
     }
+    if !argument.chars().any(is_hidden) {
+        return format!("'{}'", argument.replace('\'', r"'\''"));
+    }
+    let mut text = String::from("$'");
+    for char in argument.chars() {
+        match char {
+            '\\' => text.push_str(r"\\"),
+            '\'' => text.push_str(r"\'"),
+            // Byte by byte, which the bash 3.2 of macOS reads too.
+            char if is_hidden(char) => {
+                for byte in char.encode_utf8(&mut [0; 4]).bytes() {
+                    text.push_str(&format!(r"\x{byte:02x}"));
+                }
+            }
+            char => text.push(char),
+        }
+    }
+    text.push('\'');
+    text
+}
+
+/// Whether `char` would change the screen instead of showing on it: a
+/// control character, such as ESC, or a mark that turns the direction of
+/// the text around.
+fn is_hidden(char: char) -> bool {
+    char.is_control()
+        || matches!(
+            char,
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// The environment variables of a Process, each written `NAME=value`.
