@@ -86,6 +86,10 @@ _Avoid_: Tick, reading, frame
 The Samples ChiBeChi saves to disk, so past moments can be looked at again.
 _Avoid_: Log, recording, archive
 
+**Level**:
+How healthy a metric's value is: green, yellow or red. Each metric sets the values where yellow and red start, and a plain-words name for each Level.
+_Avoid_: Severity, status, alert level
+
 ## Diagnosis
 
 **Diagnosis**:
