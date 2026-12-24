@@ -1,0 +1,107 @@
+//! The Monitor: takes Samples from the Platform and answers chart queries.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::time::Duration;
+
+use crate::{Platform, Sample, Timestamp, Value};
+
+/// How far back the Live range reaches from the newest Sample.
+pub const LIVE_SPAN: Duration = Duration::from_secs(60);
+
+/// The time range a chart query covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeRange {
+    /// The last [`LIVE_SPAN`] of Samples, kept in memory.
+    Live,
+    OneHour,
+    TwentyFourHours,
+    ThirtyDays,
+}
+
+impl fmt::Display for TimeRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            TimeRange::Live => "Live",
+            TimeRange::OneHour => "1 hour",
+            TimeRange::TwentyFourHours => "24 hours",
+            TimeRange::ThirtyDays => "30 days",
+        })
+    }
+}
+
+/// Why a chart query has no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryError {
+    /// The range needs History, which ChiBeChi does not save yet.
+    NotAvailableYet(TimeRange),
+}
+
+impl fmt::Display for QueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            QueryError::NotAvailableYet(range) => write!(
+                f,
+                "The {range} range is not available yet. ChiBeChi shows Live data only for now."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for QueryError {}
+
+/// One point of a chart series.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Point {
+    pub timestamp: Timestamp,
+    pub value: Value<f64>,
+}
+
+/// Takes Samples from the Platform and answers chart queries for a time range.
+pub struct Monitor<P> {
+    platform: P,
+    /// Samples within [`LIVE_SPAN`] of the newest one, oldest first.
+    live: VecDeque<Sample>,
+}
+
+impl<P: Platform> Monitor<P> {
+    pub fn new(platform: P) -> Self {
+        Self {
+            platform,
+            live: VecDeque::new(),
+        }
+    }
+
+    /// Takes a new Sample from the Platform.
+    pub fn take_sample(&mut self) {
+        let newest = self.platform.sample();
+        let now = newest.timestamp;
+        // Also drops Samples newer than `now`, in case the system clock moved back.
+        self.live
+            .retain(|s| s.timestamp <= now && now.duration_since(s.timestamp) <= LIVE_SPAN);
+        self.live.push_back(newest);
+    }
+
+    /// Total CPU load in percent over `range`, oldest point first.
+    pub fn total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, QueryError> {
+        self.series(range, |sample| sample.cpu.total_load_percent.clone())
+    }
+
+    fn series(
+        &self,
+        range: TimeRange,
+        metric: impl Fn(&Sample) -> Value<f64>,
+    ) -> Result<Vec<Point>, QueryError> {
+        match range {
+            TimeRange::Live => Ok(self
+                .live
+                .iter()
+                .map(|sample| Point {
+                    timestamp: sample.timestamp,
+                    value: metric(sample),
+                })
+                .collect()),
+            other => Err(QueryError::NotAvailableYet(other)),
+        }
+    }
+}

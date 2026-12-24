@@ -1,0 +1,52 @@
+mod cpu_page;
+mod main_window;
+
+use gpui::{
+    App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
+    actions, px, size,
+};
+use gpui_component::Root;
+
+use crate::main_window::MainWindow;
+
+actions!(chibechi, [Quit]);
+
+fn main() {
+    gpui_platform::application().run(|cx: &mut App| {
+        gpui_component::init(cx);
+
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.set_menus([Menu {
+            name: "ChiBeChi".into(),
+            items: vec![MenuItem::action("Quit ChiBeChi", Quit)],
+            disabled: false,
+        }]);
+        // Until ChiBeChi records History in the background, closing the
+        // window ends the app.
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some("ChiBeChi".into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
+            ..Default::default()
+        };
+        let window = cx.open_window(options, |window, cx| {
+            let main_window = cx.new(MainWindow::new);
+            cx.new(|cx| Root::new(main_window, window, cx))
+        });
+        cx.spawn(async move |_| {
+            window.await.expect("failed to open the ChiBeChi window");
+        })
+        .detach();
+        cx.activate(true);
+    });
+}
