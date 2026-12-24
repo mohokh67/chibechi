@@ -126,12 +126,6 @@ fn name_body(
     show: impl Fn(&bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
-    let muted = |text: &'static str| {
-        div()
-            .text_sm()
-            .text_color(cx.theme().muted_foreground)
-            .child(text)
-    };
     match name {
         NetworkName::Closed { asks_permission } => v_flex()
             .items_start()
@@ -143,10 +137,13 @@ fn name_body(
                     .on_click(move |_, window, cx| show(&true, window, cx)),
             )
             .children(asks_permission.then(|| {
-                muted(
-                    "macOS first asks you to allow ChiBeChi to use Location, because the \
-                     network name can show where you are.",
-                )
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "macOS first asks you to allow ChiBeChi to use Location, because the \
+                         network name can show where you are.",
+                    )
             }))
             .into_any_element(),
         NetworkName::Shown(name) => h_flex()

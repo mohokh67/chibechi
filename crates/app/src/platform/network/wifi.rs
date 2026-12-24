@@ -116,13 +116,8 @@ impl WiFiReader {
         let (true, Some(channel)) = (powered, channel) else {
             return Value::Available(None);
         };
-        // SAFETY: as above. `interfaceName` is an NSString, which is a
-        // CFString (toll-free bridged).
-        let id = unsafe {
-            let name: Option<Retained<AnyObject>> = msg_send![&*interface, interfaceName];
-            name.and_then(|name| super::string(Retained::as_ptr(&name).cast()))
-        };
-        let Some(id) = id else {
+        // SAFETY: as above. `interfaceName` is an NSString.
+        let Some(id) = (unsafe { ns_string(msg_send![&*interface, interfaceName]) }) else {
             return os_error("CoreWLAN gave no interface name");
         };
         // SAFETY: as above.
@@ -135,12 +130,8 @@ impl WiFiReader {
         };
         let location_permission = self.location_permission();
         let network_name = if location_permission == LocationPermission::Allowed {
-            // SAFETY: as above.
-            let name = unsafe {
-                let ssid: Option<Retained<AnyObject>> = msg_send![&*interface, ssid];
-                ssid.and_then(|ssid| super::string(Retained::as_ptr(&ssid).cast()))
-            };
-            match name {
+            // SAFETY: as above. `ssid` is an NSString.
+            match unsafe { ns_string(msg_send![&*interface, ssid]) } {
                 Some(name) => Value::Available(name),
                 None => os_error("CoreWLAN gave no network name"),
             }
@@ -255,6 +246,17 @@ unsafe fn channel_of(channel: &AnyObject) -> Value<Channel> {
             _ => None,
         },
     })
+}
+
+/// The text of an NSString, which is a CFString (toll-free bridged).
+///
+/// # Safety
+///
+/// `string` must be `None` or an NSString.
+unsafe fn ns_string(string: Option<Retained<AnyObject>>) -> Option<String> {
+    let string = string?;
+    // SAFETY: the caller passes an NSString, which is a valid CFString.
+    unsafe { super::string(Retained::as_ptr(&string).cast()) }
 }
 
 /// A CoreWLAN measurement. CoreWLAN gives 0 when it has none, which is no
