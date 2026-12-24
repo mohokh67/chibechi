@@ -8,6 +8,7 @@ mod cpu;
 mod disk;
 mod gpu;
 mod history;
+mod labels;
 mod memory;
 mod metric;
 mod monitor;
@@ -33,6 +34,7 @@ pub use cpu::{
 pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
+pub use labels::{ProgramVolume, SYSTEM_FOLDERS, without_system_processes};
 pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD,

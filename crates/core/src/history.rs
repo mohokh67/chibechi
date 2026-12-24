@@ -202,6 +202,8 @@ impl History {
                     pid_version: Value::default(),
                     name: row.get(1)?,
                     user: row.get(2)?,
+                    protected: Value::default(),
+                    volume: Value::default(),
                     path: read_text(row.get_ref(3)?),
                     suspended: Value::default(),
                     parent_pid: Value::default(),

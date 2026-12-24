@@ -1,4 +1,5 @@
-//! Settings: the choices the user makes in the settings window.
+//! Settings: the choices the user makes in the settings window and on the
+//! pages.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -6,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// The choices the user makes in the settings window.
+/// The choices the user makes in the settings window and on the pages.
 ///
 /// A settings file holds them as JSON. Every setting is optional in a file:
 /// a missing one reads as its default, so a file saved by an older version
@@ -21,6 +22,9 @@ pub struct Settings {
     /// Whether ChiBeChi starts, with no window, when the user logs in, so
     /// History starts recording then.
     pub open_at_login: bool,
+    /// Whether the Processes page hides System Processes. Off by default, so
+    /// the list is complete.
+    pub processes_page_hides_system_processes: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +33,7 @@ impl Default for Settings {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
             open_at_login: false,
+            processes_page_hides_system_processes: false,
         }
     }
 }

@@ -6,7 +6,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, QUIT_WAIT, Sample, Signal, Timestamp, Value, check_action,
+    ProcessAction, ProgramVolume, QUIT_WAIT, Sample, Signal, Timestamp, Value, check_action,
 };
 
 /// A Process of the current user, as the real Platform reads it.
@@ -16,6 +16,8 @@ fn process(pid: u32, pid_version: u32, name: &str) -> Process {
         pid_version: Value::Available(pid_version),
         name: name.into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(format!("/usr/local/bin/{name}")),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),

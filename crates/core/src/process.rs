@@ -24,12 +24,14 @@ pub enum ProcessColumn {
     Threads,
     User,
     Pid,
+    SystemProcess,
+    ProtectedProcess,
     Path,
 }
 
 impl ProcessColumn {
     /// Every column, in the order the table shows them.
-    pub const ALL: [ProcessColumn; 12] = [
+    pub const ALL: [ProcessColumn; 14] = [
         ProcessColumn::Name,
         ProcessColumn::Cpu,
         ProcessColumn::Memory,
@@ -41,6 +43,8 @@ impl ProcessColumn {
         ProcessColumn::Threads,
         ProcessColumn::User,
         ProcessColumn::Pid,
+        ProcessColumn::SystemProcess,
+        ProcessColumn::ProtectedProcess,
         ProcessColumn::Path,
     ];
 
@@ -58,6 +62,8 @@ impl ProcessColumn {
             ProcessColumn::Threads => PROCESS_THREADS.name,
             ProcessColumn::User => "User",
             ProcessColumn::Pid => "PID",
+            ProcessColumn::SystemProcess => "System Process",
+            ProcessColumn::ProtectedProcess => "Protected Process",
             ProcessColumn::Path => "Path",
         }
     }
@@ -81,6 +87,14 @@ impl ProcessColumn {
             ProcessColumn::Pid => {
                 "The Process ID: a number macOS gives each running Process, which no other \
                  running Process has."
+            }
+            ProcessColumn::SystemProcess => {
+                "Yes when this Process runs a program that ships with macOS itself, from the \
+                 part of the disk that macOS keeps read-only."
+            }
+            ProcessColumn::ProtectedProcess => {
+                "Yes when another user, such as root or a system account, runs this Process, \
+                 so seeing all its numbers or acting on it needs admin rights."
             }
             ProcessColumn::Path => "Where the program file of this Process is on disk.",
         }
@@ -107,6 +121,8 @@ impl ProcessColumn {
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &process.threads),
             ProcessColumn::User => Value::Available(process.user.clone()),
             ProcessColumn::Pid => Value::Available(process.pid.to_string()),
+            ProcessColumn::SystemProcess => label_text(&process.is_system_process()),
+            ProcessColumn::ProtectedProcess => label_text(&process.protected),
             ProcessColumn::Path => process.path.clone(),
         }
     }
@@ -143,6 +159,8 @@ impl ProcessColumn {
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &app.total(|p| &p.threads)),
             ProcessColumn::User => Value::Available(app.users()),
             ProcessColumn::Pid => Value::Available(String::new()),
+            ProcessColumn::SystemProcess => label_text(&app.all(Process::is_system_process)),
+            ProcessColumn::ProtectedProcess => label_text(&app.any(|p| p.protected.clone())),
             ProcessColumn::Path => Value::Available(app.bundle_path.clone()),
         }
     }
@@ -163,6 +181,8 @@ impl ProcessColumn {
             ProcessColumn::Threads => number(&process.threads),
             ProcessColumn::User => Some(SortKey::Text(Cow::Borrowed(&process.user))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(process.pid))),
+            ProcessColumn::SystemProcess => label_key(&process.is_system_process()),
+            ProcessColumn::ProtectedProcess => label_key(&process.protected),
             ProcessColumn::Path => process
                 .path
                 .available()
@@ -191,6 +211,8 @@ impl ProcessColumn {
             ProcessColumn::Threads => number(app.total(|p| &p.threads)),
             ProcessColumn::User => Some(SortKey::Text(Cow::Owned(app.users()))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(lowest_pid(subject)))),
+            ProcessColumn::SystemProcess => label_key(&app.all(Process::is_system_process)),
+            ProcessColumn::ProtectedProcess => label_key(&app.any(|p| p.protected.clone())),
             ProcessColumn::Path => Some(SortKey::Text(Cow::Borrowed(&app.bundle_path))),
         }
     }
@@ -205,6 +227,26 @@ fn lowest_pid(subject: &Subject) -> u32 {
         .map(|process| process.pid)
         .min()
         .unwrap_or(0)
+}
+
+/// A label as a table cell shows it: "Yes" or "No".
+fn yes_no(label: bool) -> &'static str {
+    if label { "Yes" } else { "No" }
+}
+
+/// A label as the user reads it, or why it is unavailable.
+fn label_text(label: &Value<bool>) -> Value<String> {
+    match label {
+        Value::Available(label) => Value::Available(yes_no(*label).to_owned()),
+        Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
+    }
+}
+
+/// What a label sorts by, or `None` when it is unavailable.
+fn label_key(label: &Value<bool>) -> Option<SortKey<'static>> {
+    label
+        .available()
+        .map(|label| SortKey::Text(Cow::Borrowed(yes_no(*label))))
 }
 
 /// A metric value as the user reads it, or why it is unavailable.

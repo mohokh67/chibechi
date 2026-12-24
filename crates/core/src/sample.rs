@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, Sensors};
+use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -84,6 +84,13 @@ pub struct Process {
     pub name: String,
     /// The user account the Process runs as, such as "root".
     pub user: String,
+    /// Whether this is a Protected Process: it runs as a user other than the
+    /// one ChiBeChi runs as.
+    #[serde(default)]
+    pub protected: Value<bool>,
+    /// The kind of volume that holds the program file.
+    #[serde(default)]
+    pub volume: Value<ProgramVolume>,
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,

@@ -1,10 +1,11 @@
 //! The Processes page: every running Process, grouped by App, as a
 //! parent/child tree or in a flat list, sortable by any column and searchable
-//! by name, PID or App, with Process Actions for the selected App or Process.
+//! by name, PID or App, with System Processes optionally hidden and Process
+//! Actions for the selected App or Process.
 
 use chibechi_core::{
     ActionReport, Process, ProcessColumn, ProcessSort, ProcessView, SortOrder, Subject, TableRow,
-    Unavailable, Value, process_rows, process_table,
+    Unavailable, Value, process_rows, process_table, without_system_processes,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
@@ -16,6 +17,7 @@ use gpui_component::{
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
+    switch::Switch,
     table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
     tag::Tag,
     v_flex,
@@ -23,6 +25,7 @@ use gpui_component::{
 
 use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
+use crate::settings;
 
 /// The order of the rows while no column is sorted.
 const UNSORTED: ProcessSort = ProcessSort {
@@ -50,6 +53,7 @@ pub struct ProcessesPage {
     _search_changed: Subscription,
     _table_changed: Subscription,
     _row_double_clicked: Subscription,
+    _settings_changed: Subscription,
 }
 
 impl EventEmitter<RunAction> for ProcessesPage {}
@@ -58,8 +62,12 @@ impl ProcessesPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search by name, PID or App"));
+        let rows = ProcessTable {
+            hide_system_processes: settings::get(cx).processes_page_hides_system_processes,
+            ..ProcessTable::default()
+        };
         let table = cx.new(|cx| {
-            TableState::new(ProcessTable::default(), window, cx)
+            TableState::new(rows, window, cx)
                 .col_movable(false)
                 .col_selectable(false)
         });
@@ -89,6 +97,12 @@ impl ProcessesPage {
                 }
             }
         });
+        let settings_changed = settings::observe(cx, |this, cx| {
+            let hide = settings::get(cx).processes_page_hides_system_processes;
+            this.table.update(cx, |table, cx| {
+                update_rows(table, cx, |rows| rows.hide_system_processes = hide);
+            });
+        });
         Self {
             search,
             table,
@@ -96,6 +110,7 @@ impl ProcessesPage {
             _search_changed: search_changed,
             _table_changed: table_changed,
             _row_double_clicked: row_double_clicked,
+            _settings_changed: settings_changed,
         }
     }
 
@@ -150,7 +165,7 @@ impl Render for ProcessesPage {
             }));
         let (count, body) = match &rows.processes {
             Ok(processes) => {
-                let count = if rows.search.trim().is_empty() {
+                let count = if rows.search.trim().is_empty() && !rows.hide_system_processes {
                     format!("{} Processes", processes.len())
                 } else {
                     format!("{} of {} Processes", rows.matches, processes.len())
@@ -174,10 +189,29 @@ impl Render for ProcessesPage {
                     .gap_4()
                     .child(div().text_2xl().child("Processes"))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
+                        h_flex()
+                            .gap_4()
+                            .child(
+                                Switch::new("hide-system-processes")
+                                    .small()
+                                    .label("Hide System Processes")
+                                    .tooltip(
+                                        "Hides the Processes that run programs shipped with \
+                                         macOS, so your own Apps stand out.",
+                                    )
+                                    .checked(rows.hide_system_processes)
+                                    .on_change(|on, _, cx| {
+                                        settings::update(cx, |settings| {
+                                            settings.processes_page_hides_system_processes = *on;
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(count),
+                            ),
                     ),
             )
             .child(
@@ -207,12 +241,15 @@ impl Render for ProcessesPage {
     }
 }
 
-/// The rows of the table, and how they are arranged, searched and sorted.
+/// The rows of the table, and how they are arranged, searched, filtered and
+/// sorted.
 struct ProcessTable {
     /// Every Process of the newest Sample, or why the list is unavailable.
     processes: Result<Vec<Process>, Unavailable>,
     view: ProcessView,
     search: String,
+    /// Whether System Processes are left out of the rows.
+    hide_system_processes: bool,
     sort: ProcessSort,
     /// The rows the user opened or closed, against how rows start.
     toggled: Vec<Subject>,
@@ -229,6 +266,7 @@ impl Default for ProcessTable {
             processes: Err(Unavailable::NeedsEarlierSample),
             view: ProcessView::default(),
             search: String::new(),
+            hide_system_processes: false,
             sort: FIRST_SORT,
             toggled: Vec::new(),
             rows: Vec::new(),
@@ -295,6 +333,18 @@ fn update_rows(
     change(delegate);
     let mut rows = Vec::new();
     if let Ok(processes) = &delegate.processes {
+        // Hidden System Processes leave the Apps and the tree too, so App
+        // totals count only the Processes the table shows.
+        let shown: Vec<Process>;
+        let processes = if delegate.hide_system_processes {
+            shown = without_system_processes(processes)
+                .into_iter()
+                .cloned()
+                .collect();
+            &shown
+        } else {
+            processes
+        };
         let table_rows = process_table(processes, delegate.view, &delegate.search, delegate.sort);
         delegate.show_rows(table_rows, 0, &mut rows);
         delegate.matches = process_rows(processes, &delegate.search, delegate.sort).len();
@@ -356,6 +406,7 @@ impl TableDelegate for ProcessTable {
             ProcessColumn::DiskRead | ProcessColumn::DiskWrite => 110.,
             ProcessColumn::Download | ProcessColumn::Upload => 100.,
             ProcessColumn::User => 130.,
+            ProcessColumn::SystemProcess | ProcessColumn::ProtectedProcess => 130.,
             ProcessColumn::Path => 480.,
         };
         let numeric = matches!(
