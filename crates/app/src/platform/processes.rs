@@ -317,7 +317,7 @@ fn start_time(pid: u32) -> Value<Timestamp> {
     }
 }
 
-fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
+pub(super) fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
     // SAFETY: all zeros is a valid `proc_bsdshortinfo`.
     let mut info: libc::proc_bsdshortinfo = unsafe { mem::zeroed() };
     pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, &mut info)
@@ -327,7 +327,7 @@ fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
 
 /// Fills `info` with the `flavor` of `proc_pidinfo`. `T` must be the struct
 /// that `flavor` fills.
-fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
+pub(super) fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
     let size = size_of::<T>() as c_int;
     // SAFETY: `info` points to `size` writable bytes, and the caller picks
     // the `T` that `flavor` fills.
@@ -405,7 +405,7 @@ fn look_up_user(uid: libc::uid_t) -> String {
 }
 
 /// The text of a fixed-size C string, which may lack its closing NUL.
-fn c_string(chars: &[c_char]) -> String {
+pub(super) fn c_string(chars: &[c_char]) -> String {
     let bytes: Vec<u8> = chars
         .iter()
         .take_while(|&&char| char != 0)
@@ -416,7 +416,7 @@ fn c_string(chars: &[c_char]) -> String {
 
 /// Why the libproc call `call` just failed. EPERM means macOS gives the value
 /// only to root.
-fn os_error(call: &str) -> Unavailable {
+pub(super) fn os_error(call: &str) -> Unavailable {
     let error = io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::EPERM) {
         Unavailable::NeedsHelper

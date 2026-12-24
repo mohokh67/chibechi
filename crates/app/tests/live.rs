@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, App, Monitor, Process, ProcessAction, ProcessColumn,
-    ProcessSort, ProcessView, Signal, SortOrder, Subject, TableRow, TimeRange, Unavailable, Value,
-    apps, check_action, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, ActionTarget, App, Environment, Monitor, OpenFileKind,
+    Platform, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, Signal, SortOrder,
+    Subject, TableRow, TimeRange, Unavailable, Value, apps, check_action, check_app_action,
+    process_table,
 };
 
 #[test]
@@ -469,4 +470,175 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     );
     drop(child);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn process_detail_of_an_own_process_shows_every_field() {
+    let folder = std::env::temp_dir().join(format!("chibechi-live-detail-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // The path macOS gives, without links such as /var to /private/var.
+    let folder = folder.canonicalize().unwrap();
+    // macOS leaves the environment of its own programs out, so the child runs
+    // a copy, signed again on this Mac.
+    let sleep = folder.join("chibechi-detail-sleep");
+    std::fs::copy("/bin/sleep", &sleep).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&sleep)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let child = Child::start(
+        Command::new(&sleep)
+            .arg("60")
+            .env_clear()
+            .env("CHIBECHI_LIVE", "detail")
+            .stdin(std::fs::File::open(&sleep).unwrap()),
+    );
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let process = wait_for(&mut monitor, child.pid(), |_| true);
+
+    let detail = monitor.process_detail(&process).expect("the child runs");
+
+    let sleep_path = sleep.to_string_lossy().into_owned();
+    let fields = &detail.fields;
+    assert_eq!(
+        fields.command_line,
+        Value::Available(vec![sleep_path.clone(), "60".into()])
+    );
+    assert_eq!(
+        fields.environment,
+        Value::Available(Environment(vec!["CHIBECHI_LIVE=detail".into()]))
+    );
+    assert_eq!(
+        detail.ancestors.last().map(|parent| parent.pid),
+        Some(std::process::id())
+    );
+    let Value::Available(open_files) = &fields.open_files else {
+        panic!("open files: {:?}", fields.open_files);
+    };
+    let input = open_files.iter().find(|file| file.descriptor == 0).unwrap();
+    assert_eq!(input.kind, OpenFileKind::File);
+    assert_eq!(input.path.as_deref(), Some(sleep_path.as_str()));
+    for size in [
+        &fields.memory.footprint_bytes,
+        &fields.memory.resident_bytes,
+    ] {
+        assert!(*size.available().expect("memory size") > 0.0, "{size:?}");
+    }
+    assert!(fields.memory.compressed_bytes.available().is_some());
+    assert!(fields.page_faults.available().is_some());
+    assert!(fields.context_switches.available().is_some());
+    assert!(!fields.needs_helper());
+    let Value::Available(threads) = &fields.threads else {
+        panic!("threads: {:?}", fields.threads);
+    };
+    assert!(!threads.is_empty());
+    assert!(
+        threads
+            .iter()
+            .all(|thread| thread.cpu_percent == Value::Unavailable(Unavailable::NeedsEarlierSample))
+    );
+
+    // A second read measures each thread's CPU use since the first.
+    thread::sleep(Duration::from_millis(100));
+    monitor.take_sample();
+    let detail = monitor.process_detail(&process).expect("the child runs");
+    let Value::Available(threads) = &detail.fields.threads else {
+        panic!("threads: {:?}", detail.fields.threads);
+    };
+    for thread in threads {
+        let percent = *thread.cpu_percent.available().expect("thread CPU");
+        assert!((0.0..=100.0).contains(&percent), "{percent}%");
+    }
+
+    drop(child);
+    monitor.take_sample();
+    assert_eq!(monitor.process_detail(&process), None);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn macos_hides_the_environment_of_its_own_programs_without_the_helper() {
+    let child = Child::start(Command::new("/bin/sleep").arg("60"));
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let process = wait_for(&mut monitor, child.pid(), |_| true);
+
+    let fields = monitor
+        .process_detail(&process)
+        .expect("the child runs")
+        .fields;
+
+    assert_eq!(
+        fields.command_line,
+        Value::Available(vec!["/bin/sleep".into(), "60".into()])
+    );
+    assert_eq!(
+        fields.environment,
+        Value::Unavailable(Unavailable::NeedsHelper)
+    );
+    assert!(fields.threads.available().is_some());
+    assert!(fields.memory.footprint_bytes.available().is_some());
+}
+
+#[test]
+fn process_detail_of_a_protected_process_shows_its_tree_and_needs_the_helper_for_the_rest() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    let launchd = monitor
+        .processes()
+        .unwrap()
+        .iter()
+        .find(|process| process.pid == 1)
+        .unwrap()
+        .clone();
+
+    let detail = monitor.process_detail(&launchd).expect("launchd runs");
+
+    assert_eq!(detail.process.name, "launchd");
+    let ancestors: Vec<&str> = detail.ancestors.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(ancestors, ["kernel_task"]);
+    assert!(!detail.children.is_empty());
+    let fields = &detail.fields;
+    assert!(fields.needs_helper());
+    let hidden = Unavailable::NeedsHelper;
+    assert_eq!(fields.command_line, Value::Unavailable(hidden.clone()));
+    assert_eq!(fields.environment, Value::Unavailable(hidden.clone()));
+    assert_eq!(fields.threads, Value::Unavailable(hidden.clone()));
+    assert_eq!(fields.open_files, Value::Unavailable(hidden.clone()));
+    for value in [
+        &fields.memory.footprint_bytes,
+        &fields.memory.resident_bytes,
+        &fields.memory.compressed_bytes,
+        &fields.page_faults,
+        &fields.context_switches,
+    ] {
+        assert_eq!(value, &Value::Unavailable(hidden.clone()));
+    }
+}
+
+#[test]
+fn the_platform_reads_no_detail_once_a_process_runs_another_program() {
+    // The child waits for a line, then runs another program in the same PID.
+    // Not /bin/sh: it runs another shell at once, which changes the PID
+    // version too.
+    let mut child = Child::start(
+        Command::new("/bin/bash")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let shell = wait_for(&mut monitor, pid, |_| true);
+    let shell_target = ActionTarget {
+        pid,
+        pid_version: *shell.pid_version.available().unwrap(),
+    };
+    let mut platform = MacPlatform::new();
+    assert!(platform.process_detail(shell_target).is_some());
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    wait_for(&mut monitor, pid, |process| process.name == "sleep");
+
+    assert_eq!(platform.process_detail(shell_target), None);
 }
