@@ -14,9 +14,10 @@ use crate::{App, Process, Timestamp, Value, apps};
 /// socket that has no port yet, or that neither listens nor connects).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Socket {
-    /// Tells this socket apart from the other sockets of the same Sample,
-    /// and stays the same from Sample to Sample while it is open.
-    pub id: u64,
+    /// Tells this socket apart from every other socket, and stays the same
+    /// from Sample to Sample while it is open and the Platform keeps
+    /// following it.
+    pub id: SocketId,
     /// TCP, with its state, or UDP.
     pub protocol: Protocol,
     /// The address and port on this Mac. The unspecified address (0.0.0.0
@@ -33,6 +34,18 @@ pub struct Socket {
     pub bytes_out: Value<f64>,
     /// When the socket opened.
     pub opened_at: Value<Timestamp>,
+}
+
+/// The Platform's id for a socket. The Platform numbers sockets again each
+/// time it starts to follow them (when the Ports page opens again), so the
+/// number alone can come back for another socket; the generation never
+/// does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SocketId {
+    /// Which time the Platform started to follow sockets, counted from 1.
+    pub generation: u64,
+    /// The socket's number within that generation.
+    pub number: u64,
 }
 
 /// How a socket sends data.
@@ -175,7 +188,7 @@ pub struct Owner {
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListeningPort {
     /// The socket's id, the same in every Sample while it stays open.
-    pub id: u64,
+    pub id: SocketId,
     pub port: u16,
     pub protocol: Protocol,
     /// The address on this Mac it listens on. The unspecified address
@@ -197,6 +210,15 @@ impl ListeningPort {
     pub fn matches(&self, search: &str) -> bool {
         Search::new(search).matches(&[self.port], &self.owner)
     }
+
+    /// Whether `other`, maybe from another Sample, is this very Listening
+    /// Port: see [`Connection::is_same`].
+    pub fn is_same(&self, other: &ListeningPort) -> bool {
+        is_same_socket(
+            (self.id, self.protocol, self.port, &self.owner),
+            (other.id, other.protocol, other.port, &other.owner),
+        )
+    }
 }
 
 /// One open network link between a local port of a Process and a remote
@@ -204,7 +226,7 @@ impl ListeningPort {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Connection {
     /// The socket's id, the same in every Sample while it stays open.
-    pub id: u64,
+    pub id: SocketId,
     pub local_port: u16,
     pub protocol: Protocol,
     /// The address and port at the other end.
@@ -235,6 +257,30 @@ impl Connection {
     pub fn matches(&self, search: &str) -> bool {
         Search::new(search).matches(&[self.local_port, self.remote.port()], &self.owner)
     }
+
+    /// Whether `other`, maybe from another Sample, is this very Connection:
+    /// the same socket id, protocol and local port, held by the same Process
+    /// (PID and PID version). A row keeps its selection only then, so a
+    /// Process Action from it never reaches the owner of another socket.
+    pub fn is_same(&self, other: &Connection) -> bool {
+        is_same_socket(
+            (self.id, self.protocol, self.local_port, &self.owner),
+            (other.id, other.protocol, other.local_port, &other.owner),
+        )
+    }
+}
+
+/// Whether two sockets, given by id, protocol, local port and owner, are
+/// one. The TCP state may differ: a Connection changes state as it closes.
+fn is_same_socket(
+    (id, protocol, port, owner): (SocketId, Protocol, u16, &Owner),
+    (other_id, other_protocol, other_port, other_owner): (SocketId, Protocol, u16, &Owner),
+) -> bool {
+    let same_owner = match (&owner.process, &other_owner.process) {
+        (Some(process), Some(other)) => process.is_same_process(other),
+        _ => false,
+    };
+    id == other_id && protocol.name() == other_protocol.name() && port == other_port && same_owner
 }
 
 /// The Listening Ports and Connections of one Sample.

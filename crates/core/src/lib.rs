@@ -23,7 +23,9 @@ pub use metric::{
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};
-pub use ports::{Connection, Exposure, ListeningPort, Owner, Ports, Protocol, Socket, TcpState};
+pub use ports::{
+    Connection, Exposure, ListeningPort, Owner, Ports, Protocol, Socket, SocketId, TcpState,
+};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
 };

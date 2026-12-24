@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionTarget, CONNECTION_BYTES_IN, Connection, Cpu, Exposure, FakePlatform,
-    ListeningPort, Monitor, Ports, Process, ProcessAction, Protocol, Sample, Socket, TcpState,
-    Timestamp, Unavailable, Value, check_action, check_app_action, read_sample_file,
+    ListeningPort, Monitor, Ports, Process, ProcessAction, Protocol, Sample, Socket, SocketId,
+    TcpState, Timestamp, Unavailable, Value, check_action, check_app_action, read_sample_file,
     write_sample_line,
 };
 
@@ -51,6 +51,14 @@ fn address(text: &str) -> SocketAddr {
     text.parse().unwrap()
 }
 
+/// The id of socket `number` of the first time the Platform followed sockets.
+fn socket_id(number: u64) -> SocketId {
+    SocketId {
+        generation: 1,
+        number,
+    }
+}
+
 fn second(seconds: u64) -> Timestamp {
     Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds))
 }
@@ -59,7 +67,7 @@ fn second(seconds: u64) -> Timestamp {
 /// messages (UDP).
 fn listening(id: u64, protocol: Protocol, local: &str, owner_pid: u32) -> Socket {
     Socket {
-        id,
+        id: socket_id(id),
         protocol,
         local: address(local),
         remote: None,
@@ -73,7 +81,7 @@ fn listening(id: u64, protocol: Protocol, local: &str, owner_pid: u32) -> Socket
 /// A socket of `owner_pid` from `local` to `remote`.
 fn connected(id: u64, protocol: Protocol, local: &str, remote: &str, owner_pid: u32) -> Socket {
     Socket {
-        id,
+        id: socket_id(id),
         protocol,
         local: address(local),
         remote: Some(address(remote)),
@@ -312,7 +320,7 @@ fn typing_a_port_number_shows_its_owner_at_once() {
             .connections
             .iter()
             .filter(|connection| connection.matches(search))
-            .map(|connection| connection.id)
+            .map(|connection| connection.id.number)
             .collect::<Vec<_>>()
     };
     assert_eq!(connections("5432"), [5]);
@@ -456,6 +464,45 @@ fn ports_show_only_the_newest_sample() {
     monitor.take_sample();
     let ports = monitor.ports().unwrap();
     assert_eq!(only_listening_port(&ports).port, 4000);
+}
+
+#[test]
+fn leaving_ports_forgets_the_list_and_a_reused_socket_id_is_never_the_same_port() {
+    let mut node_again = node();
+    node_again.pid_version = Value::Available(99_999);
+    let mut monitor = Monitor::new(FakePlatform::new(vec![
+        sample(
+            1,
+            vec![node()],
+            Value::Available(vec![listening(1, LISTEN, "0.0.0.0:3000", 700)]),
+        ),
+        // After the user comes back, the Platform numbers sockets from 1
+        // again. Number 1 is now another socket: of another Process, or of a
+        // new Process that got the same PID.
+        sample(
+            2,
+            vec![postgres(), node_again],
+            Value::Available(vec![
+                listening(1, LISTEN, "127.0.0.1:5432", 500),
+                listening(1, LISTEN, "0.0.0.0:3000", 700),
+            ]),
+        ),
+    ]));
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    let before = only_listening_port(&monitor.ports().unwrap()).clone();
+    assert!(before.is_same(&before));
+
+    monitor.watch_ports(false);
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    let after = monitor.ports().unwrap();
+    for port in &after.listening_ports {
+        assert_eq!(port.id, before.id);
+        assert!(!port.is_same(&before), "{port:#?}");
+    }
 }
 
 #[test]

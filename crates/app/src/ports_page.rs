@@ -361,17 +361,20 @@ impl Default for PortsTable {
 }
 
 /// One row: a Listening Port or a Connection.
+#[derive(Clone)]
 enum Row {
     Listening(ListeningPort),
     Connection(Connection),
 }
 
 impl Row {
-    /// The socket's id, which stays the same while it is open.
-    fn id(&self) -> u64 {
-        match self {
-            Row::Listening(port) => port.id,
-            Row::Connection(connection) => connection.id,
+    /// Whether `other` is the row of this very socket, held by the same
+    /// Process.
+    fn is_same(&self, other: &Row) -> bool {
+        match (self, other) {
+            (Row::Listening(port), Row::Listening(other)) => port.is_same(other),
+            (Row::Connection(connection), Row::Connection(other)) => connection.is_same(other),
+            _ => false,
         }
     }
 
@@ -501,19 +504,16 @@ fn age(opened: Timestamp) -> String {
 }
 
 /// Changes what the table shows with `change`, then keeps the selection on
-/// the same socket, wherever its row moves, while it is still shown. The
-/// action bar acts on the owner of the selection, so a row of another
-/// socket is never selected in its place.
+/// the same socket held by the same Process, wherever its row moves, while
+/// it is still shown. The action bar acts on the owner of the selection, so
+/// a row of another socket or owner is never selected in its place.
 fn update_rows(
     table: &mut TableState<PortsTable>,
     cx: &mut Context<TableState<PortsTable>>,
     change: impl FnOnce(&mut PortsTable),
 ) {
     let rows = &table.delegate().rows;
-    let selected = table
-        .selected_row()
-        .and_then(|row| rows.get(row))
-        .map(Row::id);
+    let selected = table.selected_row().and_then(|row| rows.get(row)).cloned();
     let view = table.delegate().view;
 
     let delegate = table.delegate_mut();
@@ -545,8 +545,7 @@ fn update_rows(
     };
     delegate.rows = rows;
     delegate.total = total;
-    let same_view = delegate.view == view;
-    if !same_view {
+    if delegate.view != view {
         // The other list has other columns.
         table.refresh(cx);
     }
@@ -556,7 +555,7 @@ fn update_rows(
             .delegate()
             .rows
             .iter()
-            .position(|row| same_view && row.id() == selected)
+            .position(|row| row.is_same(&selected))
         {
             Some(row) => table.set_selected_row(row, cx),
             None => table.clear_selection(cx),

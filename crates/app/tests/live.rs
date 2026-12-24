@@ -513,6 +513,23 @@ fn a_loopback_listener_is_open_to_this_mac_only_and_a_wildcard_one_to_the_networ
 }
 
 #[test]
+fn a_socket_keeps_its_id_while_watched_and_gets_a_new_one_after_a_break() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let first = find_port(&ports_now(&mut monitor), "TCP", port);
+    let second = find_port(&ports_now(&mut monitor), "TCP", port);
+    assert_eq!(second.id, first.id);
+    assert!(second.is_same(&first));
+
+    monitor.watch_ports(false);
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+    let after = find_port(&ports_now(&mut monitor), "TCP", port);
+    assert_ne!(after.id, first.id);
+    assert!(!after.is_same(&first));
+}
+
+#[test]
 fn ipv6_and_udp_listening_ports_appear_too() {
     let ipv6 = TcpListener::bind("[::1]:0").unwrap();
     let udp = UdpSocket::bind("0.0.0.0:0").unwrap();

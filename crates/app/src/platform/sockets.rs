@@ -21,7 +21,7 @@ use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, SystemTime};
 
-use chibechi_core::{Protocol, Socket, TcpState, Timestamp, Unavailable, Value};
+use chibechi_core::{Protocol, Socket, SocketId, TcpState, Timestamp, Unavailable, Value};
 
 use super::processes::nanos_per_tick;
 
@@ -92,6 +92,9 @@ pub(super) struct SocketReader {
     watching: bool,
     /// The connection, or `None` until the next Sample connects again.
     client: Option<Client>,
+    /// How many times it connected. Each connection numbers its sources
+    /// from 1 again, so this tells their ids apart.
+    generation: u64,
     /// Nanoseconds per tick of the Mach clock, the unit of open times.
     nanos_per_tick: Result<f64, Unavailable>,
 }
@@ -101,6 +104,7 @@ impl SocketReader {
         Self {
             watching: false,
             client: None,
+            generation: 0,
             nanos_per_tick: nanos_per_tick(),
         }
     }
@@ -125,7 +129,10 @@ impl SocketReader {
         let client = match &mut self.client {
             Some(client) => client,
             None => match Client::connect() {
-                Ok(client) => self.client.insert(client),
+                Ok(client) => {
+                    self.generation += 1;
+                    self.client.insert(client)
+                }
                 Err(reason) => return Value::Unavailable(reason),
             },
         };
@@ -146,7 +153,10 @@ impl SocketReader {
 
     fn socket(&self, found: Found, now: SystemTime) -> Socket {
         Socket {
-            id: found.id,
+            id: SocketId {
+                generation: self.generation,
+                number: found.id,
+            },
             protocol: found.protocol,
             local: found.local,
             remote: found.remote,
