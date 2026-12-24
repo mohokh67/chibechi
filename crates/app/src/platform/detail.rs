@@ -103,14 +103,12 @@ fn is_own(pid: u32) -> bool {
 
 /// The arguments and the environment the Process started with.
 fn command_line(pid: u32, own: bool) -> (Value<Vec<String>>, Value<Environment>) {
-    match procargs(pid, own) {
-        Ok(buffer) => parse_procargs(&buffer).unwrap_or_else(|| {
-            let reason = Unavailable::MacOsError("KERN_PROCARGS2 gave no arguments".into());
-            (
-                Value::Unavailable(reason.clone()),
-                Value::Unavailable(reason),
-            )
-        }),
+    let parsed = procargs(pid, own).and_then(|buffer| {
+        parse_procargs(&buffer)
+            .ok_or_else(|| Unavailable::MacOsError("KERN_PROCARGS2 gave no arguments".into()))
+    });
+    match parsed {
+        Ok(fields) => fields,
         Err(reason) => (
             Value::Unavailable(reason.clone()),
             Value::Unavailable(reason),

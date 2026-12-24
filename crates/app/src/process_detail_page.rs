@@ -11,7 +11,8 @@ use chibechi_core::{
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, uniform_list,
+    StatefulInteractiveElement, Styled, UniformList, Window, div, prelude::FluentBuilder, px,
+    uniform_list,
 };
 use gpui_component::{
     ActiveTheme, IconName, Root, Selectable, Sizable, StyledExt,
@@ -202,11 +203,7 @@ impl Render for ProcessDetailPage {
                             .tooltip("Closes Process Detail and shows the page again.")
                             .on_click(|_, window, cx| close(window, cx)),
                     )
-                    .child(
-                        div()
-                            .text_2xl()
-                            .child(format!("{} (PID {})", process.name, process.pid)),
-                    ),
+                    .child(div().text_2xl().child(title(process))),
             )
             .child(process_actions::action_bar(
                 subject.as_ref(),
@@ -352,6 +349,11 @@ fn helper_notice(fields: &DetailFields, window: &Window, cx: &App) -> Option<Any
     Some(notice.into_any_element())
 }
 
+/// How Process Detail names a Process, such as "zsh (PID 4120)".
+fn title(process: &Process) -> String {
+    format!("{} (PID {})", process.name, process.pid)
+}
+
 /// What a section or field shows when it is unavailable, such as
 /// "Unavailable: needs the Helper".
 fn unavailable(reason: &Unavailable, cx: &App) -> AnyElement {
@@ -369,10 +371,8 @@ fn heading(text: &'static str) -> impl IntoElement {
 /// One labeled fact, such as "User: alice".
 fn fact(label: &'static str, value: Value<String>, cx: &App) -> impl IntoElement {
     let value = match value {
-        Value::Available(text) => div().min_w_0().child(text),
-        Value::Unavailable(reason) => div()
-            .text_color(cx.theme().muted_foreground)
-            .child(reason.text()),
+        Value::Available(text) => div().min_w_0().child(text).into_any_element(),
+        Value::Unavailable(reason) => unavailable(&reason, cx),
     };
     h_flex()
         .items_start()
@@ -484,10 +484,7 @@ fn tree(detail: &ProcessDetail, cx: &App) -> impl IntoElement {
                 .pl(px(INDENT * depth as f32))
                 .py_1()
                 .font_semibold()
-                .child(format!(
-                    "{} (PID {})",
-                    detail.process.name, detail.process.pid
-                )),
+                .child(title(&detail.process)),
         )
         .children(
             under
@@ -526,17 +523,19 @@ fn tree_row(process: &Process, depth: usize) -> impl IntoElement {
         .ghost()
         .xsmall()
         .ml(px(INDENT * depth as f32))
-        .label(format!("{} (PID {})", process.name, process.pid))
+        .label(title(process))
         .tooltip("Opens the Process Detail of this Process.")
         .on_click(move |_, window, cx| open(&open_process, window, cx))
 }
 
-/// The header of a list, with the hover text of each column.
-fn list_header(
+/// A list of `rows` under a header with the name, width (`None` for the
+/// rest of the row) and hover text of each column.
+fn list(
     columns: Vec<(&'static str, Option<f32>, &'static str)>,
+    rows: UniformList,
     cx: &App,
-) -> impl IntoElement {
-    h_flex()
+) -> AnyElement {
+    let header = h_flex()
         .gap_4()
         .pb_1()
         .border_b_1()
@@ -552,7 +551,13 @@ fn list_header(
                 })
                 .child(name)
                 .tooltip(plain_words_tooltip(summary))
-        }))
+        }));
+    v_flex()
+        .size_full()
+        .gap_1()
+        .child(header)
+        .child(rows.flex_1())
+        .into_any_element()
 }
 
 /// Every thread, the busiest first.
@@ -561,23 +566,20 @@ fn threads(threads: &Value<Vec<Thread>>, cx: &App) -> AnyElement {
         Value::Available(threads) => threads.clone().into(),
         Value::Unavailable(reason) => return unavailable(reason, cx),
     };
-    let header = list_header(
-        vec![
-            (
-                "Thread",
-                None,
-                "The name the program gave the thread, if any.",
-            ),
-            (
-                "ID",
-                Some(120.),
-                "The number macOS gives the thread, which no other thread on this Mac has.",
-            ),
-            (THREAD_CPU.name, Some(80.), THREAD_CPU.summary),
-        ],
-        cx,
-    );
-    let list = uniform_list("threads", threads.len(), move |range, _, cx| {
+    let columns = vec![
+        (
+            "Thread",
+            None,
+            "The name the program gave the thread, if any.",
+        ),
+        (
+            "ID",
+            Some(120.),
+            "The number macOS gives the thread, which no other thread on this Mac has.",
+        ),
+        (THREAD_CPU.name, Some(80.), THREAD_CPU.summary),
+    ];
+    let rows = uniform_list("threads", threads.len(), move |range, _, cx| {
         range
             .map(|index| {
                 let thread = &threads[index];
@@ -607,14 +609,8 @@ fn threads(threads: &Value<Vec<Thread>>, cx: &App) -> AnyElement {
                     .child(div().flex_none().w(px(80.)).child(cpu))
             })
             .collect()
-    })
-    .flex_1();
-    v_flex()
-        .size_full()
-        .gap_1()
-        .child(header)
-        .child(list)
-        .into_any_element()
+    });
+    list(columns, rows, cx)
 }
 
 /// Every open file, folder, pipe and socket, by descriptor.
@@ -623,27 +619,24 @@ fn open_files(files: &Value<Vec<OpenFile>>, cx: &App) -> AnyElement {
         Value::Available(files) => files.clone().into(),
         Value::Unavailable(reason) => return unavailable(reason, cx),
     };
-    let header = list_header(
-        vec![
-            (
-                "Descriptor",
-                Some(90.),
-                "The number the Process uses for it, such as 1 for its output.",
-            ),
-            (
-                "Kind",
-                Some(100.),
-                "A file, folder or device; a pipe; a socket; or an event queue.",
-            ),
-            (
-                "Path",
-                None,
-                "Where it is on disk, for a file, folder or device.",
-            ),
-        ],
-        cx,
-    );
-    let list = uniform_list("open-files", files.len(), move |range, _, _| {
+    let columns = vec![
+        (
+            "Descriptor",
+            Some(90.),
+            "The number the Process uses for it, such as 1 for its output.",
+        ),
+        (
+            "Kind",
+            Some(100.),
+            "A file, folder or device; a pipe; a socket; or an event queue.",
+        ),
+        (
+            "Path",
+            None,
+            "Where it is on disk, for a file, folder or device.",
+        ),
+    ];
+    let rows = uniform_list("open-files", files.len(), move |range, _, _| {
         range
             .map(|index| {
                 let file = &files[index];
@@ -666,12 +659,6 @@ fn open_files(files: &Value<Vec<OpenFile>>, cx: &App) -> AnyElement {
                     )
             })
             .collect()
-    })
-    .flex_1();
-    v_flex()
-        .size_full()
-        .gap_1()
-        .child(header)
-        .child(list)
-        .into_any_element()
+    });
+    list(columns, rows, cx)
 }

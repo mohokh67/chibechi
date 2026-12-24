@@ -223,7 +223,7 @@ pub struct OpenFile {
 }
 
 /// What kind of thing an open file is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenFileKind {
     /// A file, folder or device on disk.
     File,
