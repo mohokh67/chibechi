@@ -1,5 +1,7 @@
 mod cpu_page;
 mod main_window;
+mod metric_view;
+mod palette;
 mod settings;
 mod settings_window;
 mod support_folder;
@@ -9,7 +11,7 @@ use gpui::{
     App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
     actions, px, size,
 };
-use gpui_component::Root;
+use gpui_component::{Root, Theme};
 
 use crate::main_window::MainWindow;
 
@@ -54,6 +56,14 @@ fn main() {
             ..Default::default()
         };
         let window = cx.open_window(options, |window, cx| {
+            // Follow the system dark or light appearance, now and whenever it
+            // changes.
+            Theme::sync_system_appearance(Some(window), cx);
+            window
+                .observe_window_appearance(|window, cx| {
+                    Theme::sync_system_appearance(Some(window), cx);
+                })
+                .detach();
             let main_window = cx.new(MainWindow::new);
             cx.new(|cx| Root::new(main_window, window, cx))
         });
