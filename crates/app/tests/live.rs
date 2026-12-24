@@ -1,17 +1,18 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
-use std::io::Write;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, App, Monitor, Process, ProcessAction, ProcessColumn,
-    ProcessSort, ProcessView, Signal, SortOrder, Subject, TableRow, TimeRange, Unavailable, Value,
-    apps, check_action, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, App, Exposure, ListeningPort, Monitor, Ports, Process,
+    ProcessAction, ProcessColumn, ProcessSort, ProcessView, Protocol, Signal, SortOrder, Subject,
+    TableRow, TimeRange, Unavailable, Value, apps, check_action, check_app_action, process_table,
 };
 
 #[test]
@@ -469,4 +470,107 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     );
     drop(child);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The Ports of a new Sample that reads the socket list.
+fn ports_now(monitor: &mut Monitor<MacPlatform>) -> Ports {
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    monitor.ports().expect("macOS gives the socket list")
+}
+
+fn find_port(ports: &Ports, protocol: &str, port: u16) -> ListeningPort {
+    ports
+        .listening_ports
+        .iter()
+        .find(|found| found.port == port && found.protocol.name() == protocol)
+        .unwrap_or_else(|| panic!("{protocol} port {port} is missing"))
+        .clone()
+}
+
+#[test]
+fn a_loopback_listener_is_open_to_this_mac_only_and_a_wildcard_one_to_the_network() {
+    let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wildcard = TcpListener::bind("0.0.0.0:0").unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    // Until the UI shows Ports, Samples skip the socket list.
+    monitor.take_sample();
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+    let ports = ports_now(&mut monitor);
+    let own = std::process::id();
+
+    let port = find_port(&ports, "TCP", loopback.local_addr().unwrap().port());
+    assert_eq!(port.exposure, Exposure::ThisMacOnly);
+    assert_eq!(port.state(), "Listening");
+    assert_eq!(port.owner.pid, own);
+    let owner = port.owner.process.expect("this test's Process owns it");
+    assert_eq!(owner.pid, own);
+
+    let port = find_port(&ports, "TCP", wildcard.local_addr().unwrap().port());
+    assert_eq!(port.exposure, Exposure::OpenToNetwork);
+    assert!(port.address.is_unspecified());
+    assert_eq!(port.owner.pid, own);
+}
+
+#[test]
+fn a_socket_keeps_its_id_while_watched_and_gets_a_new_one_after_a_break() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let first = find_port(&ports_now(&mut monitor), "TCP", port);
+    let second = find_port(&ports_now(&mut monitor), "TCP", port);
+    assert_eq!(second.id, first.id);
+    assert!(second.is_same(&first));
+
+    monitor.watch_ports(false);
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+    let after = find_port(&ports_now(&mut monitor), "TCP", port);
+    assert_ne!(after.id, first.id);
+    assert!(!after.is_same(&first));
+}
+
+#[test]
+fn ipv6_and_udp_listening_ports_appear_too() {
+    let ipv6 = TcpListener::bind("[::1]:0").unwrap();
+    let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let ports = ports_now(&mut monitor);
+
+    let port = find_port(&ports, "TCP", ipv6.local_addr().unwrap().port());
+    assert_eq!(port.address, ipv6.local_addr().unwrap().ip());
+    assert_eq!(port.exposure, Exposure::ThisMacOnly);
+    let port = find_port(&ports, "UDP", udp.local_addr().unwrap().port());
+    assert_eq!(port.protocol, Protocol::Udp);
+    assert_eq!(port.exposure, Exposure::OpenToNetwork);
+}
+
+#[test]
+fn a_loopback_connection_shows_its_state_bytes_and_open_time() {
+    let start = SystemTime::now() - Duration::from_secs(1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    client.write_all(&[7; 5_000]).unwrap();
+    server.read_exact(&mut [0; 5_000]).unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let ports = ports_now(&mut monitor);
+    let end = SystemTime::now() + Duration::from_secs(1);
+
+    let connection = ports
+        .connections
+        .iter()
+        .find(|connection| connection.local_port == client.local_addr().unwrap().port())
+        .expect("the client's Connection is listed");
+    assert_eq!(connection.remote, listener.local_addr().unwrap());
+    assert_eq!(connection.state(), "Established");
+    assert_eq!(connection.owner.pid, std::process::id());
+    let sent = *connection.bytes_out.available().expect("bytes out");
+    assert!(sent >= 5_000.0, "{sent} bytes out");
+    let opened = SystemTime::from(
+        *connection
+            .open_since
+            .available()
+            .expect("macOS says when it opened"),
+    );
+    assert!((start..end).contains(&opened), "{opened:?}");
 }

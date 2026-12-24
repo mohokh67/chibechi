@@ -5,8 +5,9 @@ use std::fs::File;
 use std::io::BufReader;
 
 use chibechi_core::{
-    FakePlatform, Level, Metric, Monitor, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU,
-    TimeRange, Unavailable, Unit, Value, read_sample_file,
+    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, FakePlatform, Level, Metric, Monitor, PROCESS_CPU,
+    PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, TimeRange, Unavailable, Unit, Value,
+    read_sample_file,
 };
 
 #[test]
@@ -162,6 +163,37 @@ fn memory_sizes_read_like_activity_monitor() {
 }
 
 #[test]
+fn connection_bytes_read_like_finder_file_sizes() {
+    // Each pair was written by macOS 27.3's ByteCountFormatter in file style.
+    for (bytes, text) in [
+        (0.0, "Zero KB"),
+        (1.0, "1 byte"),
+        (999.0, "999 bytes"),
+        (1_000.0, "1 KB"),
+        (1_499.0, "1 KB"),
+        (1_500.0, "2 KB"),
+        (999_499.0, "999 KB"),
+        (999_500.0, "1 MB"),
+        (1_234_567.0, "1.2 MB"),
+        (12_345_678.0, "12.3 MB"),
+        (999_949_999.0, "999.9 MB"),
+        (999_950_000.0, "1 GB"),
+        (1_100_000_000.0, "1.1 GB"),
+        (1_234_567_890.0, "1.23 GB"),
+        (1_500_000_000_000.0, "1.5 TB"),
+        (1_000_000_000_000_000.0, "1 PB"),
+    ] {
+        for metric in [CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT] {
+            assert_eq!(
+                metric.format(&Value::Available(bytes)),
+                text,
+                "{bytes} bytes"
+            );
+        }
+    }
+}
+
+#[test]
 fn counts_have_thousands_separators() {
     for (count, text) in [
         (0.0, "0"),
@@ -177,12 +209,19 @@ fn counts_have_thousands_separators() {
 #[test]
 fn units_without_a_fixed_top_let_a_chart_scale_to_its_data() {
     assert_eq!(Unit::MemorySize.full_scale(), None);
+    assert_eq!(Unit::DataSize.full_scale(), None);
     assert_eq!(Unit::Count.full_scale(), None);
 }
 
 #[test]
 fn a_metric_with_no_levels_has_no_level_and_no_legend() {
-    let metrics: [Metric; 3] = [PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS];
+    let metrics: [Metric; 5] = [
+        PROCESS_CPU,
+        PROCESS_MEMORY,
+        PROCESS_THREADS,
+        CONNECTION_BYTES_IN,
+        CONNECTION_BYTES_OUT,
+    ];
     for metric in metrics {
         assert_eq!(
             metric.level(&Value::Available(1_000.0)),

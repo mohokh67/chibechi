@@ -3,6 +3,7 @@
 mod actions;
 pub mod helper;
 mod processes;
+mod sockets;
 
 use std::time::SystemTime;
 
@@ -16,6 +17,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::processes::ProcessReader;
+use self::sockets::SocketReader;
 
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
@@ -23,6 +25,7 @@ pub struct MacPlatform {
     /// CPU ticks from the previous Sample, to measure load since then.
     previous_ticks: Option<CpuTicks>,
     processes: ProcessReader,
+    sockets: SocketReader,
 }
 
 impl MacPlatform {
@@ -32,6 +35,7 @@ impl MacPlatform {
             host: unsafe { mach_host_self() },
             previous_ticks: None,
             processes: ProcessReader::new(),
+            sockets: SocketReader::new(),
         }
     }
 
@@ -71,6 +75,7 @@ impl Platform for MacPlatform {
                 total_load_percent: self.total_load_percent(),
             },
             processes: self.processes.read(),
+            sockets: self.sockets.read(),
         }
     }
 
@@ -84,6 +89,10 @@ impl Platform for MacPlatform {
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
         actions::quit_app(target)
+    }
+
+    fn watch_sockets(&mut self, watch: bool) {
+        self.sockets.watch(watch);
     }
 }
 

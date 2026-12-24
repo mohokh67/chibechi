@@ -3,6 +3,7 @@ mod helper_menu;
 mod main_window;
 mod metric_view;
 mod palette;
+mod ports_page;
 mod process_actions;
 mod processes_page;
 mod top_list;

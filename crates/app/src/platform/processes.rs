@@ -75,18 +75,8 @@ struct Found {
 
 impl ProcessReader {
     pub(super) fn new() -> Self {
-        let mut timebase = mach_timebase_info_data_t::default();
-        // SAFETY: `timebase` is a valid `mach_timebase_info` to fill in.
-        let result = unsafe { mach_timebase_info(&mut timebase) };
-        let nanos_per_tick = if result == KERN_SUCCESS && timebase.denom != 0 {
-            Ok(f64::from(timebase.numer) / f64::from(timebase.denom))
-        } else {
-            Err(Unavailable::MacOsError(format!(
-                "mach_timebase_info returned {result}"
-            )))
-        };
         Self {
-            nanos_per_tick,
+            nanos_per_tick: nanos_per_tick(),
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
@@ -237,6 +227,21 @@ impl ProcessReader {
             .entry(uid)
             .or_insert_with(|| look_up_user(uid))
             .clone()
+    }
+}
+
+/// Nanoseconds per tick of the Mach clock (125/3 on Apple Silicon, so ticks
+/// are not nanoseconds).
+pub(super) fn nanos_per_tick() -> Result<f64, Unavailable> {
+    let mut timebase = mach_timebase_info_data_t::default();
+    // SAFETY: `timebase` is a valid `mach_timebase_info` to fill in.
+    let result = unsafe { mach_timebase_info(&mut timebase) };
+    if result == KERN_SUCCESS && timebase.denom != 0 {
+        Ok(f64::from(timebase.numer) / f64::from(timebase.denom))
+    } else {
+        Err(Unavailable::MacOsError(format!(
+            "mach_timebase_info returned {result}"
+        )))
     }
 }
 
