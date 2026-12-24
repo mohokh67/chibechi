@@ -6,9 +6,9 @@
 
 use std::time::Duration;
 
-use chibechi_core::{LIVE_SPAN, Level, Levels, Metric, Point, Value};
+use chibechi_core::{LIVE_SPAN, Level, Metric, Point, Value};
 use gpui::{
-    AnyView, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use gpui_component::{
@@ -44,6 +44,24 @@ pub fn live_chart(
 ) -> impl IntoElement {
     let current = points.last().map(|point| point.value.clone());
 
+    card(metric, cx)
+        .child(header(metric, current.as_ref()))
+        .child(chart(metric, points, sample_interval, cx))
+        .child(legend(metric, cx))
+}
+
+/// A card with `metric`'s name, current value and Level, and its legend,
+/// for a value that changes too slowly for a chart, such as a battery's
+/// cycle count.
+pub fn value_card(metric: &Metric, current: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
+    card(metric, cx)
+        .child(header(metric, current))
+        .child(legend(metric, cx))
+}
+
+/// The bordered box of a metric's card, keyed by the metric's name so several
+/// cards fit on one page.
+fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
     v_flex()
         .id(metric.name)
         .gap_3()
@@ -51,9 +69,6 @@ pub fn live_chart(
         .border_1()
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
-        .child(header(metric, current.as_ref()))
-        .child(chart(metric, points, sample_interval, cx))
-        .child(legend(metric, cx))
 }
 
 /// The name and current value, which show the one-sentence summary on hover,
@@ -182,17 +197,9 @@ fn chart(
 /// of its Level, or `None` for a metric with no Levels or no fixed top.
 fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
     let top = metric.unit.full_scale()?;
-    let Levels {
-        yellow_from,
-        red_from,
-        ..
-    } = metric.levels?;
+    let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
     // Each band's highest and lowest value, top band first.
-    let bands = [
-        (Level::Red, top, red_from),
-        (Level::Yellow, red_from, yellow_from),
-        (Level::Green, yellow_from, 0.),
-    ];
+    let bands = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
 
     let bands = div()
         .absolute()

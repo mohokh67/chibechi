@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::{Platform, Process, Sample, Timestamp, Unavailable, Value};
+use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget};
+use crate::{ActionError, Platform, Process, ProcessAction, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -66,6 +67,8 @@ pub struct Monitor<P> {
     /// The Processes of the newest Sample. Older Samples drop theirs: no
     /// query reads them, and a minute of every Process would take megabytes.
     processes: Value<Vec<Process>>,
+    /// The newest Process Action the user ran, and its result.
+    last_action: Option<ActionReport>,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -74,6 +77,7 @@ impl<P: Platform> Monitor<P> {
             platform,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            last_action: None,
         }
     }
 
@@ -86,6 +90,11 @@ impl<P: Platform> Monitor<P> {
         self.live
             .retain(|s| s.timestamp <= now && now.duration_since(s.timestamp) <= LIVE_SPAN);
         self.live.push_back(newest);
+        if let (Some(report), Value::Available(processes)) =
+            (&mut self.last_action, &self.processes)
+        {
+            report.follow(processes, now);
+        }
     }
 
     /// Total CPU load in percent over `range`, oldest point first.
@@ -102,7 +111,48 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    fn series(
+    /// Runs the Process Action of `request`, because the user clicked it (and
+    /// confirmed it, when [`check_action`](crate::check_action) asked for
+    /// that). Returns its result, which [`Monitor::last_action`] keeps.
+    ///
+    /// Nothing is sent when the Process has no PID version, because its PID
+    /// alone could name another Process.
+    pub fn run_action(&mut self, request: ActionRequest) -> &ActionReport {
+        let action = request.action();
+        let result = match ActionTarget::of(request.process()) {
+            None => ActionResult::Failed(ActionError::Unidentified),
+            Some(target) => match self.platform.run_action(target, action) {
+                Ok(()) if action == ProcessAction::Quit => ActionResult::Waiting,
+                Ok(()) => ActionResult::Done,
+                Err(error) => ActionResult::Failed(error),
+            },
+        };
+        let sent_at = self.live.back().map(|sample| sample.timestamp);
+        self.last_action
+            .insert(ActionReport::new(request, result, sent_at))
+    }
+
+    /// The newest Process Action the user ran, and its result. A Quit waits
+    /// for newer Samples: it is done once the Process is gone from one, and
+    /// refused while the Process still runs [`QUIT_WAIT`](crate::QUIT_WAIT)
+    /// after it.
+    pub fn last_action(&self) -> Option<&ActionReport> {
+        self.last_action.as_ref()
+    }
+
+    /// The Platform, so tests can see what a [`FakePlatform`](crate::FakePlatform)
+    /// recorded.
+    pub fn platform(&self) -> &P {
+        &self.platform
+    }
+
+    /// The newest Sample, if any.
+    pub(crate) fn newest(&self) -> Option<&Sample> {
+        self.live.back()
+    }
+
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

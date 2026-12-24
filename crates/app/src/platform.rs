@@ -1,11 +1,21 @@
-//! The real Platform: reads metrics from macOS.
+//! The real Platform: reads metrics from macOS and runs Process Actions.
 
+mod actions;
+mod battery;
 pub mod helper;
+mod iokit;
+mod ioreport;
 mod processes;
+mod sensors;
+mod smc;
 
 use std::time::SystemTime;
 
-use chibechi_core::{Cpu, Platform, Sample, Timestamp, Unavailable, Value};
+use chibechi_core::{
+    ActionError, ActionTarget, Cpu, Platform, ProcessAction, Sample, Timestamp, Unavailable, Value,
+};
+
+use self::sensors::SensorReader;
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
@@ -19,6 +29,7 @@ pub struct MacPlatform {
     host: mach_port_t,
     /// CPU ticks from the previous Sample, to measure load since then.
     previous_ticks: Option<CpuTicks>,
+    sensors: SensorReader,
     processes: ProcessReader,
 }
 
@@ -28,6 +39,7 @@ impl MacPlatform {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
             previous_ticks: None,
+            sensors: SensorReader::new(),
             processes: ProcessReader::new(),
         }
     }
@@ -67,8 +79,18 @@ impl Platform for MacPlatform {
             cpu: Cpu {
                 total_load_percent: self.total_load_percent(),
             },
+            sensors: self.sensors.read(),
+            battery: battery::read(),
             processes: self.processes.read(),
         }
+    }
+
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        actions::run(target, action)
     }
 }
 

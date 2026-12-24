@@ -67,7 +67,7 @@ fn thread_count(pid: u32) -> Value<f64> {
 
 /// Fills `info` with the `flavor` of `proc_pidinfo`. `T` must be the struct
 /// that `flavor` fills.
-fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
+pub fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
     let size = size_of::<T>() as c_int;
     // SAFETY: `info` points to `size` writable bytes, and the caller picks
     // the `T` that `flavor` fills.

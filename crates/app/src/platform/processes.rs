@@ -1,8 +1,8 @@
 //! Reads every running Process from macOS with libproc.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
-//! short BSD info (name, user, parent) and the executable path for every
-//! Process; resource usage and task info (CPU time, memory, threads) only
+//! short BSD info (name, user, parent, run state), the PID version and the
+//! executable path for every Process; resource usage and task info (CPU time, memory, threads) only
 //! for the user's own Processes. For a Process of another user those calls
 //! fail with EPERM, so ChiBeChi asks the Helper, which reads them as root. A
 //! value the Helper does not give stays "needs the Helper" (Limited Mode,
@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use chibechi_core::{Process, Unavailable, Value};
 use chibechi_helper::Client;
-use chibechi_helper::libproc::{Usage, os_error, read_usage, short_info};
+use chibechi_helper::libproc::{Usage, os_error, pid_info, read_usage, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -48,10 +48,13 @@ struct Started {
 }
 
 /// What a Process runs. It stays the same until the Process runs another
-/// program (`exec`), which also changes its short name, so ChiBeChi looks it
-/// up again only then.
+/// program (`exec`), which changes its PID version, so ChiBeChi looks it up
+/// again only then. A short name is no key: two programs can share its 16
+/// characters.
 struct Program {
-    short_name: [c_char; libc::MAXCOMLEN],
+    /// The PID version the program was read under, or `None` when ChiBeChi
+    /// could not be sure which Process it read.
+    pid_version: Option<u32>,
     name: String,
     path: Value<String>,
 }
@@ -59,7 +62,8 @@ struct Program {
 /// A running Process, with what macOS gives this app about it.
 struct Found {
     pid: u32,
-    uid: libc::uid_t,
+    pid_version: Value<u32>,
+    info: libc::proc_bsdshortinfo,
     program: Program,
     usage: Result<Usage, Unavailable>,
 }
@@ -97,19 +101,35 @@ impl ProcessReader {
         let now = Instant::now();
         let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
+            // Read before and after the other details. If the PID went to a
+            // new Process, or the Process ran another program, in between,
+            // the two reads differ.
+            let version_before = pid_version(pid);
             // A Process with no short info has ended since the list was made.
             let Some(info) = short_info(pid) else {
                 continue;
             };
-            let program = match self.programs.remove(&pid) {
-                Some(program) if program.short_name == info.pbsi_comm => program,
+            let mut program = match self.programs.remove(&pid) {
+                Some(program)
+                    if version_before
+                        .available()
+                        .is_some_and(|&version| program.pid_version == Some(version)) =>
+                {
+                    program
+                }
                 _ => Program::look_up(pid, info.pbsi_comm),
             };
+            let usage = read_usage(pid);
+            // Read on every Sample, never cached: a Process Action names its
+            // Process with it.
+            let pid_version = same_version(version_before, pid_version(pid));
+            program.pid_version = pid_version.available().copied();
             found.push(Found {
                 pid,
-                uid: info.pbsi_uid,
+                pid_version,
+                info,
                 program,
-                usage: read_usage(pid),
+                usage,
             });
         }
         self.ask_helper(&mut found);
@@ -119,7 +139,8 @@ impl ProcessReader {
         let mut processes = Vec::with_capacity(found.len());
         for Found {
             pid,
-            uid,
+            pid_version,
+            info,
             program,
             usage,
         } in found
@@ -145,9 +166,11 @@ impl ProcessReader {
             };
             processes.push(Process {
                 pid,
+                pid_version,
                 name: program.name.clone(),
-                user: self.user_name(uid),
+                user: self.user_name(info.pbsi_uid),
                 path: program.path.clone(),
+                suspended: Value::Available(info.pbsi_status == libc::SSTOP),
                 cpu_percent,
                 memory_bytes,
                 threads,
@@ -221,10 +244,55 @@ impl Program {
         }
         .unwrap_or_else(|| c_string(&short_name));
         Self {
-            short_name,
+            pid_version: None,
             name,
             path,
         }
+    }
+}
+
+/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
+/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
+/// Process without root.
+const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
+
+#[repr(C)]
+#[allow(
+    dead_code,
+    reason = "macOS fills every field; ChiBeChi reads only the PID version"
+)]
+struct UniqueIdentifierInfo {
+    uuid: [u8; 16],
+    unique_id: u64,
+    parent_unique_id: u64,
+    id_version: i32,
+    reserved: [u32; 5],
+}
+
+/// The PID version: macOS changes it when it gives the PID to a new Process,
+/// and when the Process runs another program (`exec`).
+fn pid_version(pid: u32) -> Value<u32> {
+    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
+    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
+    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
+        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
+        Ok(()) => Value::Available(info.id_version as u32),
+        Err(reason) => Value::Unavailable(reason),
+    }
+}
+
+/// The PID version, when the reads `before` and `after` a Process's other
+/// details agree, so every detail belongs to that one Process. Otherwise a
+/// Process Action cannot name it until the next Sample.
+fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
+    match (before, after) {
+        (Value::Available(before), Value::Available(after)) if before == after => {
+            Value::Available(before)
+        }
+        (Value::Unavailable(reason), _) | (_, Value::Unavailable(reason)) => {
+            Value::Unavailable(reason)
+        }
+        _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
     }
 }
 

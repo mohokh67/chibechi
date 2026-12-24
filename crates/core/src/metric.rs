@@ -101,16 +101,18 @@ impl Metric {
     /// "Normal: under 60%", or `None` when the metric has no Levels.
     pub fn legend(&self) -> Option<[(Level, String); 3]> {
         let levels = self.levels?;
-        let yellow = self.unit.format_scale(levels.yellow_from);
-        let red = self.unit.format_scale(levels.red_from);
-        Some(
-            [
-                (Level::Green, format!("under {yellow}")),
-                (Level::Yellow, format!("{yellow} to {red}")),
-                (Level::Red, format!("{red} or more")),
-            ]
-            .map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))),
-        )
+        let [(bottom, _), (middle, low), (top, high)] = levels.bands();
+        let low = self.unit.format_scale(low);
+        let high = self.unit.format_scale(high);
+        let mut legend = [
+            (bottom, format!("under {low}")),
+            (middle, format!("{low} to {high}")),
+            (top, format!("{high} or more")),
+        ];
+        if levels.lower_is_worse() {
+            legend.reverse();
+        }
+        Some(legend.map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))))
     }
 }
 
@@ -123,12 +125,16 @@ pub enum Level {
 }
 
 /// Where a metric turns yellow and red, and what each Level is called for it.
-/// A higher value is always the less healthy one.
+///
+/// Usually a higher value is the less healthy one. When `red_from` is below
+/// `yellow_from`, a lower value is the less healthy one, as for battery
+/// charge. Either way, each Level starts at its boundary value and goes up to
+/// the next boundary, not included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
-    /// The lowest yellow value. Every lower value is green.
+    /// The value where yellow starts.
     pub yellow_from: f64,
-    /// The lowest red value.
+    /// The value where red starts.
     pub red_from: f64,
     /// What green means for this metric, in plain words.
     pub green_name: &'static str,
@@ -140,12 +146,36 @@ pub struct Levels {
 
 impl Levels {
     fn level(&self, value: f64) -> Level {
-        if value >= self.red_from {
-            Level::Red
-        } else if value >= self.yellow_from {
-            Level::Yellow
+        let [(bottom, _), (middle, low), (top, high)] = self.bands();
+        if value >= high {
+            top
+        } else if value >= low {
+            middle
         } else {
-            Level::Green
+            bottom
+        }
+    }
+
+    /// Whether a lower value is the less healthy one, as for battery charge.
+    fn lower_is_worse(&self) -> bool {
+        self.red_from < self.yellow_from
+    }
+
+    /// Each Level with the value where it starts, lowest values first. The
+    /// first Level covers every value below the second one's start.
+    pub fn bands(&self) -> [(Level, f64); 3] {
+        if self.lower_is_worse() {
+            [
+                (Level::Red, f64::NEG_INFINITY),
+                (Level::Yellow, self.red_from),
+                (Level::Green, self.yellow_from),
+            ]
+        } else {
+            [
+                (Level::Green, f64::NEG_INFINITY),
+                (Level::Yellow, self.yellow_from),
+                (Level::Red, self.red_from),
+            ]
         }
     }
 
@@ -168,8 +198,22 @@ pub enum Unit {
     /// A memory size in bytes, written like Activity Monitor's Memory column
     /// (base 1024): "1,000 bytes", "976 KB", "11.8 MB", "1.15 GB".
     MemorySize,
-    /// A whole number, with thousands separators: "1,234".
+    /// A whole number, with thousands separators, such as a battery's cycle
+    /// count: "1,024".
     Count,
+    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
+    /// to `full_scale` watts.
+    Watts { full_scale: u16 },
+    /// A percent from 0 to 100 with no decimals, like Activity Monitor's
+    /// remaining battery charge: "87%".
+    WholePercent,
+    /// Degrees Celsius with no decimals: "45°C".
+    Celsius,
+    /// Fan speed in revolutions per minute: "1,200 rpm".
+    Rpm,
+    /// A duration in minutes, written as hours and minutes like Activity
+    /// Monitor's battery time remaining: "3:05".
+    Minutes,
 }
 
 impl Unit {
@@ -178,6 +222,9 @@ impl Unit {
             Unit::Percent => format!("{value:.1}%"),
             Unit::MemorySize => format_memory_size(value),
             Unit::Count => group_thousands(value.round() as u64),
+            Unit::Watts { .. } => format!("{value:.1} W"),
+            Unit::WholePercent => format!("{value:.0}%"),
+            Unit::Celsius | Unit::Rpm | Unit::Minutes => self.format_scale(value),
         }
     }
 
@@ -185,7 +232,13 @@ impl Unit {
     /// has no fixed top and a chart scales to its data.
     pub fn full_scale(self) -> Option<f64> {
         match self {
-            Unit::Percent => Some(100.0),
+            Unit::Percent | Unit::WholePercent => Some(100.0),
+            Unit::Watts { full_scale } => Some(f64::from(full_scale)),
+            // Apple Silicon slows down to cool itself at about 100°C.
+            Unit::Celsius => Some(110.0),
+            // Mac fans top out at about 5,000 to 6,000 rpm.
+            Unit::Rpm => Some(6000.0),
+            Unit::Minutes => Some(600.0),
             Unit::MemorySize | Unit::Count => None,
         }
     }
@@ -194,8 +247,15 @@ impl Unit {
     /// boundary in a legend, with no decimals: "60%".
     pub fn format_scale(self, value: f64) -> String {
         match self {
-            Unit::Percent => format!("{value:.0}%"),
+            Unit::Percent | Unit::WholePercent => format!("{value:.0}%"),
+            Unit::Watts { .. } => format!("{value:.0} W"),
             Unit::MemorySize | Unit::Count => self.format(value),
+            Unit::Celsius => format!("{value:.0}°C"),
+            Unit::Rpm => format!("{} rpm", group_thousands(value.round().max(0.0) as u64)),
+            Unit::Minutes => {
+                let minutes = value.round().max(0.0) as u64;
+                format!("{}:{:02}", minutes / 60, minutes % 60)
+            }
         }
     }
 }
