@@ -16,17 +16,26 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ## Code layout
 
-- `crates/core` (`chibechi-core`): Sample, the Platform trait, `FakePlatform`, `Monitor` (takes Samples, answers chart queries for a `TimeRange`) and `Metric` (`src/metric.rs`). No UI, no macOS calls.
+- `crates/core` (`chibechi-core`): Sample, the Platform trait, `FakePlatform`, `Monitor` (takes Samples, answers chart queries for a `TimeRange` and gives the newest Sample's Processes), `Metric` (`src/metric.rs`) and the Process queries (`src/process.rs`: `process_rows` for the table, `top_processes` for the top 5 lists, `ProcessColumn` for headers, cell text and sorting). No UI, no macOS calls.
 - `crates/app` (`chibechi`): the gpui UI (`main.rs`) and `MacPlatform`, the real Platform (`src/platform.rs`). `MacPlatform` sits in the library so tests and examples can use it.
 - Every macOS call goes in `MacPlatform`. The core only sees what the Platform returns.
 - An unavailable value is `Value::Unavailable(reason)`, never 0. Charts get `f64::NAN` for it, which the gpui-component `LineChart` skips.
-- Each metric is one `Metric` const in `crates/core/src/metric.rs`: name, one-sentence `summary` (hover tooltip), longer `explanation` (the "?" popover), `Unit` and `Levels`. Write values with `Metric::format`, never by hand. Pages show a metric with `metric_view::live_chart` (app); a new metric needs no new UI code. New units go in `Unit`, matching how Activity Monitor or Finder writes them.
+- Each metric is one `Metric` const in `crates/core/src/metric.rs`: name, one-sentence `summary` (hover tooltip), longer `explanation` (the "?" popover), `Unit` and `levels` (`None` for per-Process metrics, which have no Levels). Write values with `Metric::format`, never by hand. Pages show a metric with `metric_view::live_chart` (app); a new metric needs no new UI code. New units go in `Unit`, matching how Activity Monitor or Finder writes them.
+- A resource page shows its top 5 Processes with `top_list::render(Resource::X, monitor.processes(), cx)` (app). A new Process column is a `ProcessColumn` variant (core), a `Process` field and, for a resource, a `Resource` variant.
+- Tooltips use `metric_view::plain_words_tooltip`. A table cell shows an unavailable value as "Unavailable" with `Unavailable::text()` ("Unavailable: needs the Helper") on hover, because the full text does not fit a narrow column.
 - Level colors come only from `palette::level_color` (app). Its test simulates protanopia, deuteranopia and tritanopia on the light and dark backgrounds, so keep it passing when you change a color.
 - Settings: `Settings` and `UpdateRate` live in core (`settings.rs`, read and written as JSON). The app's `settings.rs` holds them in a gpui global with `get`, `update` and `observe`, and saves them to `~/Library/Application Support/ChiBeChi/settings.json` after each change. A damaged file falls back to the defaults as a whole. Add a new setting as a field of `Settings`: the struct-level `#[serde(default)]` keeps old files valid.
 - Files kept between launches go through `support_folder::load` and `support_folder::save` (app), which handle the `~/Library/Application Support/ChiBeChi` path, missing and damaged files. Use them for any new file.
 - Version check: the rules live in core (`version_check.rs`: `VersionCheck::is_due`, `record`, `notice`); the request is `chibechi::latest_release::fetch` (app library, ureq with native-tls, so macOS's own TLS and trust store); `version_check.rs` (app) runs the loop and draws the notice in the main window. The loop wakes hourly and asks `is_due`, because timers stop while the Mac sleeps. Every attempt counts as the day's check, and a 404 (private repo, or no release yet) is not an error. Release tags must be `vMAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH`; other tags (for example `-beta.1`) never show a notice.
 - The version check is ChiBeChi's only network request, and the Settings window promises "With this off, ChiBeChi makes no network requests." Any new request (such as reverse DNS) needs its own setting, off by default, and must update that sentence.
 - `MainWindow::sample_every` is the only sampling loop. It restarts when the update rate changes. It calls `cx.notify()` after every Sample on purpose: gpui requests no frames for a hidden window (minimized, fully covered, app hidden, display asleep), so drawing stops by itself while sampling goes on.
+
+## macOS gotchas
+
+- Per-Process data comes from libproc in `crates/app/src/platform/processes.rs`. Without root, `proc_listallpids`, `PROC_PIDT_SHORTBSDINFO` (name, user, parent) and `proc_pidpath` work for every Process; `proc_pid_rusage`, `PROC_PIDTASKINFO` and `PROC_PIDTBSDINFO` fail with EPERM for other users' Processes. EPERM becomes `Unavailable::NeedsHelper`.
+- libproc CPU times are Mach ticks, not nanoseconds: multiply by `mach_timebase_info` (125/3 on Apple Silicon).
+- `proc_pidpath(0)` fails with ESRCH: `kernel_task` has no executable file, so it is named by its short name.
+- Reading ~1,000 Processes costs about 10 ms per Sample, almost all of it kernel time inside libproc (measured with a C program too), so about 1% CPU at a 1-second rate. Paths and user names are cached per Process to keep it there. Sampling runs on the main thread.
 
 ## Build gotchas
 
@@ -42,7 +51,8 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 ## Testing
 
 - Core tests drive the public API with `FakePlatform` replaying a Sample file (JSON Lines) from `crates/core/tests/fixtures/`. Record one on this Mac with `cargo run -p chibechi --example record_samples -- <file.jsonl> [count]`.
-- Every Sample field after `timestamp` is `#[serde(default)]`, so a missing field reads as `Unavailable::NotRecorded`. Keep new fields defaulted so old fixtures stay valid.
+- Every Sample field after `timestamp` is `#[serde(default)]`, so a missing field reads as `Unavailable::NotRecorded`. Keep new fields defaulted so old fixtures stay valid. The same goes for new `Process` fields.
+- Process tests build their Samples in code (`crates/core/tests/processes.rs`) instead of recording them: a recorded Process list holds the user's account name, Apps and home folder paths.
 - `crates/app/tests/live.rs` runs the same API against `MacPlatform`.
 - Tests never reach the internet. `crates/app/tests/latest_release.rs` points `latest_release::fetch` at a stub server on 127.0.0.1 and checks the exact request headers, so a new header fails it on purpose.
 - To run the app without touching your own settings and version check file, start it with `HOME` set to an empty temp folder: `std::env::home_dir` reads `HOME`.

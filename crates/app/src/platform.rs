@@ -1,5 +1,7 @@
 //! The real Platform: reads metrics from macOS.
 
+mod processes;
+
 use std::time::SystemTime;
 
 use chibechi_core::{Cpu, Platform, Sample, Timestamp, Unavailable, Value};
@@ -9,11 +11,14 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
+use self::processes::ProcessReader;
+
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
     host: mach_port_t,
     /// CPU ticks from the previous Sample, to measure load since then.
     previous_ticks: Option<CpuTicks>,
+    processes: ProcessReader,
 }
 
 impl MacPlatform {
@@ -22,6 +27,7 @@ impl MacPlatform {
             // SAFETY: no preconditions. The send right is released in `drop`.
             host: unsafe { mach_host_self() },
             previous_ticks: None,
+            processes: ProcessReader::new(),
         }
     }
 
@@ -60,6 +66,7 @@ impl Platform for MacPlatform {
             cpu: Cpu {
                 total_load_percent: self.total_load_percent(),
             },
+            processes: self.processes.read(),
         }
     }
 }

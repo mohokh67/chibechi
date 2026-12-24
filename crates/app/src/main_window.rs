@@ -3,7 +3,8 @@ use std::time::Duration;
 use chibechi::platform::MacPlatform;
 use chibechi_core::{Monitor, UpdateRate};
 use gpui::{
-    Context, IntoElement, ParentElement, Render, Styled, Subscription, Task, Window, div, px,
+    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
+    Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, h_flex,
@@ -11,11 +12,32 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::processes_page::ProcessesPage;
 use crate::{cpu_page, settings, version_check};
+
+/// A page of the main window, in sidebar order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Cpu,
+    Processes,
+}
+
+impl Page {
+    const ALL: [Page; 2] = [Page::Cpu, Page::Processes];
+
+    fn name(self) -> &'static str {
+        match self {
+            Page::Cpu => "CPU",
+            Page::Processes => "Processes",
+        }
+    }
+}
 
 /// The main window: the sidebar and the page it selects.
 pub struct MainWindow {
     monitor: Monitor<MacPlatform>,
+    page: Page,
+    processes_page: Entity<ProcessesPage>,
     update_rate: UpdateRate,
     _sampling: Task<()>,
     _settings_changed: Subscription,
@@ -23,13 +45,17 @@ pub struct MainWindow {
 }
 
 impl MainWindow {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut monitor = Monitor::new(MacPlatform::new());
         monitor.take_sample();
+        let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
+        processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
         let update_rate = settings::get(cx).update_rate;
 
         Self {
             monitor,
+            page: Page::Cpu,
+            processes_page,
             update_rate,
             _sampling: Self::sample_every(update_rate.interval(), cx),
             _settings_changed: settings::observe(cx, Self::settings_changed),
@@ -49,6 +75,8 @@ impl MainWindow {
                 cx.background_executor().timer(interval).await;
                 let updated = this.update(cx, |this, cx| {
                     this.monitor.take_sample();
+                    this.processes_page
+                        .update(cx, |page, cx| page.show(this.monitor.processes(), cx));
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -71,15 +99,29 @@ impl MainWindow {
 
 impl Render for MainWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
+            SidebarMenuItem::new(page.name())
+                .active(page == self.page)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.page = page;
+                    cx.notify();
+                }))
+        }));
+        let body = match self.page {
+            Page::Cpu => {
+                cpu_page::render(&self.monitor, self.update_rate.interval(), cx).into_any_element()
+            }
+            Page::Processes => self.processes_page.clone().into_any_element(),
+        };
+
         h_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
-                Sidebar::new("sidebar").w(px(200.)).child(
-                    SidebarGroup::new("Pages")
-                        .child(SidebarMenu::new().child(SidebarMenuItem::new("CPU").active(true))),
-                ),
+                Sidebar::new("sidebar")
+                    .w(px(200.))
+                    .child(SidebarGroup::new("Pages").child(menu)),
             )
             .child(
                 v_flex()
@@ -87,11 +129,7 @@ impl Render for MainWindow {
                     .h_full()
                     .min_w_0()
                     .children(version_check::notice(cx))
-                    .child(div().flex_1().min_h_0().child(cpu_page::render(
-                        &self.monitor,
-                        self.update_rate.interval(),
-                        cx,
-                    ))),
+                    .child(div().flex_1().min_h_0().child(body)),
             )
     }
 }

@@ -2,9 +2,11 @@ mod cpu_page;
 mod main_window;
 mod metric_view;
 mod palette;
+mod processes_page;
 mod settings;
 mod settings_window;
 mod support_folder;
+mod top_list;
 mod version_check;
 
 use gpui::{
@@ -64,7 +66,7 @@ fn main() {
                     Theme::sync_system_appearance(Some(window), cx);
                 })
                 .detach();
-            let main_window = cx.new(MainWindow::new);
+            let main_window = cx.new(|cx| MainWindow::new(window, cx));
             cx.new(|cx| Root::new(main_window, window, cx))
         });
         cx.spawn(async move |_| {
