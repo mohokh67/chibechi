@@ -23,7 +23,12 @@ fn process(pid: u32, pid_version: u32, name: &str) -> Process {
         started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(10_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(1.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -43,7 +48,13 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(processes),
+        sensors: Default::default(),
+        battery: Default::default(),
+        memory: Default::default(),
+        network: Default::default(),
     }
 }
 

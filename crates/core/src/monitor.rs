@@ -5,6 +5,8 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
+use crate::network::NetworkTotals;
+use crate::wifi::WiFiState;
 use crate::{
     ActionError, Platform, Process, ProcessAction, Sample, Subject, Timestamp, Unavailable, Value,
 };
@@ -62,7 +64,7 @@ pub struct Point {
 
 /// Takes Samples from the Platform and answers chart and Process queries.
 pub struct Monitor<P> {
-    platform: P,
+    pub(crate) platform: P,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
     /// their Processes.
     live: VecDeque<Sample>,
@@ -71,6 +73,10 @@ pub struct Monitor<P> {
     processes: Value<Vec<Process>>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
+    /// What the network moved since the first Sample.
+    pub(crate) network_totals: NetworkTotals,
+    /// The Wi-Fi details of the newest Sample and the network-name section.
+    pub(crate) wifi: WiFiState,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -80,6 +86,8 @@ impl<P: Platform> Monitor<P> {
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             last_action: None,
+            network_totals: NetworkTotals::default(),
+            wifi: WiFiState::default(),
         }
     }
 
@@ -87,6 +95,8 @@ impl<P: Platform> Monitor<P> {
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
+        self.network_totals.add(&newest.network);
+        self.wifi.take(&mut newest.network, &mut self.platform);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -156,7 +166,13 @@ impl<P: Platform> Monitor<P> {
         &self.platform
     }
 
-    fn series(
+    /// The newest Sample, if any.
+    pub(crate) fn newest(&self) -> Option<&Sample> {
+        self.live.back()
+    }
+
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

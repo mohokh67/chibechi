@@ -5,9 +5,10 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, ProcessColumn, ProcessSort, ProcessView, QUIT_WAIT, Sample, Signal, SortOrder,
-    Subject, TableRow, Timestamp, Unavailable, Value, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, Disk, FakePlatform, Gpu,
+    Memory, Monitor, Network, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView,
+    QUIT_WAIT, Sample, Signal, SortOrder, Subject, TableRow, Timestamp, Unavailable, Value,
+    check_app_action, process_table,
 };
 
 const SAFARI: &str = "/Applications/Safari.app/Contents/MacOS/Safari";
@@ -37,7 +38,12 @@ fn process(pid: u32, path: &str) -> Process {
         started_at: second(pid.into()),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -150,7 +156,13 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
+        gpu: Gpu::default(),
+        disk: Disk::default(),
         processes: Value::Available(processes),
+        memory: Memory::default(),
+        network: Network::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 

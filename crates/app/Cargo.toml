@@ -8,10 +8,18 @@ publish.workspace = true
 
 [dependencies]
 chibechi-core.workspace = true
+chibechi-helper.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+core-foundation = "0.10"
+block2 = "0.6"
 libc = "0.2"
 mach2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+# For the version check only. native-tls uses macOS's own TLS and trusted
+# certificates, so the build needs no extra crypto library.
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
