@@ -41,7 +41,9 @@ pub trait Platform {
     /// result in a later [`Platform::new_launchd_definitions`].
     fn read_launchd_definitions(&mut self) {}
 
-    /// The definitions of a read that ended since the last call, if any.
+    /// The definitions of the newest read once it has ended, and only once.
+    /// A newer read replaces an older one that has not ended. A read that
+    /// failed gives definitions that are not complete.
     fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
         None
     }
@@ -73,6 +75,10 @@ pub struct FakePlatform {
     launchd_definition_reads: usize,
     /// The definitions of the newest read, until the Monitor takes them.
     read_definitions: Option<LaunchdDefinitions>,
+    /// How many more times the Monitor asks before the newest read ends.
+    read_polls_left: usize,
+    /// How many times the Monitor asks before a new read ends.
+    read_polls: usize,
     host_names: HashMap<IpAddr, String>,
     host_name_lookups: Vec<IpAddr>,
 }
@@ -87,6 +93,8 @@ impl FakePlatform {
             launchd_definitions: LaunchdDefinitions::default(),
             launchd_definition_reads: 0,
             read_definitions: None,
+            read_polls_left: 0,
+            read_polls: 0,
             host_names: HashMap::new(),
             host_name_lookups: Vec::new(),
         }
@@ -97,6 +105,16 @@ impl FakePlatform {
     pub fn with_launchd_definitions(self, definitions: LaunchdDefinitions) -> Self {
         Self {
             launchd_definitions: definitions,
+            ..self
+        }
+    }
+
+    /// This Platform with each read of launchd's service definitions ending
+    /// only after the Monitor asked for its result `polls` times, as a read
+    /// in the background does.
+    pub fn with_slow_launchd_reads(self, polls: usize) -> Self {
+        Self {
+            read_polls: polls,
             ..self
         }
     }
@@ -173,13 +191,18 @@ impl Platform for FakePlatform {
         Ok(())
     }
 
-    /// Records the read, which ends at once.
+    /// Records the read, which ends at once unless reads are slow.
     fn read_launchd_definitions(&mut self) {
         self.launchd_definition_reads += 1;
         self.read_definitions = Some(self.launchd_definitions.clone());
+        self.read_polls_left = self.read_polls;
     }
 
     fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        if self.read_definitions.is_some() && self.read_polls_left > 0 {
+            self.read_polls_left -= 1;
+            return None;
+        }
         self.read_definitions.take()
     }
 

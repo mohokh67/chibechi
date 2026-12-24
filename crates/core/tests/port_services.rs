@@ -471,6 +471,57 @@ fn without_a_port_held_by_launchd_no_definition_is_read() {
     assert_eq!(monitor.platform().launchd_definition_reads(), 0);
 }
 
+#[test]
+fn a_new_launchd_socket_on_a_port_it_already_holds_is_read_again() {
+    let ipv4 = || listening(1, LISTEN, "127.0.0.1:8021", 1);
+    // Same port and protocol, another address.
+    let ipv6 = || listening(2, LISTEN, "[::1]:8021", 1);
+    let platform = FakePlatform::new(samples_of(vec![vec![ipv4()], vec![ipv4(), ipv6()]]))
+        .with_launchd_definitions(complete(vec![ftp_proxy()]));
+    let mut monitor = Monitor::new(platform);
+    monitor.watch_ports(true);
+
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_definition_reads(), 1);
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_definition_reads(), 2);
+}
+
+#[test]
+fn while_a_read_runs_no_launchd_port_hides_on_the_older_definitions() {
+    let proxy = || listening(1, LISTEN, "127.0.0.1:8021", 1);
+    let other = || listening(2, LISTEN, "127.0.0.1:9000", 1);
+    let platform = FakePlatform::new(samples_of(vec![
+        vec![proxy()],
+        vec![proxy()],
+        vec![proxy(), other()],
+        vec![proxy(), other()],
+    ]))
+    .with_launchd_definitions(complete(vec![ftp_proxy()]))
+    // Each read ends one Sample after it starts.
+    .with_slow_launchd_reads(1);
+    let mut monitor = Monitor::new(platform);
+    monitor.watch_ports(true);
+    let shown = |monitor: &Monitor<FakePlatform>| {
+        let ports = monitor.ports().unwrap();
+        ports_of(&ports.listening_port_rows("", true).shown)
+    };
+
+    // The first read runs.
+    monitor.take_sample();
+    assert_eq!(shown(&monitor), [8021]);
+    // It ended: only macOS's FTP proxy asks for 8021, on loopback.
+    monitor.take_sample();
+    assert_eq!(shown(&monitor), Vec::<u16>::new());
+    // launchd holds a new socket, so a new read runs, and the older
+    // definitions might miss whatever launchd holds now.
+    monitor.take_sample();
+    assert_eq!(shown(&monitor), [8021, 9000]);
+    monitor.take_sample();
+    assert_eq!(shown(&monitor), [9000]);
+    assert_eq!(monitor.platform().launchd_definition_reads(), 2);
+}
+
 /// macOS's FTP proxy, which listens on loopback only.
 fn ftp_proxy() -> LaunchdService {
     macos_service("com.apple.ftp-proxy", 8021, LISTEN)
@@ -733,7 +784,8 @@ fn with_host_names_off_by_default_chibechi_never_asks_for_one() {
     assert!(monitor.platform().host_name_lookups().is_empty());
     let to_google = &ports.connections[1];
     assert_eq!(to_google.remote_host_name, None);
-    assert_eq!(to_google.remote_text(), "8.8.8.8:443");
+    assert_eq!(to_google.remote_host_name_text(), None);
+    assert_eq!(to_google.remote_full_text(), "8.8.8.8:443");
 }
 
 #[test]
@@ -747,7 +799,7 @@ fn with_host_names_on_connections_show_the_name_and_keep_the_address() {
     let texts: Vec<String> = ports
         .connections
         .iter()
-        .map(|connection| connection.remote_text())
+        .map(|connection| connection.remote_full_text())
         .collect();
 
     assert_eq!(
@@ -816,7 +868,7 @@ fn connection_named(name: &str) -> Connection {
 }
 
 #[test]
-fn a_long_host_name_is_cut_from_the_left_after_the_address_and_whole_in_the_tooltip() {
+fn a_long_host_name_is_cut_from_the_left_and_whole_in_the_tooltip_after_the_address() {
     // Its start imitates another address and a known domain. Cut from the
     // right, the cell would show "1.1.1.1.secure-login.paypal…".
     let name = "1.1.1.1.secure-login.paypal.com.attacker-domain.example";
@@ -825,8 +877,8 @@ fn a_long_host_name_is_cut_from_the_left_after_the_address_and_whole_in_the_tool
 
     // The end, which only the domain owner controls, stays.
     assert_eq!(
-        connection.remote_text(),
-        "8.8.8.8:443 (…pal.com.attacker-domain.example)"
+        connection.remote_host_name_text().unwrap(),
+        "…pal.com.attacker-domain.example"
     );
     assert_eq!(
         connection.remote_full_text(),
@@ -841,8 +893,8 @@ fn control_and_direction_characters_never_reach_the_host_name_text() {
     let connection = connection_named("evil\u{202E}elgoog.snd\u{200B}\n.example");
 
     assert_eq!(
-        connection.remote_text(),
-        "8.8.8.8:443 (evilelgoog.snd.example)"
+        connection.remote_host_name_text().unwrap(),
+        "evilelgoog.snd.example"
     );
     assert_eq!(
         connection.remote_full_text(),
@@ -854,5 +906,6 @@ fn control_and_direction_characters_never_reach_the_host_name_text() {
 fn a_host_name_of_only_hidden_characters_shows_the_address_alone() {
     let connection = connection_named("\u{202E}\u{2066}");
 
-    assert_eq!(connection.remote_text(), "8.8.8.8:443");
+    assert_eq!(connection.remote_host_name_text(), None);
+    assert_eq!(connection.remote_full_text(), "8.8.8.8:443");
 }

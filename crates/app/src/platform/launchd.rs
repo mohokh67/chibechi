@@ -19,14 +19,14 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use chibechi_core::{
     LaunchdDefinitions, LaunchdService, Protocol, TcpState, Value as Label, Volume,
 };
+use plist::Value;
 use plist::stream::{Event, Reader};
-use plist::{Dictionary, Value};
 
 use super::processes::volume_of;
 
@@ -91,17 +91,33 @@ impl DefinitionReads {
     /// Starts a new read on its own thread.
     pub(super) fn start(&mut self) {
         let (sender, receiver) = mpsc::channel();
-        let spawned = thread::Builder::new()
+        // When no thread starts, the sender is gone and the read ends at
+        // once as one that failed.
+        let _ = thread::Builder::new()
             .name("launchd definitions".into())
             .spawn(move || sender.send(read_definitions()));
-        self.newest = spawned.is_ok().then_some(receiver);
+        self.newest = Some(receiver);
     }
 
     /// The definitions of the newest read, once it has ended, and only once.
+    /// A read that ended with no result, such as one whose thread did not
+    /// start, gives definitions that are not complete.
     pub(super) fn take_finished(&mut self) -> Option<LaunchdDefinitions> {
-        let definitions = self.newest.as_ref()?.try_recv().ok()?;
+        let definitions = match self.newest.as_ref()?.try_recv() {
+            Ok(definitions) => definitions,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => unread(),
+        };
         self.newest = None;
         Some(definitions)
+    }
+}
+
+/// The definitions of a read that could not read what it was given.
+fn unread() -> LaunchdDefinitions {
+    LaunchdDefinitions {
+        services: Vec::new(),
+        skipped: 1,
     }
 }
 
@@ -109,13 +125,19 @@ impl DefinitionReads {
 /// [`USER_FOLDER`] asks launchd to listen on, in folder and file name order,
 /// and how many definitions could not be read.
 fn read_definitions() -> LaunchdDefinitions {
+    let mut definitions = LaunchdDefinitions::default();
     // /etc is a link to /private/etc.
-    let port_names = fs::canonicalize(PORT_NAMES_FILE)
+    let port_names = match fs::canonicalize(PORT_NAMES_FILE)
         .ok()
         .and_then(|path| read_limited(&path, MAX_PORT_NAMES_BYTES))
-        .map(|(_, bytes)| port_names(&String::from_utf8_lossy(&bytes)))
-        .unwrap_or_default();
-    let mut definitions = LaunchdDefinitions::default();
+    {
+        Some((_, bytes)) => port_names(&String::from_utf8_lossy(&bytes)),
+        // A port given by name cannot be found.
+        None => {
+            definitions.skipped += 1;
+            HashMap::new()
+        }
+    };
     for (folder, in_macos_folder) in FOLDERS {
         read_folder(
             Path::new(folder),
@@ -172,24 +194,27 @@ fn read_folder(
     }
     paths.sort();
     for path in paths {
-        match read_definition(&path, in_macos_folder, port_names) {
-            Some(services) => definitions.services.extend(services),
-            None => definitions.skipped += 1,
-        }
+        let found = read_definition(&path, in_macos_folder, port_names);
+        definitions.services.extend(found.services);
+        definitions.skipped += found.skipped;
     }
 }
 
-/// The ports the definition at `path` asks for, or `None` when ChiBeChi
-/// cannot read it.
+/// The ports the definition at `path` asks for, and whether ChiBeChi could
+/// not read it, or a part of it.
 fn read_definition(
     path: &Path,
     in_macos_folder: bool,
     port_names: &HashMap<(String, Protocol), u16>,
-) -> Option<Vec<LaunchdService>> {
+) -> LaunchdDefinitions {
     // launchd follows a link, such as one from /System/Library into the
     // Safari cryptex, so ChiBeChi reads the file it leads to.
-    let real_path = fs::canonicalize(path).ok()?;
-    let (file, bytes) = read_limited(&real_path, MAX_DEFINITION_BYTES)?;
+    let Ok(real_path) = fs::canonicalize(path) else {
+        return unread();
+    };
+    let Some((file, bytes)) = read_limited(&real_path, MAX_DEFINITION_BYTES) else {
+        return unread();
+    };
     // The same volume rule as for a System Process (#7), read from the open
     // file.
     let volume = volume_of(&file, &real_path.to_string_lossy());
@@ -218,42 +243,51 @@ fn read_limited(path: &Path, limit: u64) -> Option<(File, Vec<u8>)> {
     (bytes.len() as u64 <= limit).then_some((file, bytes))
 }
 
-/// The ports the definition in `bytes` asks launchd to listen on, or `None`
-/// when ChiBeChi cannot tell: the definition is damaged, passes a parse
-/// limit, or asks for sockets under a label ChiBeChi cannot show.
+/// The ports the definition in `bytes` asks launchd to listen on, and
+/// whether ChiBeChi could not read all of it: the definition is damaged,
+/// passes a parse limit, asks for sockets under a label ChiBeChi cannot
+/// show, or has a socket ChiBeChi does not understand. The ports it did
+/// understand stay.
 fn services_in(
     bytes: &[u8],
     ships_with_macos: bool,
     port_names: &HashMap<(String, Protocol), u16>,
-) -> Option<Vec<LaunchdService>> {
-    let Value::Dictionary(definition) = parse_limited(bytes)? else {
-        return None;
+) -> LaunchdDefinitions {
+    let Some(Value::Dictionary(definition)) = parse_limited(bytes) else {
+        return unread();
     };
     let Some(sockets) = definition.get("Sockets") else {
-        return Some(Vec::new());
+        return LaunchdDefinitions::default();
     };
-    let sockets = sockets.as_dictionary()?;
     let label = definition
         .get("Label")
         .and_then(Value::as_string)
-        .filter(|label| is_plain_label(label))?;
+        .filter(|label| is_plain_label(label));
+    let (Some(sockets), Some(label)) = (sockets.as_dictionary(), label) else {
+        return unread();
+    };
+    let mut found = LaunchdDefinitions::default();
     // Each entry is one socket, or a list of them.
-    let services = sockets
-        .values()
-        .flat_map(|entry| match entry {
-            Value::Dictionary(socket) => vec![socket],
-            Value::Array(list) => list.iter().filter_map(Value::as_dictionary).collect(),
-            _ => Vec::new(),
-        })
-        .filter_map(|socket| port(socket, port_names))
-        .map(|(port, protocol)| LaunchdService {
-            label: label.to_owned(),
-            port,
-            protocol,
-            ships_with_macos,
-        })
-        .collect();
-    Some(services)
+    for entry in sockets.values() {
+        let list = match entry {
+            Value::Array(list) => list.as_slice(),
+            socket => std::slice::from_ref(socket),
+        };
+        for socket in list {
+            match port(socket, port_names) {
+                SocketPort::Listener(port, protocol) => found.services.push(LaunchdService {
+                    label: label.to_owned(),
+                    port,
+                    protocol,
+                    ships_with_macos,
+                }),
+                SocketPort::NotListener => {}
+                // The definition counts once, however many such sockets.
+                SocketPort::Unknown => found.skipped = 1,
+            }
+        }
+    }
+    found
 }
 
 /// The property list in `bytes`, or `None` when it is damaged or passes
@@ -307,34 +341,71 @@ fn is_plain_label(label: &str) -> bool {
         && label.bytes().all(|byte| byte.is_ascii_graphic())
 }
 
-/// The TCP or UDP port a socket of a definition listens on, or `None` for
-/// a Unix domain socket, a socket that connects out instead of listening,
-/// or one ChiBeChi cannot read.
-fn port(
-    socket: &Dictionary,
-    port_names: &HashMap<(String, Protocol), u16>,
-) -> Option<(u16, Protocol)> {
-    let text = |key: &str| socket.get(key).and_then(Value::as_string);
-    if socket.contains_key("SockPathName") || text("SockFamily") == Some("Unix") {
-        return None;
-    }
-    if socket.get("SockPassive").and_then(Value::as_boolean) == Some(false) {
-        return None;
-    }
-    let protocol = match (text("SockType"), text("SockProtocol")) {
-        (Some("dgram"), _) | (None, Some("UDP")) => Protocol::Udp,
-        (Some("stream") | None, _) => TCP,
-        _ => return None,
+/// What one socket of a definition is.
+#[derive(Debug, PartialEq)]
+enum SocketPort {
+    /// A TCP or UDP port launchd listens on.
+    Listener(u16, Protocol),
+    /// A socket on no TCP or UDP port launchd listens on: a Unix domain
+    /// socket, or one that connects out.
+    NotListener,
+    /// A socket ChiBeChi does not understand, which could listen on any
+    /// port.
+    Unknown,
+}
+
+/// What the socket entry `socket` of a definition is. launchd reads the
+/// words of `SockFamily`, `SockType` and `SockProtocol` in any case.
+fn port(socket: &Value, port_names: &HashMap<(String, Protocol), u16>) -> SocketPort {
+    let Some(socket) = socket.as_dictionary() else {
+        return SocketPort::Unknown;
     };
-    let port = match socket.get("SockServiceName")? {
-        Value::String(name) => match name.parse() {
-            Ok(number) => number,
-            Err(_) => *port_names.get(&(name.clone(), protocol))?,
+    let word = |key: &str| match socket.get(key) {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.to_ascii_lowercase())),
+        Some(_) => Err(()),
+    };
+    let (Ok(family), Ok(kind), Ok(protocol)) =
+        (word("SockFamily"), word("SockType"), word("SockProtocol"))
+    else {
+        return SocketPort::Unknown;
+    };
+    // SecureSocketWithKey asks for a Unix domain socket at a path launchd
+    // picks, such as ssh-agent's.
+    if socket.contains_key("SockPathName")
+        || socket.contains_key("SecureSocketWithKey")
+        || family.as_deref() == Some("unix")
+    {
+        return SocketPort::NotListener;
+    }
+    if !matches!(family.as_deref(), None | Some("ipv4" | "ipv6" | "ipv4v6")) {
+        return SocketPort::Unknown;
+    }
+    match socket.get("SockPassive") {
+        None | Some(Value::Boolean(true)) => {}
+        Some(Value::Boolean(false)) => return SocketPort::NotListener,
+        Some(_) => return SocketPort::Unknown,
+    }
+    let protocol = match (kind.as_deref(), protocol.as_deref()) {
+        (Some("dgram"), None | Some("udp")) | (None, Some("udp")) => Protocol::Udp,
+        (Some("stream") | None, None | Some("tcp")) => TCP,
+        _ => return SocketPort::Unknown,
+    };
+    let port = match socket.get("SockServiceName") {
+        Some(Value::String(name)) => match name.parse::<u16>() {
+            Ok(number) => Some(number),
+            Err(_) => port_names.get(&(name.clone(), protocol)).copied(),
         },
-        Value::Integer(number) => u16::try_from(number.as_unsigned()?).ok()?,
-        _ => return None,
+        Some(Value::Integer(number)) => number
+            .as_unsigned()
+            .and_then(|number| u16::try_from(number).ok()),
+        _ => None,
     };
-    (port != 0).then_some((port, protocol))
+    match port {
+        Some(port) if port != 0 => SocketPort::Listener(port, protocol),
+        // No port, port 0 (any free port), or a name ChiBeChi cannot find.
+        _ => SocketPort::Unknown,
+    }
 }
 
 /// The port of each name and alias in a port name list (`/etc/services`):
@@ -396,9 +467,17 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
         .into_bytes()
     }
 
-    fn ports_of(bytes: &[u8]) -> Vec<(String, u16, Protocol)> {
+    /// What ChiBeChi reads in the definition `bytes`, from macOS.
+    fn read(bytes: &[u8]) -> LaunchdDefinitions {
         services_in(bytes, true, &port_names(PORT_NAMES))
-            .expect("a definition ChiBeChi can read")
+    }
+
+    /// The ports of a definition ChiBeChi reads in full.
+    fn ports_of(bytes: &[u8]) -> Vec<(String, u16, Protocol)> {
+        let found = read(bytes);
+        assert_eq!(found.skipped, 0, "{}", String::from_utf8_lossy(bytes));
+        found
+            .services
             .into_iter()
             .map(|service| (service.label, service.port, service.protocol))
             .collect()
@@ -466,19 +545,78 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
     }
 
     #[test]
-    fn unix_sockets_outgoing_sockets_and_unknown_names_are_left_out() {
+    fn unix_and_outgoing_sockets_listen_on_no_port() {
         let bytes = definition(
             "com.example.tool",
             "<key>unix</key><dict><key>SockPathName</key><string>/var/run/tool</string></dict>\
+             <key>family</key><dict><key>SockFamily</key><string>unix</string></dict>\
+             <key>secure</key><dict><key>SecureSocketWithKey</key><string>SSH_AUTH_SOCK</string></dict>\
              <key>out</key><dict><key>SockServiceName</key><string>ssh</string>\
-             <key>SockPassive</key><false/></dict>\
-             <key>unknown</key><dict><key>SockServiceName</key><string>no-such-name</string></dict>\
-             <key>zero</key><dict><key>SockServiceName</key><string>0</string></dict>\
-             <key>odd</key><dict><key>SockServiceName</key><string>ssh</string>\
-             <key>SockType</key><string>seqpacket</string></dict>",
+             <key>SockPassive</key><false/></dict>",
         );
 
         assert!(ports_of(&bytes).is_empty());
+    }
+
+    #[test]
+    fn a_socket_chibechi_does_not_understand_leaves_the_definition_incomplete() {
+        let understood =
+            "<key>ok</key><dict><key>SockServiceName</key><string>1640</string></dict>";
+        for socket in [
+            "<key>s</key><dict><key>SockServiceName</key><string>no-such-name</string></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><string>0</string></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><integer>70000</integer></dict>",
+            "<key>s</key><dict><key>SockType</key><string>stream</string></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockType</key><string>seqpacket</string></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockType</key><string>stream</string>\
+             <key>SockProtocol</key><string>UDP</string></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockFamily</key><string>AppleTalk</string></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockType</key><integer>1</integer></dict>",
+            "<key>s</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockPassive</key><string>no</string></dict>",
+            "<key>s</key><string>ssh</string>",
+            "<key>s</key><array><string>ssh</string></array>",
+        ] {
+            let found = read(&definition(
+                "com.example.tool",
+                &format!("{understood}{socket}"),
+            ));
+
+            assert_eq!(found.skipped, 1, "{socket}");
+            // The socket it did understand still counts.
+            assert_eq!(found.services.len(), 1, "{socket}");
+            assert_eq!(found.services[0].port, 1640);
+        }
+    }
+
+    #[test]
+    fn socket_words_are_read_in_any_case_like_launchd_does() {
+        let bytes = definition(
+            "com.example.tool",
+            "<key>a</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockType</key><string>DGRAM</string>\
+             <key>SockFamily</key><string>ipv4</string></dict>\
+             <key>b</key><dict><key>SockServiceName</key><string>1640</string>\
+             <key>SockType</key><string>Stream</string>\
+             <key>SockProtocol</key><string>tcp</string></dict>\
+             <key>c</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>SockFamily</key><string>UNIX</string></dict>",
+        );
+
+        let mut ports = ports_of(&bytes);
+        ports.sort_by_key(|(_, port, _)| *port);
+
+        assert_eq!(
+            ports,
+            [
+                ("com.example.tool".into(), 22, Protocol::Udp),
+                ("com.example.tool".into(), 1640, TCP),
+            ]
+        );
     }
 
     #[test]
@@ -493,12 +631,25 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
             definition(&"a".repeat(MAX_LABEL_CHARS + 1), sockets),
         ] {
             assert_eq!(
-                services_in(&bytes, true, &port_names(PORT_NAMES)),
-                None,
+                read(&bytes),
+                unread(),
                 "{}",
                 String::from_utf8_lossy(&bytes)
             );
         }
+    }
+
+    #[test]
+    fn a_read_that_ends_with_no_result_is_not_complete() {
+        // As when its thread did not start, or stopped early.
+        let (sender, receiver) = mpsc::channel();
+        drop(sender);
+        let mut reads = DefinitionReads {
+            newest: Some(receiver),
+        };
+
+        assert_eq!(reads.take_finished(), Some(unread()));
+        assert_eq!(reads.take_finished(), None);
     }
 
     #[test]
@@ -535,14 +686,12 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
             dictionary.insert("Padding".into(), Value::Array(vec![big.clone(); copies]));
             binary(&value)
         };
-        let names = port_names(PORT_NAMES);
-
         // 2 copies stay within the limits.
-        assert!(services_in(&with_copies(2), true, &names).is_some());
+        assert_eq!(read(&with_copies(2)).skipped, 0);
         // 200 copies would expand to 12.5 MiB from a file of about 64 KiB.
         let bomb = with_copies(200);
         assert!(bomb.len() as u64 <= MAX_DEFINITION_BYTES);
-        assert_eq!(services_in(&bomb, true, &names), None);
+        assert_eq!(read(&bomb), unread());
     }
 
     #[test]

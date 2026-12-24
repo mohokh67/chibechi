@@ -17,8 +17,9 @@ pub struct LaunchdDefinitions {
     /// Every port a definition asks launchd to listen on.
     pub services: Vec<LaunchdService>,
     /// How many definitions, or folders of them, the Platform could not
-    /// read (unreadable, too big, damaged). Any one of them could ask for
-    /// the same port as a definition that was read.
+    /// read in full (unreadable, too big, damaged, or with a socket it does
+    /// not understand). Any one of them could ask for the same port as a
+    /// definition that was read.
     pub skipped: usize,
 }
 

@@ -527,8 +527,9 @@ impl Row {
                 Cell::Text(String::from("Every address"))
             }
             (PortColumn::Address, Row::Listening(port)) => Cell::Text(port.address.to_string()),
-            (PortColumn::RemoteAddress, Row::Connection(connection)) => Cell::Shortened {
-                text: connection.remote_text(),
+            (PortColumn::RemoteAddress, Row::Connection(connection)) => Cell::Remote {
+                address: connection.remote.to_string(),
+                host_name: connection.remote_host_name_text(),
                 full: connection.remote_full_text(),
             },
             (PortColumn::Exposure, Row::Listening(port)) => Cell::Exposure(port.exposure),
@@ -573,9 +574,12 @@ enum Cell {
     Text(String),
     /// Text in a softer color, for an owner the row does not have.
     Muted(String),
-    /// Text shortened to fit, with the whole text in its tooltip.
-    Shortened {
-        text: String,
+    /// The remote address, which is never cut, then the host name its owner
+    /// picked, cut from its start so its domain stays. The tooltip has the
+    /// whole text.
+    Remote {
+        address: String,
+        host_name: Option<String>,
         full: String,
     },
     Unavailable(Unavailable),
@@ -586,9 +590,7 @@ impl Cell {
     /// The cell as a screen reader reads it.
     fn label(&self) -> String {
         match self {
-            Cell::Text(text) | Cell::Muted(text) | Cell::Shortened { full: text, .. } => {
-                text.clone()
-            }
+            Cell::Text(text) | Cell::Muted(text) | Cell::Remote { full: text, .. } => text.clone(),
             Cell::Unavailable(reason) => reason.text(),
             Cell::Exposure(exposure) => exposure.name().into(),
         }
@@ -777,10 +779,27 @@ impl TableDelegate for PortsTable {
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
                 .into_any_element(),
-            Cell::Shortened { text, full } => div()
-                .id(("shortened", row_ix))
-                .truncate()
-                .child(text)
+            Cell::Remote {
+                address,
+                host_name,
+                full,
+            } => div()
+                .id(("remote", row_ix))
+                .flex()
+                .gap_1()
+                .overflow_hidden()
+                .child(div().flex_shrink_0().whitespace_nowrap().child(address))
+                .when_some(host_name, |cell, name| {
+                    cell.child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis_start()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(name),
+                    )
+                })
                 .tooltip(plain_words_tooltip(full))
                 .into_any_element(),
             // Too long for a cell: the reason is in the tooltip.

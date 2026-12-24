@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
-use crate::ports::{launchd_listening_ports, remote_addresses};
+use crate::ports::{launchd_listening_sockets, remote_addresses};
 use crate::{
     ActionError, LaunchdDefinitions, Platform, Ports, Process, ProcessAction, Protocol, Sample,
-    Socket, Subject, Timestamp, Unavailable, Value,
+    Socket, SocketId, Subject, Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -77,11 +77,15 @@ pub struct Monitor<P> {
     sockets: Value<Vec<Socket>>,
     /// Whether Samples read the socket list.
     watching_ports: bool,
-    /// launchd's service definitions, as the newest read found them.
+    /// launchd's service definitions, as the newest read that ended found
+    /// them.
     launchd_definitions: LaunchdDefinitions,
+    /// Whether a newer read of the definitions runs. Until it ends, the
+    /// definitions above may miss a port launchd holds.
+    reading_launchd_definitions: bool,
     /// The Listening Ports launchd held in the newest watched Sample, to
     /// see a new one appear.
-    launchd_ports: HashSet<(u16, Protocol)>,
+    launchd_sockets: HashSet<(SocketId, Protocol, SocketAddr)>,
     /// Whether the user turned host-name lookup (reverse DNS) on.
     looks_up_host_names: bool,
     /// The host names of the newest Sample's remote addresses that the
@@ -100,7 +104,8 @@ impl<P: Platform> Monitor<P> {
             sockets: Value::Unavailable(Unavailable::NeedsEarlierSample),
             watching_ports: false,
             launchd_definitions: LaunchdDefinitions::default(),
-            launchd_ports: HashSet::new(),
+            reading_launchd_definitions: false,
+            launchd_sockets: HashSet::new(),
             looks_up_host_names: false,
             host_names: HashMap::new(),
             last_action: None,
@@ -129,19 +134,21 @@ impl<P: Platform> Monitor<P> {
     }
 
     /// Asks the Platform to read launchd's service definitions again when
-    /// launchd holds a Listening Port it did not hold in the last watched
-    /// Sample: a definition may have come since the last read. Takes the
-    /// definitions of a read that ended.
+    /// launchd holds a Listening Port (a socket, on any address) it did not
+    /// hold in the last watched Sample: a definition may have come since the
+    /// last read. Takes the definitions of a read that ended.
     fn follow_launchd_ports(&mut self) {
         if let Value::Available(sockets) = &self.sockets {
-            let held: HashSet<(u16, Protocol)> = launchd_listening_ports(sockets).collect();
-            if !held.is_subset(&self.launchd_ports) {
+            let held: HashSet<_> = launchd_listening_sockets(sockets).collect();
+            if !held.is_subset(&self.launchd_sockets) {
                 self.platform.read_launchd_definitions();
+                self.reading_launchd_definitions = true;
             }
-            self.launchd_ports = held;
+            self.launchd_sockets = held;
         }
         if let Some(definitions) = self.platform.new_launchd_definitions() {
             self.launchd_definitions = definitions;
+            self.reading_launchd_definitions = false;
         }
     }
 
@@ -187,6 +194,7 @@ impl<P: Platform> Monitor<P> {
                     sockets,
                     processes,
                     &self.launchd_definitions,
+                    !self.reading_launchd_definitions,
                     &self.host_names,
                 ))
             }
@@ -204,8 +212,9 @@ impl<P: Platform> Monitor<P> {
         self.watching_ports = watch;
         if !watch {
             self.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
-            self.launchd_ports.clear();
+            self.launchd_sockets.clear();
             self.launchd_definitions = LaunchdDefinitions::default();
+            self.reading_launchd_definitions = false;
             self.host_names.clear();
         }
     }

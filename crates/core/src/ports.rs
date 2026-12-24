@@ -343,23 +343,20 @@ impl Connection {
         !self.owner.is_launchd() && self.owner.is_known_system_process()
     }
 
-    /// The other end as a table cell shows it: the address and port first,
-    /// then the host name when there is one, such as "8.8.8.8:443
-    /// (dns.google)". Whoever controls an address picks its name, so the
-    /// name never comes first, loses control and direction characters, and
-    /// a long one is cut from the left, keeping the domain at its end.
-    pub fn remote_text(&self) -> String {
-        match self.remote_host_name_text() {
-            Some(name) => format!("{} ({})", self.remote, shorten_from_left(&name)),
-            None => self.remote.to_string(),
-        }
+    /// The host name as a table cell shows it, after the address and in an
+    /// element of its own. Whoever controls an address picks its name, so
+    /// it loses control and direction characters, and a long one is cut
+    /// from the left, keeping the domain at its end: "…attacker.example".
+    pub fn remote_host_name_text(&self) -> Option<String> {
+        self.clean_remote_host_name()
+            .map(|name| shorten_from_left(&name))
     }
 
-    /// The address and port with the whole host name, cleaned the same way,
-    /// for a tooltip. The same as [`Connection::remote_text`] for a short
-    /// name.
+    /// The address and port, then the whole cleaned host name when there is
+    /// one, such as "8.8.8.8:443 (dns.google)": the tooltip of the cell and
+    /// what a screen reader reads.
     pub fn remote_full_text(&self) -> String {
-        match self.remote_host_name_text() {
+        match self.clean_remote_host_name() {
             Some(name) => format!("{} ({name})", self.remote),
             None => self.remote.to_string(),
         }
@@ -367,7 +364,7 @@ impl Connection {
 
     /// The host name without control or direction characters, or `None`
     /// when none is left.
-    fn remote_host_name_text(&self) -> Option<String> {
+    fn clean_remote_host_name(&self) -> Option<String> {
         let name: String = self
             .remote_host_name
             .as_deref()?
@@ -397,8 +394,9 @@ pub struct Ports {
     pub listening_ports: Vec<ListeningPort>,
     /// Every Connection, grouped by owner.
     pub connections: Vec<Connection>,
-    /// Whether the Platform skipped a launchd service definition it could
-    /// not read.
+    /// Whether launchd's service definitions may miss a port: the Platform
+    /// skipped a definition it could not read, or a newer read has not
+    /// ended yet.
     launchd_definitions_incomplete: bool,
 }
 
@@ -407,10 +405,13 @@ impl Ports {
     /// owner it has among `processes`. A Listening Port of launchd gets
     /// every service of `definitions` on its port and protocol, and a
     /// Connection the name its remote address has in `host_names`.
+    /// `definitions_current` is false while a newer read of the definitions
+    /// runs.
     pub(crate) fn of(
         sockets: &[Socket],
         processes: &[Process],
         definitions: &LaunchdDefinitions,
+        definitions_current: bool,
         host_names: &HashMap<IpAddr, String>,
     ) -> Self {
         let apps = apps(processes);
@@ -443,7 +444,7 @@ impl Ports {
         };
 
         let mut ports = Ports {
-            launchd_definitions_incomplete: !definitions.is_complete(),
+            launchd_definitions_incomplete: !(definitions_current && definitions.is_complete()),
             ..Ports::default()
         };
         for socket in sockets {
@@ -631,16 +632,17 @@ fn is_hidden_char(char: char) -> bool {
         )
 }
 
-/// The port and protocol of each Listening Port launchd holds among
-/// `sockets`.
-pub(crate) fn launchd_listening_ports(
+/// Each Listening Port launchd holds among `sockets`, by its socket id,
+/// protocol and full local address, so a new socket on a port launchd
+/// already listens on counts as new too.
+pub(crate) fn launchd_listening_sockets(
     sockets: &[Socket],
-) -> impl Iterator<Item = (u16, Protocol)> + '_ {
+) -> impl Iterator<Item = (SocketId, Protocol, SocketAddr)> + '_ {
     sockets
         .iter()
         .filter(|socket| socket.owner_pid == LAUNCHD_PID)
         .filter(|socket| matches!(socket.kind(), Some(Kind::Listening)))
-        .map(|socket| (socket.local.port(), socket.protocol))
+        .map(|socket| (socket.id, socket.protocol, socket.local))
 }
 
 /// The remote address of each Connection among `sockets`: the addresses
