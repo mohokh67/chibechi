@@ -4,20 +4,21 @@
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version, the
 //! executable path and GPU use for every Process; resource usage and task
-//! info (CPU time, memory, disk I/O, threads) only for the user's own
-//! Processes. For a Process of another user those calls fail with EPERM, so
-//! ChiBeChi asks the Helper, which reads them as root. A value the Helper
-//! does not give (such as disk I/O) stays "needs the Helper" (Limited Mode,
-//! ADR 0002).
+//! info (CPU time, memory, disk I/O, threads), the responsible Process and
+//! the start time only for the user's own Processes. For a Process of
+//! another user those calls fail with EPERM, so ChiBeChi asks the Helper,
+//! which reads usage as root. A value the Helper does not give (such as disk
+//! I/O, the responsible Process or the start time) stays "needs the Helper"
+//! (Limited Mode, ADR 0002).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
 use std::mem::{self, size_of};
 use std::path::Path;
 use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chibechi_core::{Process, Unavailable, Value};
+use chibechi_core::{Process, Timestamp, Unavailable, Value};
 use chibechi_helper::Client;
 use chibechi_helper::libproc::{
     DiskTotals, Usage, os_error, pid_info, read_usage_and_disk, short_info,
@@ -78,6 +79,10 @@ struct Program {
     pid_version: Option<u32>,
     name: String,
     path: Value<String>,
+    /// macOS sets it when the Process starts, so it is read once too.
+    responsible_pid: Value<u32>,
+    /// The same for the whole life of the Process, so it is read once too.
+    started_at: Value<Timestamp>,
 }
 
 /// A running Process, with what macOS gives this app about it.
@@ -227,6 +232,9 @@ impl ProcessReader {
                 user: self.user_name(info.pbsi_uid),
                 path: program.path.clone(),
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
+                parent_pid: Value::Available(info.pbsi_ppid),
+                responsible_pid: program.responsible_pid.clone(),
+                started_at: program.started_at.clone(),
                 cpu_percent,
                 memory_bytes,
                 gpu_percent: gpu_times.percent(pid),
@@ -324,6 +332,8 @@ impl Program {
             pid_version: None,
             name,
             path,
+            responsible_pid: responsible_pid(pid),
+            started_at: start_time(pid),
         }
     }
 }
@@ -348,7 +358,7 @@ struct UniqueIdentifierInfo {
 
 /// The PID version: macOS changes it when it gives the PID to a new Process,
 /// and when the Process runs another program (`exec`).
-fn pid_version(pid: u32) -> Value<u32> {
+pub(super) fn pid_version(pid: u32) -> Value<u32> {
     // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
     let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
     match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
@@ -370,6 +380,38 @@ fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
             Value::Unavailable(reason)
         }
         _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
+    }
+}
+
+unsafe extern "C" {
+    /// The PID of the Process that macOS holds responsible for `pid`, or -1
+    /// with `errno` set. Private, in libSystem; Activity Monitor uses it too.
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+/// The PID of the Process that macOS holds responsible for `pid`: the App
+/// that started it or asked for it, or `pid` itself.
+fn responsible_pid(pid: u32) -> Value<u32> {
+    // SAFETY: no preconditions; it only reads the PID.
+    let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid as libc::pid_t) };
+    match u32::try_from(responsible) {
+        Ok(responsible) => Value::Available(responsible),
+        Err(_) => Value::Unavailable(os_error("responsibility_get_pid_responsible_for_pid")),
+    }
+}
+
+/// When the Process started. `exec` keeps it, unlike the PID version
+/// (checked on macOS 27.3).
+fn start_time(pid: u32) -> Value<Timestamp> {
+    // SAFETY: all zeros is a valid `proc_bsdinfo`.
+    let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+    match pid_info(pid, libc::PROC_PIDTBSDINFO, &mut info) {
+        Ok(()) => Value::Available(Timestamp::from(
+            UNIX_EPOCH
+                + Duration::from_secs(info.pbi_start_tvsec)
+                + Duration::from_micros(info.pbi_start_tvusec),
+        )),
+        Err(reason) => Value::Unavailable(reason),
     }
 }
 

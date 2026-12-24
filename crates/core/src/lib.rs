@@ -3,6 +3,7 @@
 //! macOS comes in through a [`Platform`].
 
 mod action;
+mod app;
 mod cpu;
 mod disk;
 mod gpu;
@@ -12,6 +13,7 @@ mod monitor;
 mod network;
 mod platform;
 mod process;
+mod process_view;
 mod sample;
 mod sensor;
 mod settings;
@@ -21,8 +23,9 @@ mod wifi;
 
 pub use action::{
     ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, ActionTarget,
-    Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action,
+    Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action, check_app_action,
 };
+pub use app::{App, Subject, apps};
 pub use cpu::{
     CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
@@ -41,6 +44,7 @@ pub use platform::{FakePlatform, Platform};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
 };
+pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };

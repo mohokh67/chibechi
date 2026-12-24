@@ -94,6 +94,10 @@ impl Platform for MacPlatform {
         actions::run(target, action)
     }
 
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
+        actions::quit_app(target)
+    }
+
     fn watch_wifi(&mut self, watch: bool) {
         self.network.watch_wifi(watch);
     }

@@ -4,10 +4,12 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget};
+use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
 use crate::network::NetworkTotals;
 use crate::wifi::WiFiState;
-use crate::{ActionError, Platform, Process, ProcessAction, Sample, Timestamp, Unavailable, Value};
+use crate::{
+    ActionError, Platform, Process, ProcessAction, Sample, Subject, Timestamp, Unavailable, Value,
+};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -125,18 +127,26 @@ impl<P: Platform> Monitor<P> {
     /// confirmed it, when [`check_action`](crate::check_action) asked for
     /// that). Returns its result, which [`Monitor::last_action`] keeps.
     ///
-    /// Nothing is sent when the Process has no PID version, because its PID
-    /// alone could name another Process.
+    /// An action on an App goes to each of its Processes, except Quit, which
+    /// asks the App itself to quit the way Cmd-Q does. Nothing is sent to a
+    /// Process that has no PID version, because its PID alone could name
+    /// another Process.
     pub fn run_action(&mut self, request: ActionRequest) -> &ActionReport {
         let action = request.action();
-        let result = match ActionTarget::of(request.process()) {
-            None => ActionResult::Failed(ActionError::Unidentified),
-            Some(target) => match self.platform.run_action(target, action) {
-                Ok(()) if action == ProcessAction::Quit => ActionResult::Waiting,
-                Ok(()) => ActionResult::Done,
-                Err(error) => ActionResult::Failed(error),
-            },
-        };
+        let quit_app =
+            action == ProcessAction::Quit && matches!(request.subject(), Subject::App(_));
+        let outcomes: Vec<Result<(), ActionError>> = targets(request.subject(), action)
+            .into_iter()
+            .map(|process| {
+                let target = ActionTarget::of(process).ok_or(ActionError::Unidentified)?;
+                if quit_app {
+                    self.platform.quit_app(target)
+                } else {
+                    self.platform.run_action(target, action)
+                }
+            })
+            .collect();
+        let result = ActionResult::of(action, &outcomes);
         let sent_at = self.live.back().map(|sample| sample.timestamp);
         self.last_action
             .insert(ActionReport::new(request, result, sent_at))

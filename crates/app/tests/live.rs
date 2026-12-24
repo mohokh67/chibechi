@@ -3,16 +3,18 @@
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, BatteryDetail, ClusterKind, CpuDetail, DiskMetric,
+    ActionCheck, ActionError, ActionResult, App, BatteryDetail, ClusterKind, CpuDetail, DiskMetric,
     GpuMetric, InterfaceKind, LocationPermission, MemoryMetric, Monitor, NetworkName, NetworkSpeed,
-    NetworkTotal, Point, Process, ProcessAction, Sensor, Signal, TimeRange, Unavailable, Value,
-    check_action,
+    NetworkTotal, Point, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, Sensor,
+    Signal, SortOrder, Subject, TableRow, TimeRange, Unavailable, Value, apps, check_action,
+    check_app_action, process_table,
 };
 
 #[test]
@@ -494,6 +496,156 @@ fn a_process_action_never_reaches_a_process_once_it_runs_another_program() {
     assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
 }
 
+/// The row of the Process with `pid`, at any depth of `rows`.
+fn find_row(rows: &[TableRow], pid: u32) -> Option<&TableRow> {
+    rows.iter().find_map(|row| match &row.subject {
+        Subject::Process(process) if process.pid == pid => Some(row),
+        _ => find_row(&row.children, pid),
+    })
+}
+
+#[test]
+fn a_child_process_is_under_this_test_in_the_tree_and_keeps_its_start_time() {
+    // The child waits for a line, then runs another program in the same PID.
+    let mut child = Child::start(
+        Command::new("/bin/sh")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let shell = wait_for(&mut monitor, pid, |_| true);
+    let processes = monitor.processes().unwrap();
+    let own = processes
+        .iter()
+        .find(|process| process.pid == std::process::id())
+        .unwrap();
+
+    assert_eq!(shell.parent_pid, Value::Available(std::process::id()));
+    // A child belongs to the same App as the Process that started it.
+    assert!(own.responsible_pid.available().is_some());
+    assert_eq!(shell.responsible_pid, own.responsible_pid);
+    let started = *shell.started_at.available().expect("a child's start time");
+    assert!(*own.started_at.available().expect("own start time") <= started);
+
+    let by_pid = ProcessSort {
+        column: ProcessColumn::Pid,
+        order: SortOrder::Ascending,
+    };
+    let rows = process_table(processes, ProcessView::Tree, &pid.to_string(), by_pid);
+    let own_row = find_row(&rows, std::process::id()).expect("this test leads to its child");
+    assert!(find_row(&own_row.children, pid).is_some());
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let sleep = wait_for(&mut monitor, pid, |process| process.name == "sleep");
+    assert_ne!(sleep.pid_version, shell.pid_version);
+    assert_eq!(sleep.started_at, shell.started_at);
+}
+
+/// An App this test builds and opens: an AppleScript App that stays open
+/// until it is asked to quit, and then leaves a file named `quit-asked` in
+/// its folder. A signal ends it without that file. Dropping it ends it, even
+/// when a test fails half way, and deletes it.
+struct TestApp {
+    folder: PathBuf,
+    bundle_path: String,
+}
+
+impl TestApp {
+    fn open(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("chibechi-live-app-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The path macOS gives, without links such as /var to /private/var.
+        let folder = folder.canonicalize().unwrap();
+        let bundle = folder.join(format!("{name}.app"));
+        let touch = format!(
+            "do shell script \"touch \" & quoted form of \"{}\"",
+            folder.join("quit-asked").display()
+        );
+        let built = Command::new("/usr/bin/osacompile")
+            .arg("-s")
+            .arg("-o")
+            .arg(&bundle)
+            .args(["-e", "on idle", "-e", "return 1", "-e", "end idle"])
+            .args([
+                "-e",
+                "on quit",
+                "-e",
+                &touch,
+                "-e",
+                "continue quit",
+                "-e",
+                "end quit",
+            ])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let opened = Command::new("/usr/bin/open")
+            .args(["-g", "-n"])
+            .arg(&bundle)
+            .status()
+            .unwrap();
+        assert!(opened.success());
+        Self {
+            folder,
+            bundle_path: bundle.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Takes Samples until the App runs, and returns it as the newest Sample
+    /// shows it.
+    fn wait_until_it_runs(&self, monitor: &mut Monitor<MacPlatform>) -> App {
+        for _ in 0..250 {
+            monitor.take_sample();
+            let found = apps(monitor.processes().unwrap())
+                .into_iter()
+                .find(|app| app.bundle_path == self.bundle_path);
+            if let Some(app) = found {
+                return app;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{} never ran", self.bundle_path);
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        // Only this test's App runs from this folder.
+        let _ = Command::new("/usr/bin/pkill")
+            .args(["-KILL", "-f"])
+            .arg(&self.bundle_path)
+            .status();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn quit_on_an_app_asks_it_to_quit_like_cmd_q() {
+    let test_app = TestApp::open("ChiBeChi Quit Test");
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let app = test_app.wait_until_it_runs(&mut monitor);
+    assert_eq!(app.name, "ChiBeChi Quit Test");
+
+    let ActionCheck::RunsNow(request) = check_app_action(&app, ProcessAction::Quit) else {
+        panic!("Quit on an App asks for more than a click");
+    };
+    assert_eq!(monitor.run_action(request).result, ActionResult::Waiting);
+
+    for _ in 0..250 {
+        monitor.take_sample();
+        if monitor.last_action().unwrap().result != ActionResult::Waiting {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(monitor.last_action().unwrap().result, ActionResult::Done);
+    assert!(
+        test_app.folder.join("quit-asked").exists(),
+        "the App got the request to quit, not a signal"
+    );
+}
+
 #[test]
 fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
     // macOS keeps only the first 16 characters of a program's name as its
@@ -504,7 +656,8 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     let folder = folder.canonicalize().unwrap();
     let first = folder.join("chibechi-program-first");
     let second = folder.join("chibechi-program-second");
-    std::fs::copy("/bin/sh", &first).unwrap();
+    // Not /bin/sh: it runs another shell at once, a third program in the PID.
+    std::fs::copy("/bin/bash", &first).unwrap();
     std::fs::copy("/bin/sleep", &second).unwrap();
     // macOS runs a copy of its own program only once it is signed again.
     let signed = Command::new("/usr/bin/codesign")
