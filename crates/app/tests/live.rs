@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
@@ -426,6 +426,29 @@ fn quit_on_an_app_asks_it_to_quit_like_cmd_q() {
     );
 }
 
+/// Copies the macOS program at `from` to `to` and signs the copy again,
+/// since macOS runs a copy of its own program only once it is signed again.
+fn signed_copy(from: &str, to: &Path) {
+    std::fs::copy(from, to).unwrap();
+    // While another test starts a program it just signed, macOS sometimes
+    // changes a new copy's attributes under `codesign`, which then fails
+    // with "Attribute not found". It works on another try.
+    let mut tries = 0;
+    loop {
+        let signed = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(to)
+            .output()
+            .unwrap();
+        tries += 1;
+        if signed.status.success() {
+            return;
+        }
+        assert!(tries < 5, "{signed:?}");
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
 #[test]
 fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
     // macOS keeps only the first 16 characters of a program's name as its
@@ -437,15 +460,8 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     let first = folder.join("chibechi-program-first");
     let second = folder.join("chibechi-program-second");
     // Not /bin/sh: it runs another shell at once, a third program in the PID.
-    std::fs::copy("/bin/bash", &first).unwrap();
-    std::fs::copy("/bin/sleep", &second).unwrap();
-    // macOS runs a copy of its own program only once it is signed again.
-    let signed = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .args([&first, &second])
-        .output()
-        .unwrap();
-    assert!(signed.status.success(), "{signed:?}");
+    signed_copy("/bin/bash", &first);
+    signed_copy("/bin/sleep", &second);
 
     let mut child = Child::start(
         Command::new(&first)
@@ -481,13 +497,7 @@ fn process_detail_of_an_own_process_shows_every_field() {
     // macOS leaves the environment of its own programs out, so the child runs
     // a copy, signed again on this Mac.
     let sleep = folder.join("chibechi-detail-sleep");
-    std::fs::copy("/bin/sleep", &sleep).unwrap();
-    let signed = Command::new("/usr/bin/codesign")
-        .args(["--force", "--sign", "-"])
-        .arg(&sleep)
-        .output()
-        .unwrap();
-    assert!(signed.status.success(), "{signed:?}");
+    signed_copy("/bin/sleep", &sleep);
     let child = Child::start(
         Command::new(&sleep)
             .arg("60")
