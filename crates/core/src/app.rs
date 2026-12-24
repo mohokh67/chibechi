@@ -63,6 +63,10 @@ impl App {
 /// One App or one Process: what a row of the Process table shows, and what a
 /// Process Action is for.
 #[derive(Debug, Clone, PartialEq)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "most rows are Processes, so boxing them would only add an allocation per row"
+)]
 pub enum Subject {
     App(App),
     Process(Process),
@@ -143,16 +147,19 @@ pub(crate) fn app_name(bundle_path: &str) -> &str {
 /// `process`, if there is one.
 ///
 /// macOS keeps the responsible PID after that Process ends, and may give
-/// the PID to a new Process. The responsible Process always started first,
-/// and macOS takes PID versions from one rising count, so a responsible
-/// Process with a higher PID version is a new Process with the old PID.
+/// the PID to a new Process. The responsible Process always started before
+/// `process`, so a Process with that PID that started later is a new one.
+/// The start time decides, not the PID version: the PID version rises again
+/// when `process` runs another program, so it could look newer than the new
+/// Process. When either start time is unknown, ChiBeChi cannot tell, so it
+/// names no responsible Process.
 fn responsible<'a>(process: &Process, by_pid: &HashMap<u32, &'a Process>) -> Option<&'a Process> {
     let pid = *process.responsible_pid.available()?;
     if pid == process.pid {
         return None;
     }
     let responsible = by_pid.get(&pid)?;
-    let started_first = responsible.pid_version.available()? < process.pid_version.available()?;
+    let started_first = responsible.started_at.available()? <= process.started_at.available()?;
     started_first.then_some(*responsible)
 }
 

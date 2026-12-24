@@ -68,6 +68,11 @@ pub struct Process {
     /// App is.
     #[serde(default)]
     pub responsible_pid: Value<u32>,
+    /// When the Process started. Unlike the PID version, it stays the same
+    /// when the Process runs another program, so it tells which of two
+    /// Processes began first.
+    #[serde(default)]
+    pub started_at: Value<Timestamp>,
     /// CPU use since the previous Sample, where 100 is one core busy all the
     /// time. A Process that uses several cores at once goes above 100.
     #[serde(default)]

@@ -22,6 +22,7 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
         responsible_pid: Value::Available(pid),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
         threads: Value::Available(threads),
@@ -32,7 +33,6 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
 /// Helper.
 fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
-    let hidden_pid = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
         pid,
         pid_version: Value::Available(pid + 100_000),
@@ -41,7 +41,8 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
-        responsible_pid: hidden_pid(),
+        responsible_pid: Value::Unavailable(Unavailable::NeedsHelper),
+        started_at: Value::Unavailable(Unavailable::NeedsHelper),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),

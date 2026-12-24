@@ -21,7 +21,8 @@ const CHROME_HELPER: &str = "/Applications/Google Chrome.app/Contents/Frameworks
 const TERMINAL: &str = "/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal";
 
 /// A Process of the current user that macOS holds responsible for itself,
-/// started by launchd.
+/// started by launchd. Processes start in PID order, at the second of their
+/// PID.
 fn process(pid: u32, path: &str) -> Process {
     let name = path.rsplit('/').next().unwrap();
     Process {
@@ -33,10 +34,15 @@ fn process(pid: u32, path: &str) -> Process {
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
         responsible_pid: Value::Available(pid),
+        started_at: second(pid.into()),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
         threads: Value::Available(2.0),
     }
+}
+
+fn second(seconds: u64) -> Value<Timestamp> {
+    Value::Available(Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)))
 }
 
 /// `process` started by the Process with PID `parent`.
@@ -61,6 +67,7 @@ fn protected(process: Process) -> Process {
     Process {
         user: "root".into(),
         responsible_pid: Value::Unavailable(Unavailable::NeedsHelper),
+        started_at: Value::Unavailable(Unavailable::NeedsHelper),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),
@@ -288,15 +295,25 @@ fn processes_with_no_app_stand_alone() {
     assert!(matches!(rows[1].subject, Subject::Process(_)));
 }
 
-#[test]
-fn a_responsible_pid_that_went_to_a_newer_process_names_no_app() {
-    // Safari asked for a web page, then ended. macOS gave Safari's PID to
-    // Chrome, which started after the web page did.
+/// Safari asked for a web page, then ended. macOS gave Safari's PID to
+/// Chrome, which started after the web page did. Then the web page ran
+/// another program, which gave it a PID version higher than Chrome's.
+fn safari_pid_reused_by_chrome() -> Vec<Process> {
     let chrome = Process {
         pid_version: Value::Available(20_000),
+        started_at: second(2_000),
         ..process(500, CHROME)
     };
-    let monitor = monitor_with(vec![vec![web_content(), chrome]]);
+    let web_content = Process {
+        pid_version: Value::Available(30_000),
+        ..web_content()
+    };
+    vec![web_content, chrome]
+}
+
+#[test]
+fn a_responsible_pid_that_went_to_a_process_that_started_later_names_no_app() {
+    let monitor = monitor_with(vec![safari_pid_reused_by_chrome()]);
 
     let rows = table(&monitor, ProcessView::ByApp, "");
 
@@ -305,6 +322,43 @@ fn a_responsible_pid_that_went_to_a_newer_process_names_no_app() {
         [
             "Google Chrome [Google Chrome]",
             "com.apple.WebKit.WebContent"
+        ]
+    );
+}
+
+#[test]
+fn an_action_on_an_app_never_reaches_a_process_of_the_app_that_had_its_pid() {
+    let mut monitor = monitor_with(vec![safari_pid_reused_by_chrome()]);
+    let app = app_row(&table(&monitor, ProcessView::ByApp, ""), "Google Chrome");
+    let ActionCheck::NeedsConfirmation(confirmation) =
+        check_app_action(&app, ProcessAction::ForceKill)
+    else {
+        panic!("Force Kill on an App runs without a confirmation");
+    };
+
+    monitor.run_action(confirmation.confirm());
+
+    assert_eq!(ran(&monitor), [(500, ProcessAction::ForceKill)]);
+}
+
+#[test]
+fn without_both_start_times_a_process_is_in_the_app_bundle_of_its_program() {
+    // macOS gave no start time for Terminal, so ChiBeChi cannot be sure that
+    // PID 700 is still the Terminal that the shell runs for.
+    let terminal = Process {
+        started_at: Value::Unavailable(Unavailable::NeedsEarlierSample),
+        ..terminal()
+    };
+    let monitor = monitor_with(vec![vec![terminal, zsh(), chrome(), chrome_helper()]]);
+
+    let rows = table(&monitor, ProcessView::ByApp, "");
+
+    assert_eq!(
+        outline(&rows),
+        [
+            "Google Chrome [Google Chrome, Google Chrome Helper]",
+            "Terminal [Terminal]",
+            "zsh",
         ]
     );
 }
