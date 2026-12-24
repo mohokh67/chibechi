@@ -192,8 +192,8 @@ fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
     BufReader::new(child.0.stdout.take().unwrap())
         .read_line(&mut running)
         .unwrap();
-    // Only now, as macOS still reads the file while the program starts, the
-    // file makes way for a symlink to launchd's.
+    // macOS still reads the file while the program starts, so only now does
+    // the file make way for a symlink to launchd's.
     std::fs::remove_file(&program).unwrap();
     std::os::unix::fs::symlink("/sbin/launchd", &program).unwrap();
 

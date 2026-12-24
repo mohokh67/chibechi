@@ -15,7 +15,7 @@ use std::path::Path;
 use std::ptr;
 use std::time::Instant;
 
-use chibechi_core::{Process, Unavailable, Value, Volume};
+use chibechi_core::{Process, SYSTEM_FOLDERS, Unavailable, Value, Volume};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -335,7 +335,7 @@ fn executable_path(pid: u32) -> Value<String> {
 }
 
 /// Where macOS mounts the Preboot volume. Its cryptexes are grafted into it,
-/// so `statfs` reports this volume for them.
+/// so `fstatfs` reports this volume for them.
 const PREBOOT: &str = "/System/Volumes/Preboot";
 
 /// The only cryptexes that ship with macOS. Their folder,
@@ -346,11 +346,6 @@ const CRYPTEXES: [&str; 2] = [
     "/System/Volumes/Preboot/Cryptexes/App/",
 ];
 
-/// The only folders of the sealed system volume that hold programs. macOS
-/// links every other top folder, such as `/Applications`, `/Library` and
-/// `/Users`, to other volumes.
-const SYSTEM_VOLUME_FOLDERS: [&str; 4] = ["/System/", "/usr/", "/bin/", "/sbin/"];
-
 /// The kind of volume that holds the program file at `path`, as
 /// [`executable_path`] gives it. The sealed system volume is the read-only
 /// one mounted on `/`; firmlinked folders such as `/usr/local` are on the
@@ -358,10 +353,7 @@ const SYSTEM_VOLUME_FOLDERS: [&str; 4] = ["/System/", "/usr/", "/bin/", "/sbin/"
 fn program_volume(path: &str) -> Value<Volume> {
     // Not opening files elsewhere also keeps a slow network volume from
     // holding up the Sample.
-    if !SYSTEM_VOLUME_FOLDERS
-        .iter()
-        .any(|folder| path.starts_with(folder))
-    {
+    if !SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
         return Value::Available(Volume::Other);
     }
     let Ok(c_path) = CString::new(path) else {

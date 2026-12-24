@@ -21,8 +21,11 @@ pub enum Volume {
     Other,
 }
 
-/// The folders where the programs that ship with macOS live.
-const SYSTEM_FOLDERS: [&str; 4] = ["/System/", "/usr/", "/bin/", "/sbin/"];
+/// The folders where the programs that ship with macOS live: the only
+/// folders of the sealed system volume that hold programs. macOS links every
+/// other top folder, such as `/Applications`, `/Library` and `/Users`, to
+/// other volumes.
+pub const SYSTEM_FOLDERS: [&str; 4] = ["/System/", "/usr/", "/bin/", "/sbin/"];
 
 /// Folders inside [`SYSTEM_FOLDERS`] that are always on the writable data
 /// volume: other programs install into `/usr/local`, and
