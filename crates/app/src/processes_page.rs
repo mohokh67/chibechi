@@ -47,6 +47,8 @@ pub struct ProcessesPage {
     table: Entity<TableState<ProcessTable>>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
+    /// Where the Processes on show come from, when not the newest Sample.
+    note: Option<SharedString>,
     _search_changed: Subscription,
     _table_changed: Subscription,
     _row_double_clicked: Subscription,
@@ -93,6 +95,7 @@ impl ProcessesPage {
             search,
             table,
             last_action: None,
+            note: None,
             _search_changed: search_changed,
             _table_changed: table_changed,
             _row_double_clicked: row_double_clicked,
@@ -110,10 +113,42 @@ impl ProcessesPage {
 
     /// Shows the Processes of the newest Sample, or why they are unavailable.
     pub fn show(&mut self, processes: Result<&[Process], Unavailable>, cx: &mut Context<Self>) {
-        let processes = processes.map(<[Process]>::to_vec);
+        let processes = processes
+            .map(<[Process]>::to_vec)
+            .map_err(|reason| reason.text().into());
+        self.set(None, processes, cx);
+    }
+
+    /// Shows the Processes History saved for one minute, and that minute
+    /// (`saved`), or why there are none.
+    pub fn show_saved(
+        &mut self,
+        saved: Result<(String, &[Process]), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match saved {
+            Ok((minute, processes)) => {
+                let note = format!(
+                    "From History: the Processes that used the most of each resource in the \
+                     minute of {minute}, with their averages over that minute."
+                );
+                self.set(Some(note.into()), Ok(processes.to_vec()), cx);
+            }
+            Err(why) => self.set(None, Err(why.into()), cx),
+        }
+    }
+
+    fn set(
+        &mut self,
+        note: Option<SharedString>,
+        processes: Result<Vec<Process>, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.note = note;
         self.table.update(cx, |table, cx| {
             update_rows(table, cx, |rows| rows.processes = processes);
         });
+        cx.notify();
     }
 
     /// Shows the result of the newest Process Action.
@@ -161,7 +196,10 @@ impl Render for ProcessesPage {
                     .accessibility_label("Processes");
                 (count, table.into_any_element())
             }
-            Err(reason) => (String::new(), div().child(reason.text()).into_any_element()),
+            Err(reason) => (
+                String::new(),
+                div().child(reason.clone()).into_any_element(),
+            ),
         };
 
         v_flex()
@@ -180,6 +218,12 @@ impl Render for ProcessesPage {
                             .child(count),
                     ),
             )
+            .children(self.note.clone().map(|note| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+            }))
             .child(
                 h_flex()
                     .justify_between()
@@ -209,8 +253,8 @@ impl Render for ProcessesPage {
 
 /// The rows of the table, and how they are arranged, searched and sorted.
 struct ProcessTable {
-    /// Every Process of the newest Sample, or why the list is unavailable.
-    processes: Result<Vec<Process>, Unavailable>,
+    /// Every Process on show, or why the list is unavailable.
+    processes: Result<Vec<Process>, SharedString>,
     view: ProcessView,
     search: String,
     sort: ProcessSort,
@@ -226,7 +270,7 @@ struct ProcessTable {
 impl Default for ProcessTable {
     fn default() -> Self {
         Self {
-            processes: Err(Unavailable::NeedsEarlierSample),
+            processes: Err(Unavailable::NeedsEarlierSample.text().into()),
             view: ProcessView::default(),
             search: String::new(),
             sort: FIRST_SORT,

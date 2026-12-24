@@ -8,7 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, Memory, Monitor, Network, Point,
-    Process, Sample, Timestamp, Unavailable, Value,
+    Process, QueryError, RANGE_POINTS, Resource, Sample, TimeRange, Timestamp, Unavailable, Value,
+    top_processes,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -411,6 +412,198 @@ fn history_stays_under_its_size_cap_by_deleting_the_oldest_minutes_first() {
         folder.disk_size() <= allowed,
         "History takes {} bytes, over its cap of {size_cap}",
         folder.disk_size()
+    );
+}
+
+/// The chart of a range from History, as the user should see it:
+/// [`RANGE_POINTS`] points `every` seconds apart from `first`, each with the
+/// value `values` gives for its index, or a gap (no Sample) where it gives
+/// none.
+fn range_points(first: u64, every: u64, values: &[(usize, Value<f64>)]) -> Vec<Point> {
+    (0..RANGE_POINTS)
+        .map(|index| {
+            let value = values
+                .iter()
+                .find(|(at, _)| *at == index)
+                .map_or(Value::Unavailable(Unavailable::NoSample), |(_, value)| {
+                    value.clone()
+                });
+            point(first + every * index as u64, value)
+        })
+        .collect()
+}
+
+#[test]
+fn the_1_hour_range_averages_every_sample_into_10_second_points() {
+    let folder = TempFolder::new("range-hour");
+    let failed = || Value::Unavailable(Unavailable::MacOsError("host_statistics failed".into()));
+    let now = 2 * 60 * MINUTE;
+    // Points start at whole multiples of 10 seconds; the last holds `now`.
+    let first = now - (RANGE_POINTS as u64 - 1) * 10;
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            // Just before the first point, so left out.
+            sample(first - 5, cpu(99.0), vec![]),
+            sample(first, cpu(10.0), vec![]),
+            sample(first + 5, cpu(30.0), vec![]),
+            // An unavailable value is left out of the average, never 0.
+            sample(
+                first + 10,
+                Value::Unavailable(Unavailable::NeedsHelper),
+                vec![],
+            ),
+            sample(first + 15, cpu(40.0), vec![]),
+            // A point with no available value keeps the reason.
+            sample(first + 20, failed(), vec![]),
+            sample(now, cpu(50.0), vec![]),
+        ],
+    );
+
+    assert_eq!(
+        monitor.total_cpu(TimeRange::OneHour).unwrap(),
+        range_points(
+            first,
+            10,
+            &[
+                (0, cpu(20.0)),
+                (1, cpu(40.0)),
+                (2, failed()),
+                (RANGE_POINTS - 1, cpu(50.0)),
+            ]
+        )
+    );
+}
+
+#[test]
+fn the_24_hour_range_averages_1_minute_averages_into_4_minute_points() {
+    let folder = TempFolder::new("range-day");
+    let now = 2 * DAY;
+    let first = now - (RANGE_POINTS as u64 - 1) * 4 * MINUTE;
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(first - MINUTE, cpu(99.0), vec![]),
+            // The first point holds two minutes: one averages 10 and 30 to
+            // 20, the other is 50.
+            sample(first, cpu(10.0), vec![]),
+            sample(first + 30, cpu(30.0), vec![]),
+            sample(first + MINUTE, cpu(50.0), vec![]),
+            sample(
+                first + 4 * MINUTE,
+                Value::Unavailable(Unavailable::NeedsHelper),
+                vec![],
+            ),
+            sample(now - MINUTE, cpu(60.0), vec![]),
+            // The minute in progress counts with its Samples so far.
+            sample(now, cpu(80.0), vec![]),
+        ],
+    );
+
+    assert_eq!(
+        monitor.total_cpu(TimeRange::TwentyFourHours).unwrap(),
+        range_points(
+            first,
+            4 * MINUTE,
+            &[
+                // Each minute counts once: (20 + 50) / 2, not the average
+                // of its three Samples.
+                (0, cpu(35.0)),
+                (1, Value::Unavailable(Unavailable::NeedsHelper)),
+                (RANGE_POINTS - 2, cpu(60.0)),
+                (RANGE_POINTS - 1, cpu(80.0)),
+            ]
+        )
+    );
+}
+
+#[test]
+fn the_30_day_range_averages_1_minute_averages_into_2_hour_points() {
+    let folder = TempFolder::new("range-month");
+    let two_hours = 120 * MINUTE;
+    let now = 31 * DAY;
+    let first = now - (RANGE_POINTS as u64 - 1) * two_hours;
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(first - MINUTE, cpu(99.0), vec![]),
+            // These Samples are past 24 hours, so only their 1-minute
+            // averages are left.
+            sample(first, cpu(10.0), vec![]),
+            sample(first + 60 * MINUTE, cpu(30.0), vec![]),
+            sample(15 * DAY, cpu(40.0), vec![]),
+            sample(now, cpu(60.0), vec![]),
+        ],
+    );
+    let fifteenth_day = ((15 * DAY - first) / two_hours) as usize;
+
+    assert_eq!(
+        monitor.total_cpu(TimeRange::ThirtyDays).unwrap(),
+        range_points(
+            first,
+            two_hours,
+            &[
+                (0, cpu(20.0)),
+                (fifteenth_day, cpu(40.0)),
+                (RANGE_POINTS - 1, cpu(60.0)),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_range_from_history_is_empty_before_the_first_sample() {
+    let folder = TempFolder::new("range-empty");
+    let monitor = Monitor::with_history(FakePlatform::new(vec![]), folder.open(HISTORY_SIZE_CAP));
+
+    assert_eq!(monitor.total_cpu(TimeRange::OneHour).unwrap(), vec![]);
+}
+
+#[test]
+fn a_moment_picked_on_a_range_shows_the_top_processes_saved_for_its_minute() {
+    let folder = TempFolder::new("range-moment");
+    // What used the CPU at 3 a.m.?
+    let three_am = 3 * 60 * MINUTE;
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(
+                three_am,
+                cpu(90.0),
+                vec![
+                    own_process(1, 5.0, 1e9),
+                    own_process(2, 80.0, 2e9),
+                    protected_process(3),
+                ],
+            ),
+            sample(
+                three_am + 30,
+                cpu(90.0),
+                vec![
+                    own_process(1, 15.0, 1e9),
+                    own_process(2, 60.0, 2e9),
+                    protected_process(3),
+                ],
+            ),
+            sample(three_am + MINUTE, cpu(5.0), vec![own_process(1, 1.0, 1e9)]),
+        ],
+    );
+    let points = monitor.total_cpu(TimeRange::OneHour).unwrap();
+    let picked = points
+        .iter()
+        .find(|point| point.timestamp == at(three_am))
+        .unwrap();
+
+    let saved = monitor.processes_at(picked.timestamp).unwrap();
+
+    let top = top_processes(&saved, Resource::Cpu, 5);
+    assert_eq!(
+        top.processes,
+        vec![&own_process(2, 70.0, 2e9), &own_process(1, 10.0, 1e9)]
+    );
+    assert_eq!(
+        Monitor::new(FakePlatform::new(vec![])).processes_at(at(three_am)),
+        Err(QueryError::NoHistory)
     );
 }
 

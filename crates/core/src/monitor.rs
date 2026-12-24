@@ -15,6 +15,11 @@ use crate::{
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
 
+/// How many points a chart of a range from History has: enough for a
+/// smooth line, few enough to draw quickly. Each point covers 10 seconds of
+/// the 1 hour range, 4 minutes of 24 hours and 2 hours of 30 days.
+pub const RANGE_POINTS: usize = 360;
+
 /// The time range a chart query covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimeRange {
@@ -23,6 +28,27 @@ pub enum TimeRange {
     OneHour,
     TwentyFourHours,
     ThirtyDays,
+}
+
+impl TimeRange {
+    /// Every range, in the order the toolbar shows them.
+    pub const ALL: [TimeRange; 4] = [
+        TimeRange::Live,
+        TimeRange::OneHour,
+        TimeRange::TwentyFourHours,
+        TimeRange::ThirtyDays,
+    ];
+
+    /// How far back the range reaches from the newest Sample.
+    pub fn span(self) -> Duration {
+        const HOUR: u64 = 60 * 60;
+        match self {
+            TimeRange::Live => LIVE_SPAN,
+            TimeRange::OneHour => Duration::from_secs(HOUR),
+            TimeRange::TwentyFourHours => Duration::from_secs(24 * HOUR),
+            TimeRange::ThirtyDays => Duration::from_secs(30 * 24 * HOUR),
+        }
+    }
 }
 
 impl fmt::Display for TimeRange {
@@ -39,8 +65,13 @@ impl fmt::Display for TimeRange {
 /// Why a chart query has no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryError {
-    /// The range needs History, which ChiBeChi does not save yet.
+    /// History does not save this metric yet, so only the Live range has it.
     NotAvailableYet(TimeRange),
+    /// The query needs History, which this Monitor does not record to,
+    /// because ChiBeChi could not open it.
+    NoHistory,
+    /// History could not be read.
+    History(HistoryError),
 }
 
 impl fmt::Display for QueryError {
@@ -48,13 +79,24 @@ impl fmt::Display for QueryError {
         match self {
             QueryError::NotAvailableYet(range) => write!(
                 f,
-                "The {range} range is not available yet. ChiBeChi shows Live data only for now."
+                "The {range} range is not available yet for this metric: \
+                 ChiBeChi does not save it to History yet."
             ),
+            QueryError::NoHistory => {
+                f.write_str("ChiBeChi could not open its History, so it shows Live data only.")
+            }
+            QueryError::History(error) => write!(f, "ChiBeChi could not read its History: {error}"),
         }
     }
 }
 
 impl std::error::Error for QueryError {}
+
+impl From<HistoryError> for QueryError {
+    fn from(error: HistoryError) -> Self {
+        QueryError::History(error)
+    }
+}
 
 /// One point of a chart series.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,9 +171,23 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    /// Total CPU load in percent over `range`, oldest point first.
+    /// Total CPU load in percent over `range`, oldest point first. Live
+    /// gives every Sample of the last minute. Another range gives
+    /// [`RANGE_POINTS`] points from History, each the average of an equal
+    /// stretch of the range; a stretch with no Sample is unavailable, never 0.
     pub fn total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, QueryError> {
-        self.series(range, |sample| sample.cpu.total_load_percent.clone())
+        match range {
+            TimeRange::Live => self.series(range, |sample| sample.cpu.total_load_percent.clone()),
+            _ => self.saved_series(range, History::total_cpu_averages),
+        }
+    }
+
+    /// The Processes History saved for the minute that holds `moment`: the
+    /// top Processes for each resource, averaged over that minute, in PID
+    /// order. Empty when History has nothing for that minute.
+    pub fn processes_at(&self, moment: Timestamp) -> Result<Vec<Process>, QueryError> {
+        let history = self.history.as_ref().ok_or(QueryError::NoHistory)?;
+        Ok(history.processes_at(moment)?)
     }
 
     /// Every Process that was running at the newest Sample, in no set order,
@@ -236,5 +292,22 @@ impl<P: Platform> Monitor<P> {
                 .collect()),
             other => Err(QueryError::NotAvailableYet(other)),
         }
+    }
+
+    /// One metric over a range from History, as [`RANGE_POINTS`] averages
+    /// that end at the newest Sample. `read` is the metric's History query
+    /// (to, every, count). Empty before the first Sample.
+    fn saved_series(
+        &self,
+        range: TimeRange,
+        read: impl FnOnce(&History, Timestamp, Duration, usize) -> Result<Vec<Point>, HistoryError>,
+    ) -> Result<Vec<Point>, QueryError> {
+        let history = self.history.as_ref().ok_or(QueryError::NoHistory)?;
+        // "Now" is the newest Sample's time, never the clock.
+        let Some(newest) = self.live.back() else {
+            return Ok(Vec::new());
+        };
+        let every = range.span() / RANGE_POINTS as u32;
+        Ok(read(history, newest.timestamp, every, RANGE_POINTS)?)
     }
 }

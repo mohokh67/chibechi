@@ -13,8 +13,9 @@ gpui_platform.workspace = true
 gpui-component.workspace = true
 core-foundation = "0.10"
 block2 = "0.6"
-# Writes clock times in the Mac's time zone. gpui-component builds it already.
-jiff = "1.1"
+# Writes clock times in the Mac's time zone, such as the chart labels of past
+# ranges. gpui-component already builds this version, so it adds nothing.
+jiff = "1.1.1"
 libc = "0.2"
 mach2 = "0.6"
 objc2 = "0.6"

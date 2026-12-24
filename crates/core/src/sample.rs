@@ -168,6 +168,12 @@ impl From<SystemTime> for Timestamp {
     }
 }
 
+impl From<Timestamp> for SystemTime {
+    fn from(timestamp: Timestamp) -> Self {
+        UNIX_EPOCH + Duration::from_millis(timestamp.0)
+    }
+}
+
 /// A metric value that macOS may not give. An unavailable value is never 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -219,6 +225,9 @@ pub enum Unavailable {
     OnCharger,
     /// macOS has not finished estimating the value yet.
     Estimating,
+    /// History has no Sample for this time: ChiBeChi was not running, or the
+    /// Mac was asleep.
+    NoSample,
 }
 
 impl fmt::Display for Unavailable {
@@ -236,6 +245,9 @@ impl fmt::Display for Unavailable {
             Unavailable::NoCharger => f.write_str("no charger is connected"),
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
             Unavailable::Estimating => f.write_str("macOS is still estimating it"),
+            Unavailable::NoSample => f.write_str(
+                "no Sample saved for this time, ChiBeChi was not running or the Mac was asleep",
+            ),
         }
     }
 }
