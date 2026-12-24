@@ -28,8 +28,10 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
     while started.elapsed() < MEASURED_FOR {
         thread::sleep(interval);
         monitor.take_sample();
-        // The query the CPU page makes for each redraw.
+        // The queries the CPU page and the mode indicator make for each
+        // redraw.
         monitor.total_cpu(TimeRange::Live).unwrap();
+        monitor.data_mode();
         samples += 1;
     }
     let cpu_used = own_cpu_time() - cpu_before;

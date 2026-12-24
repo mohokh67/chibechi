@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, Process, TimeRange, Unavailable, Value};
+use chibechi_core::{DataMode, Monitor, Process, TimeRange, Unavailable, Value};
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
@@ -85,4 +85,14 @@ fn every_running_process_appears_including_protected_processes() {
 
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn without_the_helper_chibechi_runs_in_limited_mode() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+
+    // A test build has no Team ID, so it never reaches a Helper, and macOS
+    // hides the usage of Protected Processes such as launchd.
+    assert_eq!(monitor.data_mode(), DataMode::LimitedMode);
 }

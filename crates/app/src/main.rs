@@ -1,7 +1,9 @@
 mod cpu_page;
 mod helper_menu;
+mod limited_mode;
 mod main_window;
 mod metric_view;
+mod onboarding;
 mod palette;
 mod processes_page;
 mod settings;

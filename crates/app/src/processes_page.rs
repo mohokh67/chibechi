@@ -16,6 +16,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 
 /// The order of the rows while no column is sorted.
@@ -265,13 +266,9 @@ impl TableDelegate for ProcessTable {
         match text {
             Some(Value::Available(text)) => div().truncate().child(text).into_any_element(),
             // Too long for a cell: the reason is in the tooltip.
-            Some(Value::Unavailable(reason)) => div()
-                .id(("unavailable", col_ix))
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child("Unavailable")
-                .tooltip(plain_words_tooltip(reason.text()))
-                .into_any_element(),
+            Some(Value::Unavailable(reason)) => {
+                limited_mode::unavailable(("unavailable", col_ix), "Unavailable", &reason, cx)
+            }
             None => div().into_any_element(),
         }
     }

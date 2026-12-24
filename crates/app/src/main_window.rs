@@ -13,7 +13,7 @@ use gpui_component::{
 };
 
 use crate::processes_page::ProcessesPage;
-use crate::{cpu_page, settings, version_check};
+use crate::{cpu_page, limited_mode, onboarding, settings, version_check};
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +50,7 @@ impl MainWindow {
         monitor.take_sample();
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
+        onboarding::show_on_first_launch(monitor.data_mode(), window, cx);
         let update_rate = settings::get(cx).update_rate;
 
         Self {
@@ -121,7 +122,8 @@ impl Render for MainWindow {
             .child(
                 Sidebar::new("sidebar")
                     .w(px(200.))
-                    .child(SidebarGroup::new("Pages").child(menu)),
+                    .child(SidebarGroup::new("Pages").child(menu))
+                    .footer(limited_mode::indicator(self.monitor.data_mode(), cx)),
             )
             .child(
                 v_flex()
