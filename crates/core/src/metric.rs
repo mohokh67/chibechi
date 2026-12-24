@@ -85,7 +85,11 @@ impl Metric {
     /// an unavailable value.
     pub fn format(&self, value: &Value<f64>) -> String {
         match value {
-            Value::Available(value) => self.unit.format(*value),
+            Value::Available(number) => match (self.unit, self.levels) {
+                // A metric whose value is a Level reads as the Level's name.
+                (Unit::Level, Some(levels)) => levels.name(levels.level(*number)).to_owned(),
+                _ => self.unit.format(*number),
+            },
             Value::Unavailable(reason) => reason.text(),
         }
     }
@@ -101,6 +105,14 @@ impl Metric {
     /// "Normal: under 60%", or `None` when the metric has no Levels.
     pub fn legend(&self) -> Option<[(Level, String); 3]> {
         let levels = self.levels?;
+        if self.unit == Unit::Level {
+            // macOS reports the Level itself, so no range of values goes with
+            // it.
+            return Some(
+                [Level::Green, Level::Yellow, Level::Red]
+                    .map(|level| (level, levels.name(level).to_owned())),
+            );
+        }
         let [(bottom, _), (middle, low), (top, high)] = levels.bands();
         let low = self.unit.format_scale(low);
         let high = self.unit.format_scale(high);
@@ -201,6 +213,17 @@ pub enum Unit {
     /// A whole number, with thousands separators, such as a battery's cycle
     /// count: "1,024".
     Count,
+    /// A memory size of the whole Mac, written like the memory summary under
+    /// Activity Monitor's Memory table: the same as [`Unit::MemorySize`], but
+    /// with every decimal kept and zero written as a number: "32.00 GB",
+    /// "100.0 MB", "0 bytes".
+    SystemMemorySize,
+    /// Memory moved each second, written like [`Unit::SystemMemorySize`] per
+    /// second: "0 bytes/s", "11.8 MB/s".
+    MemorySizePerSecond,
+    /// A Level that macOS reports itself instead of an amount: 0 is green, 1
+    /// yellow and 2 red. It reads as the Level's name, such as "Normal".
+    Level,
     /// A number with two decimals, as Terminal writes the load average:
     /// "2.31".
     Decimal,
@@ -226,8 +249,12 @@ impl Unit {
     fn format(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.1}%"),
-            Unit::MemorySize => format_memory_size(value),
+            Unit::MemorySize => format_memory_size(value, false),
             Unit::Count => group_thousands(value.round() as u64),
+            Unit::SystemMemorySize => format_memory_size(value, true),
+            Unit::MemorySizePerSecond => format!("{}/s", format_memory_size(value, true)),
+            // Only a Level metric without Levels gets here; it has no names.
+            Unit::Level => format!("{value:.0}"),
             Unit::Decimal => format!("{value:.2}"),
             Unit::Megahertz { .. } if value.round() >= 1000.0 => {
                 format!("{:.2} GHz", value / 1000.0)
@@ -252,7 +279,12 @@ impl Unit {
             // Mac fans top out at about 5,000 to 6,000 rpm.
             Unit::Rpm => Some(6000.0),
             Unit::Minutes => Some(600.0),
-            Unit::MemorySize | Unit::Count | Unit::Decimal => None,
+            Unit::MemorySize
+            | Unit::Count
+            | Unit::SystemMemorySize
+            | Unit::MemorySizePerSecond
+            | Unit::Level
+            | Unit::Decimal => None,
         }
     }
 
@@ -266,7 +298,12 @@ impl Unit {
                 format!("{} GHz", trim_decimals(value / 1000.0, 1))
             }
             Unit::Watts { .. } => format!("{value:.0} W"),
-            Unit::MemorySize | Unit::Count | Unit::Megahertz { .. } => self.format(value),
+            Unit::MemorySize
+            | Unit::Count
+            | Unit::SystemMemorySize
+            | Unit::MemorySizePerSecond
+            | Unit::Level
+            | Unit::Megahertz { .. } => self.format(value),
             Unit::Celsius => format!("{value:.0}°C"),
             Unit::Rpm => format!("{} rpm", group_thousands(value.round().max(0.0) as u64)),
             Unit::Minutes => {
@@ -294,7 +331,11 @@ fn trim_decimals(value: f64, decimals: usize) -> String {
 /// the last) whose rounded value stays under 1024, rounds half up to 0
 /// decimals for KB, 1 for MB and 2 for larger units, and drops trailing
 /// zeros.
-fn format_memory_size(bytes: f64) -> String {
+///
+/// With `pad`, it keeps trailing zeros and writes zero as "0 bytes", like
+/// Activity Monitor's memory summary (the formatter's
+/// `zeroPadsFractionDigits` on and `allowsNonnumericFormatting` off).
+fn format_memory_size(bytes: f64, pad: bool) -> String {
     const UNITS: [(&str, u32); 6] = [
         ("KB", 0),
         ("MB", 1),
@@ -305,9 +346,9 @@ fn format_memory_size(bytes: f64) -> String {
     ];
     let bytes = bytes.round() as u64;
     match bytes {
-        0 => return String::from("Zero KB"),
+        0 if !pad => return String::from("Zero KB"),
         1 => return String::from("1 byte"),
-        2..1024 => return format!("{} bytes", group_thousands(bytes)),
+        0..1024 => return format!("{} bytes", group_thousands(bytes)),
         _ => {}
     }
     let mut size = bytes as f64;
@@ -317,8 +358,12 @@ fn format_memory_size(bytes: f64) -> String {
         let rounded = (size * scale as f64).round() as u64;
         if rounded < 1024 * scale {
             let whole = group_thousands(rounded / scale);
-            let fraction = format!("{:0width$}", rounded % scale, width = decimals as usize);
-            let fraction = fraction.trim_end_matches('0');
+            let digits = format!("{:0width$}", rounded % scale, width = decimals as usize);
+            let fraction = match decimals {
+                0 => "",
+                _ if pad => &digits,
+                _ => digits.trim_end_matches('0'),
+            };
             return if fraction.is_empty() {
                 format!("{whole} {unit}")
             } else {

@@ -14,22 +14,24 @@ use gpui_component::{
 
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
-use crate::{cpu_page, sensors_page, settings, version_check};
+use crate::{cpu_page, memory_page, sensors_page, settings, version_check};
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Cpu,
+    Memory,
     Sensors,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Cpu, Page::Sensors, Page::Processes];
+    const ALL: [Page; 4] = [Page::Cpu, Page::Memory, Page::Sensors, Page::Processes];
 
     fn name(self) -> &'static str {
         match self {
             Page::Cpu => "CPU",
+            Page::Memory => "Memory",
             Page::Sensors => "Sensors",
             Page::Processes => "Processes",
         }
@@ -124,6 +126,8 @@ impl Render for MainWindow {
             Page::Cpu => {
                 cpu_page::render(&self.monitor, self.update_rate.interval(), cx).into_any_element()
             }
+            Page::Memory => memory_page::render(&self.monitor, self.update_rate.interval(), cx)
+                .into_any_element(),
             Page::Sensors => sensors_page::render(&self.monitor, self.update_rate.interval(), cx)
                 .into_any_element(),
             Page::Processes => self.processes_page.clone().into_any_element(),

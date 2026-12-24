@@ -4,6 +4,7 @@
 
 mod action;
 mod cpu;
+mod memory;
 mod metric;
 mod monitor;
 mod platform;
@@ -20,6 +21,7 @@ pub use action::{
 pub use cpu::{
     CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
+pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
 };

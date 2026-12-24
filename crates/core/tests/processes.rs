@@ -7,8 +7,8 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample, SortOrder,
-    Timestamp, Unavailable, Value, process_rows, top_processes,
+    Cpu, FakePlatform, Memory, Monitor, Process, ProcessColumn, ProcessSort, Resource, Sample,
+    SortOrder, Timestamp, Unavailable, Value, process_rows, top_processes,
 };
 
 /// A Process of the current user, with every value measured.
@@ -48,6 +48,7 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        memory: Memory::default(),
         sensors: Default::default(),
         battery: Default::default(),
     }

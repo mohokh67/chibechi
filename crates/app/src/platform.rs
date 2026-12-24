@@ -6,6 +6,7 @@ mod cpu;
 pub mod helper;
 mod iokit;
 mod ioreport;
+mod memory;
 mod processes;
 mod sensors;
 mod smc;
@@ -19,6 +20,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
+use self::memory::MemoryReader;
 use self::processes::ProcessReader;
 use self::sensors::SensorReader;
 
@@ -28,6 +30,7 @@ pub struct MacPlatform {
     cpu: CpuReader,
     sensors: SensorReader,
     processes: ProcessReader,
+    memory: MemoryReader,
 }
 
 impl MacPlatform {
@@ -38,6 +41,7 @@ impl MacPlatform {
             cpu: CpuReader::new(),
             sensors: SensorReader::new(),
             processes: ProcessReader::new(),
+            memory: MemoryReader::new(),
         }
     }
 }
@@ -63,6 +67,7 @@ impl Platform for MacPlatform {
             sensors: self.sensors.read(),
             battery: battery::read(),
             processes: self.processes.read(),
+            memory: self.memory.read(self.host),
         }
     }
 
