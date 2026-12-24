@@ -4,6 +4,7 @@
 
 mod action;
 mod app;
+mod cpu;
 mod history;
 mod metric;
 mod monitor;
@@ -19,6 +20,9 @@ pub use action::{
     Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action, check_app_action,
 };
 pub use app::{App, Subject, apps};
+pub use cpu::{
+    CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
+};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,

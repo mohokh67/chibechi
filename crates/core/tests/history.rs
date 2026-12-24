@@ -61,6 +61,7 @@ fn sample(seconds: u64, total_cpu: Value<f64>, processes: Vec<Process>) -> Sampl
         timestamp: at(seconds),
         cpu: Cpu {
             total_load_percent: total_cpu,
+            ..Cpu::default()
         },
         processes: Value::Available(processes),
     }

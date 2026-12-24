@@ -170,6 +170,15 @@ pub enum Unit {
     MemorySize,
     /// A whole number, with thousands separators: "1,234".
     Count,
+    /// A number with two decimals, as Terminal writes the load average:
+    /// "2.31".
+    Decimal,
+    /// A clock speed, given in megahertz and written like "972 MHz" or, from
+    /// 1,000 MHz, "3.21 GHz". A chart of it goes from 0 to `full_scale` MHz.
+    Megahertz { full_scale: u16 },
+    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
+    /// to `full_scale` watts.
+    Watts { full_scale: u16 },
 }
 
 impl Unit {
@@ -178,6 +187,12 @@ impl Unit {
             Unit::Percent => format!("{value:.1}%"),
             Unit::MemorySize => format_memory_size(value),
             Unit::Count => group_thousands(value.round() as u64),
+            Unit::Decimal => format!("{value:.2}"),
+            Unit::Megahertz { .. } if value.round() >= 1000.0 => {
+                format!("{:.2} GHz", value / 1000.0)
+            }
+            Unit::Megahertz { .. } => format!("{value:.0} MHz"),
+            Unit::Watts { .. } => format!("{value:.1} W"),
         }
     }
 
@@ -186,7 +201,10 @@ impl Unit {
     pub fn full_scale(self) -> Option<f64> {
         match self {
             Unit::Percent => Some(100.0),
-            Unit::MemorySize | Unit::Count => None,
+            Unit::Megahertz { full_scale } | Unit::Watts { full_scale } => {
+                Some(f64::from(full_scale))
+            }
+            Unit::MemorySize | Unit::Count | Unit::Decimal => None,
         }
     }
 
@@ -195,8 +213,24 @@ impl Unit {
     pub fn format_scale(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.0}%"),
-            Unit::MemorySize | Unit::Count => self.format(value),
+            Unit::Decimal => trim_decimals(value, 2),
+            Unit::Megahertz { .. } if value.round() >= 1000.0 => {
+                format!("{} GHz", trim_decimals(value / 1000.0, 1))
+            }
+            Unit::Watts { .. } => format!("{value:.0} W"),
+            Unit::MemorySize | Unit::Count | Unit::Megahertz { .. } => self.format(value),
         }
+    }
+}
+
+/// `value` with at most `decimals` decimals and no trailing zeros: "8.4",
+/// "12".
+fn trim_decimals(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        text
     }
 }
 
