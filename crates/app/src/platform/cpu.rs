@@ -53,9 +53,8 @@ impl CpuReader {
         };
         let change = match &mut self.counters {
             Some(counters) => counters.read(),
-            None => Err(Unavailable::MacOsError(
-                "IOReport has no CPU counters".into(),
-            )),
+            // For example a virtual Mac, whose IOReport has no CPU counters.
+            None => Err(Unavailable::NotReported),
         };
 
         Cpu {
