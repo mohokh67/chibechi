@@ -1,7 +1,7 @@
 //! Limited Mode in the UI: the mode indicator, which always shows whether
 //! ChiBeChi has full data, and the links from each value marked "needs the
-//! Helper" to the Helper install step. Any page shows an unavailable value
-//! with [`unavailable`], so every such value gets the link.
+//! Helper" to the Helper install step. Show an unavailable value with
+//! [`unavailable`], so a value that needs the Helper gets the link.
 
 use chibechi_core::{DataMode, Unavailable};
 use gpui::{
