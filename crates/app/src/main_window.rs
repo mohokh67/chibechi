@@ -12,6 +12,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{cpu_page, sensors_page, settings, version_check};
 
@@ -42,6 +43,7 @@ pub struct MainWindow {
     processes_page: Entity<ProcessesPage>,
     update_rate: UpdateRate,
     _sampling: Task<()>,
+    _run_actions: Subscription,
     _settings_changed: Subscription,
     _version_check_changed: Subscription,
 }
@@ -54,12 +56,19 @@ impl MainWindow {
         processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
         let update_rate = settings::get(cx).update_rate;
 
+        // The only place a Process Action runs: after the user clicked it.
+        let run_actions = cx.subscribe(&processes_page, |this, page, RunAction(request), cx| {
+            let report = this.monitor.run_action(request.clone());
+            page.update(cx, |page, cx| page.show_last_action(Some(report), cx));
+        });
+
         Self {
             monitor,
             page: Page::Cpu,
             processes_page,
             update_rate,
             _sampling: Self::sample_every(update_rate.interval(), cx),
+            _run_actions: run_actions,
             _settings_changed: settings::observe(cx, Self::settings_changed),
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
         }
@@ -77,8 +86,10 @@ impl MainWindow {
                 cx.background_executor().timer(interval).await;
                 let updated = this.update(cx, |this, cx| {
                     this.monitor.take_sample();
-                    this.processes_page
-                        .update(cx, |page, cx| page.show(this.monitor.processes(), cx));
+                    this.processes_page.update(cx, |page, cx| {
+                        page.show(this.monitor.processes(), cx);
+                        page.show_last_action(this.monitor.last_action(), cx);
+                    });
                     cx.notify();
                 });
                 if updated.is_err() {

@@ -2,6 +2,7 @@ mod cpu_page;
 mod main_window;
 mod metric_view;
 mod palette;
+mod process_actions;
 mod processes_page;
 mod sensors_page;
 mod settings;
