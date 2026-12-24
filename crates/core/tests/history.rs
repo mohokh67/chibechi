@@ -70,15 +70,22 @@ fn cpu(percent: f64) -> Value<f64> {
     Value::Available(percent)
 }
 
-/// A Process of the current user, with every value measured.
+/// A Process of the current user, with every value History keeps measured.
+/// History keeps no PID version, parent, responsible PID, start time or
+/// Suspended state, so those are left unrecorded.
 fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
     Process {
         pid,
+        pid_version: Value::default(),
         name: format!("process-{pid}"),
         user: "alice".into(),
         path: Value::Available(format!(
             "/Applications/Process {pid}.app/Contents/MacOS/p{pid}"
         )),
+        suspended: Value::default(),
+        parent_pid: Value::default(),
+        responsible_pid: Value::default(),
+        started_at: Value::default(),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
         threads: Value::Available(4.0),
@@ -91,9 +98,14 @@ fn protected_process(pid: u32) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
         pid,
+        pid_version: Value::default(),
         name: format!("daemon-{pid}"),
         user: "root".into(),
         path: Value::Available(format!("/usr/libexec/daemon-{pid}")),
+        suspended: Value::default(),
+        parent_pid: Value::default(),
+        responsible_pid: Value::default(),
+        started_at: Value::default(),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),

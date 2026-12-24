@@ -2,15 +2,23 @@
 //! UI shows. It has no UI and never calls macOS directly: everything from
 //! macOS comes in through a [`Platform`].
 
+mod action;
+mod app;
 mod history;
 mod metric;
 mod monitor;
 mod platform;
 mod process;
+mod process_view;
 mod sample;
 mod settings;
 mod version_check;
 
+pub use action::{
+    ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, ActionTarget,
+    Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action, check_app_action,
+};
+pub use app::{App, Subject, apps};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
@@ -20,6 +28,7 @@ pub use platform::{FakePlatform, Platform};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
 };
+pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };

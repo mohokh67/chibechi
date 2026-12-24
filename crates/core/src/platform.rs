@@ -1,26 +1,63 @@
 //! The Platform: the only boundary between the core and macOS.
 
-use crate::Sample;
+use crate::{ActionError, ActionTarget, ProcessAction, Sample, Value};
 
-/// The only way the core reaches macOS.
+/// The only way the core reaches macOS. It has two jobs: take a Sample, and
+/// run a Process Action.
 ///
 /// The app wires in the real Platform. Tests use [`FakePlatform`], which
 /// replays recorded Samples.
 pub trait Platform {
     /// Takes one Sample of every metric at this moment.
     fn sample(&mut self) -> Sample;
+
+    /// Runs `action` on exactly the Process `target`. When its PID belongs
+    /// to another Process by now, or the Process runs another program, it
+    /// sends nothing and returns [`ActionError::Ended`].
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError>;
+
+    /// Asks the App whose own Process is `target` to quit, the way Cmd-Q
+    /// does, so it can ask to save work and end its helpers. Returns
+    /// [`ActionError::Ended`] in the same cases as
+    /// [`run_action`](Platform::run_action).
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError>;
 }
 
-/// A Platform that replays recorded Samples in order.
+/// A Platform that replays recorded Samples in order, and records every
+/// Process Action it runs.
 pub struct FakePlatform {
     samples: std::vec::IntoIter<Sample>,
+    /// The Processes of the newest replayed Sample: the only ones a Process
+    /// Action can reach.
+    running: Vec<ActionTarget>,
+    ran: Vec<(ActionTarget, ProcessAction)>,
+    quit_apps: Vec<ActionTarget>,
 }
 
 impl FakePlatform {
     pub fn new(samples: Vec<Sample>) -> Self {
         Self {
             samples: samples.into_iter(),
+            running: Vec::new(),
+            ran: Vec::new(),
+            quit_apps: Vec::new(),
         }
+    }
+
+    /// Every Process Action this Platform ran, oldest first. An App asked
+    /// to quit is in [`FakePlatform::quit_apps`] instead.
+    pub fn ran_actions(&self) -> &[(ActionTarget, ProcessAction)] {
+        &self.ran
+    }
+
+    /// The own Process of every App this Platform asked to quit the way
+    /// Cmd-Q does, oldest first.
+    pub fn quit_apps(&self) -> &[ActionTarget] {
+        &self.quit_apps
     }
 }
 
@@ -31,8 +68,38 @@ impl Platform for FakePlatform {
     ///
     /// Panics when every recorded Sample has been replayed.
     fn sample(&mut self) -> Sample {
-        self.samples
+        let sample = self
+            .samples
             .next()
-            .expect("the FakePlatform has replayed every recorded Sample")
+            .expect("the FakePlatform has replayed every recorded Sample");
+        self.running = match &sample.processes {
+            Value::Available(processes) => processes.iter().filter_map(ActionTarget::of).collect(),
+            Value::Unavailable(_) => Vec::new(),
+        };
+        sample
+    }
+
+    /// Runs `action` when `target` is in the newest replayed Sample, as the
+    /// real Platform would, and records it.
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.ran.push((target, action));
+        Ok(())
+    }
+
+    /// Asks the App to quit when `target` is in the newest replayed Sample,
+    /// and records it.
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.quit_apps.push(target);
+        Ok(())
     }
 }

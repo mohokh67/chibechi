@@ -3,6 +3,7 @@ mod main_window;
 mod metric_view;
 mod open_at_login;
 mod palette;
+mod process_actions;
 mod processes_page;
 mod sampler;
 mod settings;

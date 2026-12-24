@@ -1,9 +1,11 @@
 //! Process queries: the rows of the Process table, and the top Processes by a
 //! resource for the resource pages.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
-use crate::{Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Value};
+use crate::app::{app_bundles, app_name};
+use crate::{Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Subject, Value};
 
 /// A column of the Process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -75,20 +77,74 @@ impl ProcessColumn {
         }
     }
 
+    /// What the column shows for the row of `subject`: for a Process, as
+    /// [`ProcessColumn::text`]; for an App, the totals of its Processes, the
+    /// users they run as and where its bundle is. An App has no PID of its
+    /// own.
+    pub fn subject_text(self, subject: &Subject) -> Value<String> {
+        let app = match subject {
+            Subject::App(app) => app,
+            Subject::Process(process) => return self.text(process),
+        };
+        match self {
+            ProcessColumn::Name => Value::Available(app.name.clone()),
+            ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &app.total(|p| &p.cpu_percent)),
+            ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &app.total(|p| &p.memory_bytes)),
+            ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &app.total(|p| &p.threads)),
+            ProcessColumn::User => Value::Available(app.users()),
+            ProcessColumn::Pid => Value::Available(String::new()),
+            ProcessColumn::Path => Value::Available(app.bundle_path.clone()),
+        }
+    }
+
     /// What `process` sorts by in this column, or `None` when its value is
     /// unavailable.
     fn sort_key(self, process: &Process) -> Option<SortKey<'_>> {
         let number = |value: &Value<f64>| value.available().map(|value| SortKey::Number(*value));
         match self {
-            ProcessColumn::Name => Some(SortKey::Text(&process.name)),
+            ProcessColumn::Name => Some(SortKey::Text(Cow::Borrowed(&process.name))),
             ProcessColumn::Cpu => number(&process.cpu_percent),
             ProcessColumn::Memory => number(&process.memory_bytes),
             ProcessColumn::Threads => number(&process.threads),
-            ProcessColumn::User => Some(SortKey::Text(&process.user)),
+            ProcessColumn::User => Some(SortKey::Text(Cow::Borrowed(&process.user))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(process.pid))),
-            ProcessColumn::Path => process.path.available().map(|path| SortKey::Text(path)),
+            ProcessColumn::Path => process
+                .path
+                .available()
+                .map(|path| SortKey::Text(Cow::Borrowed(path))),
         }
     }
+
+    /// What the row of `subject` sorts by in this column, or `None` when its
+    /// value is unavailable. An App sorts by its totals, and by its lowest
+    /// PID in the PID column.
+    fn subject_sort_key(self, subject: &Subject) -> Option<SortKey<'_>> {
+        let app = match subject {
+            Subject::App(app) => app,
+            Subject::Process(process) => return self.sort_key(process),
+        };
+        let number = |total: Value<f64>| total.available().map(|total| SortKey::Number(*total));
+        match self {
+            ProcessColumn::Name => Some(SortKey::Text(Cow::Borrowed(&app.name))),
+            ProcessColumn::Cpu => number(app.total(|p| &p.cpu_percent)),
+            ProcessColumn::Memory => number(app.total(|p| &p.memory_bytes)),
+            ProcessColumn::Threads => number(app.total(|p| &p.threads)),
+            ProcessColumn::User => Some(SortKey::Text(Cow::Owned(app.users()))),
+            ProcessColumn::Pid => Some(SortKey::Number(f64::from(lowest_pid(subject)))),
+            ProcessColumn::Path => Some(SortKey::Text(Cow::Borrowed(&app.bundle_path))),
+        }
+    }
+}
+
+/// The PID that orders equal rows: a Process's own, or the lowest of an
+/// App's Processes.
+fn lowest_pid(subject: &Subject) -> u32 {
+    subject
+        .processes()
+        .iter()
+        .map(|process| process.pid)
+        .min()
+        .unwrap_or(0)
 }
 
 /// A metric value as the user reads it, or why it is unavailable.
@@ -100,7 +156,7 @@ fn metric_text(metric: &Metric, value: &Value<f64>) -> Value<String> {
 }
 
 enum SortKey<'a> {
-    Text(&'a str),
+    Text(Cow<'a, str>),
     Number(f64),
 }
 
@@ -138,8 +194,23 @@ impl ProcessSort {
     /// Orders `a` and `b`. An unavailable value comes after every value that
     /// is available, in either order, because it is unknown, not small. Equal
     /// values keep a steady order by PID, so rows do not jump between Samples.
-    fn cmp(self, a: &Process, b: &Process) -> Ordering {
-        let by_column = match (self.column.sort_key(a), self.column.sort_key(b)) {
+    pub(crate) fn cmp(self, a: &Process, b: &Process) -> Ordering {
+        self.cmp_keys(self.column.sort_key(a), self.column.sort_key(b))
+            .then(a.pid.cmp(&b.pid))
+    }
+
+    /// Orders the rows of `a` and `b`, App rows and Process rows alike, the
+    /// same way as [`ProcessSort::cmp`].
+    pub(crate) fn cmp_subjects(self, a: &Subject, b: &Subject) -> Ordering {
+        self.cmp_keys(
+            self.column.subject_sort_key(a),
+            self.column.subject_sort_key(b),
+        )
+        .then(lowest_pid(a).cmp(&lowest_pid(b)))
+    }
+
+    fn cmp_keys(self, a: Option<SortKey<'_>>, b: Option<SortKey<'_>>) -> Ordering {
+        match (a, b) {
             (Some(a), Some(b)) => match self.order {
                 SortOrder::Ascending => a.cmp(&b),
                 SortOrder::Descending => b.cmp(&a),
@@ -147,31 +218,55 @@ impl ProcessSort {
             (Some(_), None) => Ordering::Less,
             (None, Some(_)) => Ordering::Greater,
             (None, None) => Ordering::Equal,
-        };
-        by_column.then(a.pid.cmp(&b.pid))
+        }
+    }
+}
+
+/// What the user typed in the search box.
+pub(crate) struct Search {
+    text: String,
+    pid: Option<u32>,
+}
+
+impl Search {
+    pub(crate) fn new(search: &str) -> Self {
+        let search = search.trim();
+        Self {
+            text: search.to_lowercase(),
+            pid: search.parse().ok(),
+        }
+    }
+
+    /// Whether `process`, which belongs to the App with `bundle_path` if
+    /// any, matches: its name or its App's name contains the search
+    /// (ignoring case), or the search is its PID. An empty search matches
+    /// every Process.
+    pub(crate) fn matches(&self, process: &Process, bundle_path: Option<&str>) -> bool {
+        let contains = |name: &str| name.to_lowercase().contains(&self.text);
+        self.text.is_empty()
+            || Some(process.pid) == self.pid
+            || contains(&process.name)
+            || bundle_path.is_some_and(|bundle_path| contains(app_name(bundle_path)))
     }
 }
 
 /// The rows of the flat Process table: the `processes` that match `search`,
 /// sorted by `sort`.
 ///
-/// A Process matches when its name contains `search` (ignoring case), or
-/// when `search` is its PID. An empty `search` matches every Process.
+/// A Process matches when its name or its App's name contains `search`
+/// (ignoring case), or when `search` is its PID. An empty `search` matches
+/// every Process.
 pub fn process_rows<'a>(
     processes: &'a [Process],
     search: &str,
     sort: ProcessSort,
 ) -> Vec<&'a Process> {
-    let search = search.trim();
-    let pid: Option<u32> = search.parse().ok();
-    let name_part = search.to_lowercase();
+    let search = Search::new(search);
     let mut rows: Vec<&Process> = processes
         .iter()
-        .filter(|process| {
-            search.is_empty()
-                || Some(process.pid) == pid
-                || process.name.to_lowercase().contains(&name_part)
-        })
+        .zip(app_bundles(processes))
+        .filter(|(process, bundle_path)| search.matches(process, *bundle_path))
+        .map(|(process, _)| process)
         .collect();
     rows.sort_by(|a, b| sort.cmp(a, b));
     rows

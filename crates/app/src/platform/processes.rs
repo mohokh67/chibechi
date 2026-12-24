@@ -1,16 +1,18 @@
 //! Reads every running Process from macOS with libproc.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
-//! short BSD info (name, user, parent) and the executable path for every
-//! Process; resource usage and task info (CPU time, memory, threads) only
-//! for the user's own Processes. For a Process of another user those calls
-//! fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR 0002).
+//! short BSD info (name, user, parent, run state), the PID version and the
+//! executable path for every Process; resource usage, task info (CPU time,
+//! memory, threads), the responsible Process and the start time only for the
+//! user's own Processes. For a Process of another user those calls fail with EPERM,
+//! which ChiBeChi reports as "needs the Helper" (ADR 0002).
 //!
 //! Each call costs kernel time, so the reader makes as few as it can. For
 //! each of the user's own Processes it makes one task-and-BSD info call (name,
-//! user, start time, CPU time, threads), plus a resource usage call for the
-//! memory footprint only if the Process ran since the previous Sample. For
-//! every other Process it reads only the short BSD info.
+//! user, parent, run state, start time, CPU time, threads), plus a resource
+//! usage call for the memory footprint only if the Process ran since the
+//! previous Sample. For every other Process it reads only the short BSD info.
+//! The PID version is read twice for every Process, on every Sample.
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
@@ -18,9 +20,9 @@ use std::io;
 use std::mem::{self, size_of};
 use std::path::Path;
 use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chibechi_core::{Process, Unavailable, Value};
+use chibechi_core::{Process, Timestamp, Unavailable, Value};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -58,12 +60,19 @@ struct Used {
 }
 
 /// What a Process runs. It stays the same until the Process runs another
-/// program (`exec`), which also changes its short name, so ChiBeChi looks it
-/// up again only then.
+/// program (`exec`), which changes its PID version, so ChiBeChi looks it up
+/// again only then. A short name is no key: two programs can share its 16
+/// characters.
 struct Program {
-    short_name: [c_char; libc::MAXCOMLEN],
+    /// The PID version the program was read under, or `None` when ChiBeChi
+    /// could not be sure which Process it read.
+    pid_version: Option<u32>,
     name: String,
     path: Value<String>,
+    /// macOS sets it when the Process starts, so it is read once too.
+    responsible_pid: Value<u32>,
+    /// The same for the whole life of the Process, so it is read once too.
+    started_at: Value<Timestamp>,
 }
 
 impl ProcessReader {
@@ -99,6 +108,10 @@ impl ProcessReader {
         let mut known = HashMap::with_capacity(pids.len());
         let mut processes = Vec::with_capacity(pids.len());
         for pid in pids {
+            // Read before and after the other details. If the PID went to a
+            // new Process, or the Process ran another program, in between,
+            // the two reads differ.
+            let version_before = pid_version(pid);
             let earlier = self.known.remove(&pid);
             // A Process with no info has ended since the list was made.
             let Some((brief, task)) = read_info(pid, earlier.as_ref()) else {
@@ -106,13 +119,17 @@ impl ProcessReader {
             };
             let (program, user, earlier_used) = match earlier {
                 Some(earlier) => (
-                    Some(earlier.program).filter(|program| program.short_name == brief.short_name),
+                    Some(earlier.program).filter(|program| {
+                        version_before
+                            .available()
+                            .is_some_and(|&version| program.pid_version == Some(version))
+                    }),
                     (earlier.uid == brief.uid).then_some(earlier.user),
                     earlier.usage.ok(),
                 ),
                 None => (None, None, None),
             };
-            let program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
+            let mut program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
             let user = user.unwrap_or_else(|| self.user_name(brief.uid));
             let (cpu_percent, memory_bytes, threads, usage) = match task {
                 Ok(task) => {
@@ -151,11 +168,20 @@ impl ProcessReader {
                     Err(reason),
                 ),
             };
+            // Read on every Sample, never cached: a Process Action names its
+            // Process with it.
+            let pid_version = same_version(version_before, pid_version(pid));
+            program.pid_version = pid_version.available().copied();
             processes.push(Process {
                 pid,
+                pid_version,
                 name: program.name.clone(),
                 user: user.clone(),
                 path: program.path.clone(),
+                suspended: Value::Available(brief.suspended),
+                parent_pid: Value::Available(brief.parent_pid),
+                responsible_pid: program.responsible_pid.clone(),
+                started_at: program.started_at.clone(),
                 cpu_percent,
                 memory_bytes,
                 threads,
@@ -222,6 +248,8 @@ fn read_info(pid: u32, earlier: Option<&Known>) -> Option<(Brief, Result<Task, U
             Brief {
                 short_name: info.pbsd.pbi_comm,
                 uid: info.pbsd.pbi_uid,
+                parent_pid: info.pbsd.pbi_ppid,
+                suspended: info.pbsd.pbi_status == libc::SSTOP,
             },
             Ok(Task {
                 started_at: info.pbsd.pbi_start_tvsec * 1_000_000 + info.pbsd.pbi_start_tvusec,
@@ -245,18 +273,22 @@ impl Program {
         }
         .unwrap_or_else(|| c_string(&short_name));
         Self {
-            short_name,
+            pid_version: None,
             name,
             path,
+            responsible_pid: responsible_pid(pid),
+            started_at: start_time(pid),
         }
     }
 }
 
-/// The short name of a Process and the user it runs as, which macOS gives
-/// for every Process.
+/// The short name of a Process, the user it runs as, its parent and whether
+/// it is Suspended, which macOS gives for every Process.
 struct Brief {
     short_name: [c_char; libc::MAXCOMLEN],
     uid: libc::uid_t,
+    parent_pid: u32,
+    suspended: bool,
 }
 
 impl Brief {
@@ -269,6 +301,8 @@ impl Brief {
             .map(|()| Self {
                 short_name: info.pbsi_comm,
                 uid: info.pbsi_uid,
+                parent_pid: info.pbsi_ppid,
+                suspended: info.pbsi_status == libc::SSTOP,
             })
     }
 }
@@ -295,6 +329,83 @@ fn footprint(pid: u32) -> Value<f64> {
         return Value::Unavailable(os_error("proc_pid_rusage"));
     }
     Value::Available(usage.ri_phys_footprint as f64)
+}
+
+/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
+/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
+/// Process without root.
+const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
+
+#[repr(C)]
+#[allow(
+    dead_code,
+    reason = "macOS fills every field; ChiBeChi reads only the PID version"
+)]
+struct UniqueIdentifierInfo {
+    uuid: [u8; 16],
+    unique_id: u64,
+    parent_unique_id: u64,
+    id_version: i32,
+    reserved: [u32; 5],
+}
+
+/// The PID version: macOS changes it when it gives the PID to a new Process,
+/// and when the Process runs another program (`exec`).
+pub(super) fn pid_version(pid: u32) -> Value<u32> {
+    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
+    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
+    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
+        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
+        Ok(()) => Value::Available(info.id_version as u32),
+        Err(reason) => Value::Unavailable(reason),
+    }
+}
+
+/// The PID version, when the reads `before` and `after` a Process's other
+/// details agree, so every detail belongs to that one Process. Otherwise a
+/// Process Action cannot name it until the next Sample.
+fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
+    match (before, after) {
+        (Value::Available(before), Value::Available(after)) if before == after => {
+            Value::Available(before)
+        }
+        (Value::Unavailable(reason), _) | (_, Value::Unavailable(reason)) => {
+            Value::Unavailable(reason)
+        }
+        _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
+    }
+}
+
+unsafe extern "C" {
+    /// The PID of the Process that macOS holds responsible for `pid`, or -1
+    /// with `errno` set. Private, in libSystem; Activity Monitor uses it too.
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+/// The PID of the Process that macOS holds responsible for `pid`: the App
+/// that started it or asked for it, or `pid` itself.
+fn responsible_pid(pid: u32) -> Value<u32> {
+    // SAFETY: no preconditions; it only reads the PID.
+    let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid as libc::pid_t) };
+    match u32::try_from(responsible) {
+        Ok(responsible) => Value::Available(responsible),
+        Err(_) => Value::Unavailable(os_error("responsibility_get_pid_responsible_for_pid")),
+    }
+}
+
+/// When the Process started. `exec` keeps it, unlike the PID version
+/// (checked on macOS 27.3).
+fn start_time(pid: u32) -> Value<Timestamp> {
+    // SAFETY: all zeros is a valid `proc_bsdinfo`.
+    let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+    match pid_info(pid, libc::PROC_PIDTBSDINFO, &mut info) {
+        Ok(()) => Value::Available(Timestamp::from(
+            UNIX_EPOCH
+                + Duration::from_secs(info.pbi_start_tvsec)
+                + Duration::from_micros(info.pbi_start_tvusec),
+        )),
+        Err(reason) => Value::Unavailable(reason),
+    }
 }
 
 /// Fills `info` with the `flavor` of `proc_pidinfo`. `T` must be the struct

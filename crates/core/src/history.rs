@@ -195,11 +195,18 @@ impl History {
         )?;
         let processes = statement
             .query_map(params![start_of_minute(millis(moment))], |row| {
+                // History keeps no PID version, so a Process from it can
+                // never be the target of a Process Action.
                 Ok(Process {
                     pid: row.get(0)?,
+                    pid_version: Value::default(),
                     name: row.get(1)?,
                     user: row.get(2)?,
                     path: read_text(row.get_ref(3)?),
+                    suspended: Value::default(),
+                    parent_pid: Value::default(),
+                    responsible_pid: Value::default(),
+                    started_at: Value::default(),
                     cpu_percent: read_number(row.get_ref(4)?),
                     memory_bytes: read_number(row.get_ref(5)?),
                     threads: read_number(row.get_ref(6)?),

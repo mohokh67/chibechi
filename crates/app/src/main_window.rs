@@ -8,6 +8,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{cpu_page, sampler, settings, version_check, windows};
 
@@ -36,6 +37,7 @@ pub struct MainWindow {
     processes_page: Entity<ProcessesPage>,
     _sample_taken: Subscription,
     _version_check_changed: Subscription,
+    _run_actions: Subscription,
 }
 
 /// Opens the main window, or brings it to the front when it is open.
@@ -75,11 +77,19 @@ pub fn open(cx: &mut App) {
 impl MainWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
+        // The only place a Process Action runs: after the user clicked it.
+        let run_actions = cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
+            let monitor = sampler::monitor(cx);
+            let mut monitor = monitor.lock();
+            let report = monitor.run_action(request.clone());
+            page.update(cx, |page, cx| page.show_last_action(Some(report), cx));
+        });
         let mut main_window = Self {
             page: Page::Cpu,
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
+            _run_actions: run_actions,
         };
         main_window.sample_taken(cx);
         main_window
@@ -92,14 +102,16 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Fills the Processes page with the newest Sample's Processes. Only the
-    /// page on show is kept up to date, because each update copies and sorts
-    /// every Process.
+    /// Fills the Processes page with the newest Sample's Processes and the
+    /// newest Process Action's result. Only the page on show is kept up to
+    /// date, because each update copies and sorts every Process.
     fn show_processes(&mut self, cx: &mut Context<Self>) {
         let monitor = sampler::monitor(cx);
         let monitor = monitor.lock();
-        self.processes_page
-            .update(cx, |page, cx| page.show(monitor.processes(), cx));
+        self.processes_page.update(cx, |page, cx| {
+            page.show(monitor.processes(), cx);
+            page.show_last_action(monitor.last_action(), cx);
+        });
     }
 }
 
