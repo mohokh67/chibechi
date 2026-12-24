@@ -5,9 +5,9 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, ProcessColumn, ProcessSort, ProcessView, QUIT_WAIT, Sample, Signal, SortOrder,
-    Subject, TableRow, Timestamp, Unavailable, Value, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Memory, Monitor,
+    Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, QUIT_WAIT, Sample, Signal,
+    SortOrder, Subject, TableRow, Timestamp, Unavailable, Value, check_app_action, process_table,
 };
 
 const SAFARI: &str = "/Applications/Safari.app/Contents/MacOS/Safari";
@@ -151,6 +151,7 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        memory: Memory::default(),
     }
 }
 

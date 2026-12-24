@@ -2,6 +2,7 @@
 
 mod actions;
 mod cpu;
+mod memory;
 mod processes;
 
 use std::time::SystemTime;
@@ -13,6 +14,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
+use self::memory::MemoryReader;
 use self::processes::ProcessReader;
 
 /// The Platform that reads this Mac.
@@ -20,6 +22,7 @@ pub struct MacPlatform {
     host: mach_port_t,
     cpu: CpuReader,
     processes: ProcessReader,
+    memory: MemoryReader,
 }
 
 impl MacPlatform {
@@ -29,6 +32,7 @@ impl MacPlatform {
             host: unsafe { mach_host_self() },
             cpu: CpuReader::new(),
             processes: ProcessReader::new(),
+            memory: MemoryReader::new(),
         }
     }
 }
@@ -52,6 +56,7 @@ impl Platform for MacPlatform {
             timestamp: Timestamp::from(SystemTime::now()),
             cpu: self.cpu.read(self.host),
             processes: self.processes.read(),
+            memory: self.memory.read(self.host),
         }
     }
 

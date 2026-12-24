@@ -5,8 +5,8 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, ActionTarget, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, QUIT_WAIT, Sample, Signal, Timestamp, Value, check_action,
+    ActionCheck, ActionError, ActionResult, ActionTarget, Cpu, FakePlatform, Memory, Monitor,
+    Process, ProcessAction, QUIT_WAIT, Sample, Signal, Timestamp, Value, check_action,
 };
 
 /// A Process of the current user, as the real Platform reads it.
@@ -44,6 +44,7 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        memory: Memory::default(),
     }
 }
 

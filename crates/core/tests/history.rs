@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, FakePlatform, HISTORY_SIZE_CAP, History, Monitor, Point, Process, Sample, Timestamp,
-    Unavailable, Value,
+    Cpu, FakePlatform, HISTORY_SIZE_CAP, History, Memory, Monitor, Point, Process, Sample,
+    Timestamp, Unavailable, Value,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -64,6 +64,7 @@ fn sample(seconds: u64, total_cpu: Value<f64>, processes: Vec<Process>) -> Sampl
             ..Cpu::default()
         },
         processes: Value::Available(processes),
+        memory: Memory::default(),
     }
 }
 

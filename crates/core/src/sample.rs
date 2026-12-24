@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuCluster, LoadAverage};
+use crate::{CpuCluster, LoadAverage, Memory};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -24,6 +24,9 @@ pub struct Sample {
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
+    /// System-wide memory metrics.
+    #[serde(default)]
+    pub memory: Memory,
 }
 
 /// System-wide CPU metrics.
