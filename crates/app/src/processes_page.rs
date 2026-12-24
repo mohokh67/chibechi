@@ -1,8 +1,10 @@
 //! The Processes page: every running Process in a flat table, sortable by any
-//! column and searchable by name or PID.
+//! column and searchable by name or PID, with System Processes optionally
+//! hidden.
 
 use chibechi_core::{
     Process, ProcessColumn, ProcessSort, SortOrder, Unavailable, Value, process_rows,
+    without_system_processes,
 };
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -12,11 +14,13 @@ use gpui::{
 use gpui_component::{
     ActiveTheme, Icon, IconName, Sizable, h_flex,
     input::{Input, InputEvent, InputState},
+    switch::Switch,
     table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     v_flex,
 };
 
 use crate::metric_view::plain_words_tooltip;
+use crate::settings;
 
 /// The order of the rows while no column is sorted.
 const UNSORTED: ProcessSort = ProcessSort {
@@ -37,13 +41,18 @@ pub struct ProcessesPage {
     search: Entity<InputState>,
     table: Entity<TableState<ProcessTable>>,
     _search_changed: Subscription,
+    _settings_changed: Subscription,
 }
 
 impl ProcessesPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or PID"));
+        let rows = ProcessTable {
+            hide_system_processes: settings::get(cx).processes_page_hides_system_processes,
+            ..ProcessTable::default()
+        };
         let table = cx.new(|cx| {
-            TableState::new(ProcessTable::default(), window, cx)
+            TableState::new(rows, window, cx)
                 .col_movable(false)
                 .col_selectable(false)
         });
@@ -55,10 +64,17 @@ impl ProcessesPage {
                 });
             }
         });
+        let settings_changed = settings::observe(cx, |this, cx| {
+            let hide = settings::get(cx).processes_page_hides_system_processes;
+            this.table.update(cx, |table, cx| {
+                update_rows(table, cx, |rows| rows.hide_system_processes = hide);
+            });
+        });
         Self {
             search,
             table,
             _search_changed: search_changed,
+            _settings_changed: settings_changed,
         }
     }
 
@@ -76,7 +92,7 @@ impl Render for ProcessesPage {
         let rows = self.table.read(cx).delegate();
         let (count, body) = match &rows.processes {
             Ok(processes) => {
-                let count = if rows.search.trim().is_empty() {
+                let count = if rows.search.trim().is_empty() && !rows.hide_system_processes {
                     format!("{} Processes", processes.len())
                 } else {
                     format!("{} of {} Processes", rows.rows.len(), processes.len())
@@ -100,10 +116,29 @@ impl Render for ProcessesPage {
                     .gap_4()
                     .child(div().text_2xl().child("Processes"))
                     .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(count),
+                        h_flex()
+                            .gap_4()
+                            .child(
+                                Switch::new("hide-system-processes")
+                                    .small()
+                                    .label("Hide System Processes")
+                                    .tooltip(
+                                        "Hides the Processes that run programs shipped with \
+                                         macOS, so your own Apps stand out.",
+                                    )
+                                    .checked(rows.hide_system_processes)
+                                    .on_change(|on, _, cx| {
+                                        settings::update(cx, |settings| {
+                                            settings.processes_page_hides_system_processes = *on;
+                                        });
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(count),
+                            ),
                     ),
             )
             .child(
@@ -116,11 +151,13 @@ impl Render for ProcessesPage {
     }
 }
 
-/// The rows of the table, and how they are searched and sorted.
+/// The rows of the table, and how they are searched, filtered and sorted.
 struct ProcessTable {
     /// Every Process of the newest Sample, or why the list is unavailable.
     processes: Result<Vec<Process>, Unavailable>,
     search: String,
+    /// Whether System Processes are left out of the rows.
+    hide_system_processes: bool,
     sort: ProcessSort,
     /// The Processes the table shows, in order.
     rows: Vec<Process>,
@@ -131,6 +168,7 @@ impl Default for ProcessTable {
         Self {
             processes: Err(Unavailable::NeedsEarlierSample),
             search: String::new(),
+            hide_system_processes: false,
             sort: FIRST_SORT,
             rows: Vec::new(),
         }
@@ -153,10 +191,15 @@ fn update_rows(
     let delegate = table.delegate_mut();
     change(delegate);
     delegate.rows = match &delegate.processes {
-        Ok(processes) => process_rows(processes, &delegate.search, delegate.sort)
-            .into_iter()
-            .cloned()
-            .collect(),
+        Ok(processes) => {
+            let rows = process_rows(processes, &delegate.search, delegate.sort);
+            let rows = if delegate.hide_system_processes {
+                without_system_processes(rows)
+            } else {
+                rows
+            };
+            rows.into_iter().cloned().collect()
+        }
         Err(_) => Vec::new(),
     };
 
@@ -190,6 +233,7 @@ impl TableDelegate for ProcessTable {
             ProcessColumn::Cpu | ProcessColumn::Threads | ProcessColumn::Pid => 80.,
             ProcessColumn::Memory => 100.,
             ProcessColumn::User => 130.,
+            ProcessColumn::SystemProcess | ProcessColumn::ProtectedProcess => 130.,
             ProcessColumn::Path => 480.,
         };
         let numeric = matches!(

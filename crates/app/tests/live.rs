@@ -84,3 +84,58 @@ fn every_running_process_appears_including_protected_processes() {
     child.kill().unwrap();
     child.wait().unwrap();
 }
+
+#[test]
+fn labels_follow_the_real_program_file_and_its_user() {
+    // A copy of sleep outside the system volume, started through a path
+    // that begins with /usr. macOS runs a copied system program only after
+    // it is signed again.
+    let folder = std::env::temp_dir().join(format!("chibechi-labels-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let copy = folder.join("sleep");
+    std::fs::copy("/bin/sleep", &copy).unwrap();
+    let signed = Command::new("codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(&copy)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+    let disguised = format!("/usr/bin/../..{}", copy.display());
+    let mut copied_sleep = Command::new(&disguised).arg("30").spawn().unwrap();
+    let mut system_sleep = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    let find = |pid: u32| -> &Process {
+        processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .unwrap_or_else(|| panic!("PID {pid} is missing"))
+    };
+    let labels = |process: &Process| (process.is_system_process(), process.protected.clone());
+    let yes = || Value::Available(true);
+    let no = || Value::Available(false);
+
+    // macOS gives the real place of the copy, so ".." cannot fake a System
+    // Process.
+    let copied = find(copied_sleep.id());
+    let real_path = std::fs::canonicalize(&copy).unwrap();
+    assert_eq!(
+        copied.path,
+        Value::Available(real_path.to_string_lossy().into_owned())
+    );
+    assert_eq!(labels(copied), (no(), no()));
+    // The same program in /bin is a System Process run by this user.
+    assert_eq!(labels(find(system_sleep.id())), (yes(), no()));
+    // launchd ships with macOS and runs as root.
+    assert_eq!(labels(find(1)), (yes(), yes()));
+    // This test's own program, built by cargo, is neither.
+    assert_eq!(labels(find(std::process::id())), (no(), no()));
+
+    for child in [&mut copied_sleep, &mut system_sleep] {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}

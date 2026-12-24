@@ -1,4 +1,5 @@
-//! Settings: the choices the user makes in the settings window.
+//! Settings: the choices the user makes in the settings window and on the
+//! pages.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -6,7 +7,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// The choices the user makes in the settings window.
+/// The choices the user makes in the settings window and on the pages.
 ///
 /// A settings file holds them as JSON. Every setting is optional in a file:
 /// a missing one reads as its default, so a file saved by an older version
@@ -18,6 +19,9 @@ pub struct Settings {
     pub update_rate: UpdateRate,
     /// Whether ChiBeChi asks GitHub Releases once a day for a newer version.
     pub check_for_new_versions: bool,
+    /// Whether the Processes page hides System Processes. Off by default, so
+    /// the list is complete.
+    pub processes_page_hides_system_processes: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +29,7 @@ impl Default for Settings {
         Self {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
+            processes_page_hides_system_processes: false,
         }
     }
 }

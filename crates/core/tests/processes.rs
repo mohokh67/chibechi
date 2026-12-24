@@ -17,6 +17,7 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
         pid,
         name: name.into(),
         user: "alice".into(),
+        protected: Value::Available(false),
         path: Value::Available(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
@@ -32,6 +33,7 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
         pid,
         name: name.into(),
         user: user.into(),
+        protected: Value::Available(true),
         path: Value::Available(path.into()),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
@@ -111,6 +113,8 @@ fn every_process_is_a_row_including_protected_processes() {
             Value::Unavailable(Unavailable::NeedsHelper),
             Value::Available("root".into()),
             Value::Available("1".into()),
+            Value::Available("Yes".into()),
+            Value::Available("Yes".into()),
             Value::Available("/sbin/launchd".into()),
         ]
     );
@@ -131,6 +135,8 @@ fn a_measured_process_shows_every_column_like_activity_monitor() {
             Value::Available("14".into()),
             Value::Available("alice".into()),
             Value::Available("812".into()),
+            Value::Available("No".into()),
+            Value::Available("No".into()),
             Value::Available("/Applications/Safari.app/Contents/MacOS/Safari".into()),
         ]
     );

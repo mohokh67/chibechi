@@ -1,6 +1,6 @@
 //! Settings through the core API: the update rates on offer, the version
-//! check switch and the settings file that keeps the user's choices between
-//! launches.
+//! check switch, the Processes page's "Hide System Processes" toggle and the
+//! settings file that keeps the user's choices between launches.
 
 use std::time::Duration;
 
@@ -70,6 +70,34 @@ fn a_settings_file_without_the_version_check_reads_as_on() {
 
     assert!(settings.check_for_new_versions);
     assert_eq!(settings.update_rate, UpdateRate::TwoSeconds);
+}
+
+#[test]
+fn the_processes_page_shows_system_processes_by_default() {
+    assert!(!Settings::default().processes_page_hides_system_processes);
+}
+
+#[test]
+fn a_settings_file_from_before_the_hide_toggle_shows_system_processes() {
+    let settings = read_settings_file(
+        &br#"{"update_rate": "two_seconds", "check_for_new_versions": false}"#[..],
+    )
+    .unwrap();
+
+    assert!(!settings.processes_page_hides_system_processes);
+    assert!(!settings.check_for_new_versions);
+}
+
+#[test]
+fn hiding_system_processes_is_remembered_after_saving() {
+    let settings = Settings {
+        processes_page_hides_system_processes: true,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
 }
 
 #[test]

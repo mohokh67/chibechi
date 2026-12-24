@@ -32,6 +32,9 @@ pub(super) struct ProcessReader {
     programs: HashMap<u32, Program>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// The user ID ChiBeChi runs as. A Process of any other user is a
+    /// Protected Process.
+    own_uid: libc::uid_t,
 }
 
 /// One Process: its PID and when it started, in Mach ticks. A PID alone can
@@ -68,6 +71,8 @@ impl ProcessReader {
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
+            // SAFETY: no preconditions; geteuid always succeeds.
+            own_uid: unsafe { libc::geteuid() },
         }
     }
 
@@ -116,6 +121,7 @@ impl ProcessReader {
                 pid,
                 name: program.name.clone(),
                 user: self.user_name(info.pbsi_uid),
+                protected: Value::Available(info.pbsi_uid != self.own_uid),
                 path: program.path.clone(),
                 cpu_percent,
                 memory_bytes,
@@ -236,6 +242,10 @@ fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable>
     }
 }
 
+/// The path of the program file that `pid` runs, from the file itself, not
+/// from how the program was started: macOS has already followed symlinks,
+/// `..`, letter case and firmlinks (checked on macOS 27.3). The System
+/// Process label relies on that.
 fn executable_path(pid: u32) -> Value<String> {
     let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buffer` has `buffer.len()` writable bytes.

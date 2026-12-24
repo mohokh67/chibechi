@@ -2,6 +2,7 @@
 //! UI shows. It has no UI and never calls macOS directly: everything from
 //! macOS comes in through a [`Platform`].
 
+mod labels;
 mod metric;
 mod monitor;
 mod platform;
@@ -10,6 +11,7 @@ mod sample;
 mod settings;
 mod version_check;
 
+pub use labels::without_system_processes;
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
 };
