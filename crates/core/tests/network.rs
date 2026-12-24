@@ -72,8 +72,13 @@ fn sample(seconds: u64, interfaces: Value<Vec<NetworkInterface>>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Default::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(Vec::new()),
+        memory: Default::default(),
         network: Network { interfaces },
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 
