@@ -21,6 +21,9 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Every macOS call goes in `MacPlatform`. The core only sees what the Platform returns.
 - An unavailable value is `Value::Unavailable(reason)`, never 0. Charts get `f64::NAN` for it, which the gpui-component `LineChart` skips.
 - Each metric is one `Metric` const in `crates/core/src/metric.rs`: name, one-sentence `summary` (hover tooltip), longer `explanation` (the "?" popover), `Unit` and `levels` (`None` for per-Process metrics, which have no Levels). Write values with `Metric::format`, never by hand. Pages show a metric with `metric_view::live_chart` (app); a new metric needs no new UI code. New units go in `Unit`, matching how Activity Monitor or Finder writes them.
+- `Levels` with `red_from` below `yellow_from` means a lower value is worse (battery charge, health, charger power, time left). Each Level covers its start value up to the next start, not included. Use `Levels::bands()` instead of comparing boundaries by hand.
+- Sensors live in `crates/core/src/sensor.rs`: the `Sensors` and `Battery` Sample sections, the `Sensor` and `BatteryDetail` enums (each has `metric()`), their Metric consts (kept out of `metric.rs`), and the Monitor queries `sensor`, `fan_count` and `battery`. `Sample.battery` is `Value<Battery>`, `NoBattery` on a Mac without one.
+- Slow-changing values (battery details) use `metric_view::value_card` instead of a chart.
 - A resource page shows its top 5 Processes with `top_list::render(Resource::X, monitor.processes(), cx)` (app). A new Process column is a `ProcessColumn` variant (core), a `Process` field and, for a resource, a `Resource` variant.
 - Tooltips use `metric_view::plain_words_tooltip`. A table cell shows an unavailable value as "Unavailable" with `Unavailable::text()` ("Unavailable: needs the Helper") on hover, because the full text does not fit a narrow column.
 - Level colors come only from `palette::level_color` (app). Its test simulates protanopia, deuteranopia and tritanopia on the light and dark backgrounds, so keep it passing when you change a color.
@@ -36,6 +39,14 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - libproc CPU times are Mach ticks, not nanoseconds: multiply by `mach_timebase_info` (125/3 on Apple Silicon).
 - `proc_pidpath(0)` fails with ESRCH: `kernel_task` has no executable file, so it is named by its short name.
 - Reading ~1,000 Processes costs about 10 ms per Sample, almost all of it kernel time inside libproc (measured with a C program too), so about 1% CPU at a 1-second rate. Paths and user names are cached per Process to keep it there. Sampling runs on the main thread.
+
+## Sensor gotchas
+
+- Sensors read without root. `platform/smc.rs` sends only the SMC read commands, never a write, so ChiBeChi never changes a fan or other hardware setting. Keep it that way.
+- Apple does not document SMC keys. `platform/sensors.rs` uses the families macmon and Stats use: `Tp` performance cores, `Te` efficiency cores, `Tg` GPU, `TH0` SSD, `F<n>Ac` fans, `PSTR` whole Mac. This matches M4 and later; M1 and M2 put both CPU clusters under `Tp`, and M3 uses `Tf`, so some cards can read "this Mac does not report it" there.
+- Each SMC value read is a round trip to the SMC firmware, about 100 µs. A Sample reads about 60 keys, about 7 ms on the main thread (CPU time is small).
+- IOReport's "Energy Model" group on this Mac mini (M6, macOS 27.3) gives only GPU energy to normal apps, so CPU and memory power read `NotReported` here. Older Macs also give `CPU Energy` and `DRAM` channels, which the same code adds up.
+- A Mac mini has an `AppleSmartBattery` IORegistry entry with `BatteryInstalled = No` and zeros. Decide "has a battery" from the power-source list (`IOPSCopyPowerSourcesList`), never from that entry. This Mac has no battery, so battery reading is only tested with fake Samples.
 
 ## Build gotchas
 
@@ -53,7 +64,8 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Core tests drive the public API with `FakePlatform` replaying a Sample file (JSON Lines) from `crates/core/tests/fixtures/`. Record one on this Mac with `cargo run -p chibechi --example record_samples -- <file.jsonl> [count]`.
 - Every Sample field after `timestamp` is `#[serde(default)]`, so a missing field reads as `Unavailable::NotRecorded`. Keep new fields defaulted so old fixtures stay valid. The same goes for new `Process` fields.
 - Process tests build their Samples in code (`crates/core/tests/processes.rs`) instead of recording them: a recorded Process list holds the user's account name, Apps and home folder paths.
-- `crates/app/tests/live.rs` runs the same API against `MacPlatform`.
+- `crates/app/tests/live.rs` runs the same API against `MacPlatform`. CI runners are virtual Macs with no Sensors and no battery, so live tests accept "unavailable with a reason" as well as a value.
+- `crates/core/tests/fixtures/sensors.jsonl` is a Mac mini (one fan, no battery). Battery tests build fake Samples from `{"timestamp":...}` lines and set `sample.battery`, so they keep compiling when Sample gains fields.
 - Tests never reach the internet. `crates/app/tests/latest_release.rs` points `latest_release::fetch` at a stub server on 127.0.0.1 and checks the exact request headers, so a new header fails it on purpose.
 - To run the app without touching your own settings and version check file, start it with `HOME` set to an empty temp folder: `std::env::home_dir` reads `HOME`.
 - Slow live tests are `#[ignore]` so local runs stay fast, and CI runs them with `-- --include-ignored`. `crates/app/tests/cpu_budget.rs` (one test per file, so `getrusage(RUSAGE_SELF)` measures only it) samples for 60 s and fails above 1% CPU. Run it with `cargo test -p chibechi --test cpu_budget -- --include-ignored`.

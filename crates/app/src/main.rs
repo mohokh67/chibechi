@@ -3,6 +3,7 @@ mod main_window;
 mod metric_view;
 mod palette;
 mod processes_page;
+mod sensors_page;
 mod settings;
 mod settings_window;
 mod support_folder;

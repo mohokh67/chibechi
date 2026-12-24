@@ -11,6 +11,7 @@ chibechi-core.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+core-foundation = "0.10"
 libc = "0.2"
 mach2 = "0.6"
 # For the version check only. native-tls uses macOS's own TLS and trusted
