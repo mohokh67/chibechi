@@ -1,16 +1,24 @@
 # Releasing ChiBeChi
 
-A release is one push of a version tag, such as `v0.1.0`. The tag starts `.github/workflows/release.yml` on an Apple Silicon runner. It does not run on branch pushes or pull requests. The workflow:
+A release is one push of a version tag, such as `v0.1.0`. The tag starts `.github/workflows/release.yml` on Apple Silicon runners. It does not run on branch pushes or pull requests. The workflow has two jobs, so that no build code (the build scripts and procedural macros of every dependency) runs while the signing key is usable:
 
 ```
-check the secrets and the variable, and that the tag is the version in Cargo.toml
-scripts/bundle-app.sh --release      build the app and the Helper, sign both (Developer ID, hardened runtime, secure timestamp)
-scripts/notarize.sh ChiBeChi.app     notarize, staple, check Gatekeeper
-scripts/make-dmg.sh                  pack ChiBeChi-<version>.dmg with a link to /Applications, sign it
-scripts/notarize.sh <dmg>            notarize, staple, check Gatekeeper
-gh release create                    upload the disk image to the GitHub Release for the tag
-scripts/update-tap.sh                write Casks/chibechi.rb (version, sha256) to mohokh67/homebrew-chibechi
-delete the temporary keychain and the API key file
+build (no secrets, read-only token)
+  scripts/bundle-app.sh --build-only dist   build the app and the Helper in release mode for CHIBECHI_TEAM_ID
+  check that the tag is v + the version in Cargo.toml
+  pack dist/ as binaries.tar, pass its SHA-256 to the next job, upload it as an artifact
+
+release (environment "release", needs build, runs no cargo)
+  check the secrets; check out only scripts/, bundle/ and packaging/
+  download binaries.tar, check its SHA-256, unpack it
+  import the Developer ID certificate into a temporary keychain
+  scripts/bundle-app.sh --from-binaries dist   bundle, sign both (Developer ID, hardened runtime, secure timestamp)
+  scripts/notarize.sh dist/ChiBeChi.app        notarize, staple, check Gatekeeper
+  scripts/make-dmg.sh                          pack ChiBeChi-<version>.dmg with a link to /Applications, sign it
+  scripts/notarize.sh <dmg>                    notarize, staple, check Gatekeeper
+  gh release create                            upload the disk image to the GitHub Release for the tag
+  scripts/update-tap.sh                        write Casks/chibechi.rb (version, sha256) to mohokh67/homebrew-chibechi
+  delete the temporary keychain and the API key file (always, also after a failure)
 ```
 
 Every step is a script, so you can also do a release by hand (see "Release by hand").
@@ -50,7 +58,7 @@ You need a paid Apple Developer Program membership, as the Account Holder (only 
    | `APPLE_NOTARY_ISSUER_ID` | The Issuer ID of that API key |
    | `HOMEBREW_TAP_TOKEN` | The fine-grained token from step 3 |
 
-3. Add one variable (not a secret: the Team ID is in every signature) to the same environment:
+3. Add one repository variable (Settings > Secrets and variables > Actions > Variables > Repository variables). It is not a secret: the Team ID is in every signature. It must be a repository variable, not an environment variable, because the build job, which has no access to the `release` environment, builds the Helper for it.
 
    | Variable | What it holds |
    | --- | --- |
@@ -65,12 +73,12 @@ base64 -i AuthKey_XXXXXXXXXX.p8 | gh secret set APPLE_NOTARY_KEY_P8_BASE64 --env
 gh secret set APPLE_NOTARY_KEY_ID --env release --repo mohokh67/chibechi
 gh secret set APPLE_NOTARY_ISSUER_ID --env release --repo mohokh67/chibechi
 gh secret set HOMEBREW_TAP_TOKEN --env release --repo mohokh67/chibechi
-gh variable set CHIBECHI_TEAM_ID --env release --body ABCDE12345 --repo mohokh67/chibechi
+gh variable set CHIBECHI_TEAM_ID --body ABCDE12345 --repo mohokh67/chibechi
 ```
 
 `gh secret set` without a value asks for it, so it does not go into your shell history. Delete the `.p12` file when you are done. Keep the `.p8` file somewhere safe, or delete it too and make a new key when you need one.
 
-If a secret or the variable is missing, the workflow stops at its first step and names what is missing.
+If the variable is missing, the build job stops at its first step. If a secret is missing, the release job stops at its first step, after the build, and names what is missing.
 
 ### 5. Make the repository public
 
@@ -115,6 +123,8 @@ gh release create v0.1.0 target/release/ChiBeChi-0.1.0.dmg --verify-tag --genera
 scripts/update-tap.sh 0.1.0 target/release/ChiBeChi-0.1.0.dmg
 ```
 
+The workflow splits the first command in two (`--build-only <dir>`, then `--from-binaries <dir>`), so that the signing job runs no build code. You can do the same by hand: `CHIBECHI_TEAM_ID=ABCDE12345 scripts/bundle-app.sh --build-only dist` puts the two programs and their version in `dist/`, and `scripts/bundle-app.sh --from-binaries dist` makes and signs `dist/ChiBeChi.app` without running cargo.
+
 To try the packaging without a Developer ID, sign ad hoc and skip notarization: `CHIBECHI_TEAM_ID=ABCDE12345 CHIBECHI_SIGN_IDENTITY=- scripts/bundle-app.sh`, then `CHIBECHI_SIGN_IDENTITY=- scripts/make-dmg.sh target/debug/ChiBeChi.app ChiBeChi-test.dmg`. Gatekeeper rejects such a copy. `scripts/render-cask.sh 0.1.0 ChiBeChi-test.dmg` prints the cask without changing the tap.
 
 ## What is signed, and how
@@ -125,7 +135,7 @@ To try the packaging without a Developer ID, sign ad hoc and skip notarization: 
   - `bundle/Info.plist` has the text of that dialog in `NSLocationUsageDescription` and `NSLocationWhenInUseUsageDescription` (macOS 11 and later read the second one when the app asks with `requestWhenInUseAuthorization`).
 - The disk image: Developer ID and secure timestamp. Apple notarizes it, and the ticket is stapled to it and to the app inside.
 
-The Developer ID certificate lives only in the `release` environment's secrets and, during a release, in a keychain that only that job has, that only `codesign` may use, and that the job deletes at the end.
+The Developer ID certificate lives only in the `release` environment's secrets and, during a release, in a keychain that only the release job has, that only `codesign` may use, and that the job deletes at the end. The release job runs no cargo and no build code: it signs the programs that the build job, which has no secrets, built.
 
 ## Follow-ups
 

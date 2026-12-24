@@ -51,6 +51,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 ## Release
 
 - `.github/workflows/release.yml` runs only on a pushed `v*.*.*` tag. Each of its steps is a script in `scripts/` (`bundle-app.sh`, `notarize.sh`, `make-dmg.sh`, `render-cask.sh`, `update-tap.sh`), so a maintainer can run a release by hand. `docs/release.md` lists the secrets (in the `release` environment) and the steps.
+- The workflow has two jobs: `build` (no secrets, `bundle-app.sh --build-only dist`) and `release` (secrets, `bundle-app.sh --from-binaries dist`, no cargo), so no dependency's build script or procedural macro runs while the Developer ID key is usable. Keep it that way: never add a cargo, build or test step to the `release` job. `CHIBECHI_TEAM_ID` is a repository variable, because `build` has no access to the environment.
 - Never run `notarize.sh` or `update-tap.sh` for real from an agent session: they send code to Apple and commit to the tap. Test them with a fake `xcrun` or `gh` first on `PATH`. Ad hoc builds (`CHIBECHI_SIGN_IDENTITY=-`) go through `bundle-app.sh` and `make-dmg.sh`, and Gatekeeper (`spctl`) rejects them.
 - The app's entitlements are in `bundle/chibechi.entitlements`. Under the hardened runtime, each protected resource (Location today) needs an entitlement there and a usage text in `bundle/Info.plist`, or macOS never shows its permission dialog.
 - `codesign` always gets `--timestamp`: a real identity needs the network to sign, and ad hoc signing skips the timestamp without an error.
