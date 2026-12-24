@@ -15,9 +15,11 @@ use chibechi_core::{
 fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Process {
     Process {
         pid,
+        pid_version: Value::Available(pid + 100_000),
         name: name.into(),
         user: "alice".into(),
         path: Value::Available(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
+        suspended: Value::Available(false),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
         threads: Value::Available(threads),
@@ -30,9 +32,11 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
         pid,
+        pid_version: Value::Available(pid + 100_000),
         name: name.into(),
         user: user.into(),
         path: Value::Available(path.into()),
+        suspended: Value::Available(false),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),
@@ -45,6 +49,8 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
         cpu: Cpu::default(),
         processes: Value::Available(processes),
         memory: Memory::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 
