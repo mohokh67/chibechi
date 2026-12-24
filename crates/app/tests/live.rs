@@ -1,15 +1,19 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, Monitor, Process, ProcessAction, Signal, TimeRange,
-    Unavailable, Value, Volume, check_action,
+    ActionCheck, ActionError, ActionResult, App, Exposure, ListeningPort, Monitor, Ports, Process,
+    ProcessAction, ProcessColumn, ProcessSort, ProcessView, Protocol, Signal, SortOrder, Subject,
+    TableRow, TimeRange, Unavailable, Value, Volume, apps, check_action, check_app_action,
+    process_table,
 };
 
 #[test]
@@ -406,6 +410,156 @@ fn a_process_action_never_reaches_a_process_once_it_runs_another_program() {
     assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
 }
 
+/// The row of the Process with `pid`, at any depth of `rows`.
+fn find_row(rows: &[TableRow], pid: u32) -> Option<&TableRow> {
+    rows.iter().find_map(|row| match &row.subject {
+        Subject::Process(process) if process.pid == pid => Some(row),
+        _ => find_row(&row.children, pid),
+    })
+}
+
+#[test]
+fn a_child_process_is_under_this_test_in_the_tree_and_keeps_its_start_time() {
+    // The child waits for a line, then runs another program in the same PID.
+    let mut child = Child::start(
+        Command::new("/bin/sh")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let shell = wait_for(&mut monitor, pid, |_| true);
+    let processes = monitor.processes().unwrap();
+    let own = processes
+        .iter()
+        .find(|process| process.pid == std::process::id())
+        .unwrap();
+
+    assert_eq!(shell.parent_pid, Value::Available(std::process::id()));
+    // A child belongs to the same App as the Process that started it.
+    assert!(own.responsible_pid.available().is_some());
+    assert_eq!(shell.responsible_pid, own.responsible_pid);
+    let started = *shell.started_at.available().expect("a child's start time");
+    assert!(*own.started_at.available().expect("own start time") <= started);
+
+    let by_pid = ProcessSort {
+        column: ProcessColumn::Pid,
+        order: SortOrder::Ascending,
+    };
+    let rows = process_table(processes, ProcessView::Tree, &pid.to_string(), by_pid);
+    let own_row = find_row(&rows, std::process::id()).expect("this test leads to its child");
+    assert!(find_row(&own_row.children, pid).is_some());
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let sleep = wait_for(&mut monitor, pid, |process| process.name == "sleep");
+    assert_ne!(sleep.pid_version, shell.pid_version);
+    assert_eq!(sleep.started_at, shell.started_at);
+}
+
+/// An App this test builds and opens: an AppleScript App that stays open
+/// until it is asked to quit, and then leaves a file named `quit-asked` in
+/// its folder. A signal ends it without that file. Dropping it ends it, even
+/// when a test fails half way, and deletes it.
+struct TestApp {
+    folder: PathBuf,
+    bundle_path: String,
+}
+
+impl TestApp {
+    fn open(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("chibechi-live-app-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The path macOS gives, without links such as /var to /private/var.
+        let folder = folder.canonicalize().unwrap();
+        let bundle = folder.join(format!("{name}.app"));
+        let touch = format!(
+            "do shell script \"touch \" & quoted form of \"{}\"",
+            folder.join("quit-asked").display()
+        );
+        let built = Command::new("/usr/bin/osacompile")
+            .arg("-s")
+            .arg("-o")
+            .arg(&bundle)
+            .args(["-e", "on idle", "-e", "return 1", "-e", "end idle"])
+            .args([
+                "-e",
+                "on quit",
+                "-e",
+                &touch,
+                "-e",
+                "continue quit",
+                "-e",
+                "end quit",
+            ])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let opened = Command::new("/usr/bin/open")
+            .args(["-g", "-n"])
+            .arg(&bundle)
+            .status()
+            .unwrap();
+        assert!(opened.success());
+        Self {
+            folder,
+            bundle_path: bundle.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Takes Samples until the App runs, and returns it as the newest Sample
+    /// shows it.
+    fn wait_until_it_runs(&self, monitor: &mut Monitor<MacPlatform>) -> App {
+        for _ in 0..250 {
+            monitor.take_sample();
+            let found = apps(monitor.processes().unwrap())
+                .into_iter()
+                .find(|app| app.bundle_path == self.bundle_path);
+            if let Some(app) = found {
+                return app;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{} never ran", self.bundle_path);
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        // Only this test's App runs from this folder.
+        let _ = Command::new("/usr/bin/pkill")
+            .args(["-KILL", "-f"])
+            .arg(&self.bundle_path)
+            .status();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn quit_on_an_app_asks_it_to_quit_like_cmd_q() {
+    let test_app = TestApp::open("ChiBeChi Quit Test");
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let app = test_app.wait_until_it_runs(&mut monitor);
+    assert_eq!(app.name, "ChiBeChi Quit Test");
+
+    let ActionCheck::RunsNow(request) = check_app_action(&app, ProcessAction::Quit) else {
+        panic!("Quit on an App asks for more than a click");
+    };
+    assert_eq!(monitor.run_action(request).result, ActionResult::Waiting);
+
+    for _ in 0..250 {
+        monitor.take_sample();
+        if monitor.last_action().unwrap().result != ActionResult::Waiting {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(monitor.last_action().unwrap().result, ActionResult::Done);
+    assert!(
+        test_app.folder.join("quit-asked").exists(),
+        "the App got the request to quit, not a signal"
+    );
+}
+
 #[test]
 fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
     // macOS keeps only the first 16 characters of a program's name as its
@@ -451,4 +605,107 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     );
     drop(child);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The Ports of a new Sample that reads the socket list.
+fn ports_now(monitor: &mut Monitor<MacPlatform>) -> Ports {
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    monitor.ports().expect("macOS gives the socket list")
+}
+
+fn find_port(ports: &Ports, protocol: &str, port: u16) -> ListeningPort {
+    ports
+        .listening_ports
+        .iter()
+        .find(|found| found.port == port && found.protocol.name() == protocol)
+        .unwrap_or_else(|| panic!("{protocol} port {port} is missing"))
+        .clone()
+}
+
+#[test]
+fn a_loopback_listener_is_open_to_this_mac_only_and_a_wildcard_one_to_the_network() {
+    let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wildcard = TcpListener::bind("0.0.0.0:0").unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    // Until the UI shows Ports, Samples skip the socket list.
+    monitor.take_sample();
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+    let ports = ports_now(&mut monitor);
+    let own = std::process::id();
+
+    let port = find_port(&ports, "TCP", loopback.local_addr().unwrap().port());
+    assert_eq!(port.exposure, Exposure::ThisMacOnly);
+    assert_eq!(port.state(), "Listening");
+    assert_eq!(port.owner.pid, own);
+    let owner = port.owner.process.expect("this test's Process owns it");
+    assert_eq!(owner.pid, own);
+
+    let port = find_port(&ports, "TCP", wildcard.local_addr().unwrap().port());
+    assert_eq!(port.exposure, Exposure::OpenToNetwork);
+    assert!(port.address.is_unspecified());
+    assert_eq!(port.owner.pid, own);
+}
+
+#[test]
+fn a_socket_keeps_its_id_while_watched_and_gets_a_new_one_after_a_break() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let first = find_port(&ports_now(&mut monitor), "TCP", port);
+    let second = find_port(&ports_now(&mut monitor), "TCP", port);
+    assert_eq!(second.id, first.id);
+    assert!(second.is_same(&first));
+
+    monitor.watch_ports(false);
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+    let after = find_port(&ports_now(&mut monitor), "TCP", port);
+    assert_ne!(after.id, first.id);
+    assert!(!after.is_same(&first));
+}
+
+#[test]
+fn ipv6_and_udp_listening_ports_appear_too() {
+    let ipv6 = TcpListener::bind("[::1]:0").unwrap();
+    let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let ports = ports_now(&mut monitor);
+
+    let port = find_port(&ports, "TCP", ipv6.local_addr().unwrap().port());
+    assert_eq!(port.address, ipv6.local_addr().unwrap().ip());
+    assert_eq!(port.exposure, Exposure::ThisMacOnly);
+    let port = find_port(&ports, "UDP", udp.local_addr().unwrap().port());
+    assert_eq!(port.protocol, Protocol::Udp);
+    assert_eq!(port.exposure, Exposure::OpenToNetwork);
+}
+
+#[test]
+fn a_loopback_connection_shows_its_state_bytes_and_open_time() {
+    let start = SystemTime::now() - Duration::from_secs(1);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    client.write_all(&[7; 5_000]).unwrap();
+    server.read_exact(&mut [0; 5_000]).unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let ports = ports_now(&mut monitor);
+    let end = SystemTime::now() + Duration::from_secs(1);
+
+    let connection = ports
+        .connections
+        .iter()
+        .find(|connection| connection.local_port == client.local_addr().unwrap().port())
+        .expect("the client's Connection is listed");
+    assert_eq!(connection.remote, listener.local_addr().unwrap());
+    assert_eq!(connection.state(), "Established");
+    assert_eq!(connection.owner.pid, std::process::id());
+    let sent = *connection.bytes_out.available().expect("bytes out");
+    assert!(sent >= 5_000.0, "{sent} bytes out");
+    let opened = SystemTime::from(
+        *connection
+            .open_since
+            .available()
+            .expect("macOS says when it opened"),
+    );
+    assert!((start..end).contains(&opened), "{opened:?}");
 }

@@ -80,6 +80,27 @@ pub const PROCESS_THREADS: Metric = Metric {
     levels: None,
 };
 
+/// How much data came in through one Connection.
+pub const CONNECTION_BYTES_IN: Metric = Metric {
+    name: "Bytes in",
+    summary: "How much data this Connection received since it opened.",
+    explanation: "Each Connection counts the data that came in from the other end, from the \
+        moment it opened. A big number on a Connection to an address you do not know can show \
+        which Process downloads the most.",
+    unit: Unit::DataSize,
+    levels: None,
+};
+
+/// How much data went out through one Connection.
+pub const CONNECTION_BYTES_OUT: Metric = Metric {
+    name: "Bytes out",
+    summary: "How much data this Connection sent since it opened.",
+    explanation: "Each Connection counts the data it sent to the other end, from the moment it \
+        opened. A big number shows which Process uploads the most.",
+    unit: Unit::DataSize,
+    levels: None,
+};
+
 impl Metric {
     /// A value as the user reads it, or why it is unavailable. Never "0" for
     /// an unavailable value.
@@ -168,6 +189,10 @@ pub enum Unit {
     /// A memory size in bytes, written like Activity Monitor's Memory column
     /// (base 1024): "1,000 bytes", "976 KB", "11.8 MB", "1.15 GB".
     MemorySize,
+    /// An amount of data in bytes, such as what went through a Connection,
+    /// written like Finder writes file sizes (base 1000): "999 bytes",
+    /// "1 KB", "12.3 MB", "1.23 GB".
+    DataSize,
     /// A whole number, with thousands separators: "1,234".
     Count,
 }
@@ -176,7 +201,8 @@ impl Unit {
     fn format(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.1}%"),
-            Unit::MemorySize => format_memory_size(value),
+            Unit::MemorySize => format_byte_count(value, 1024),
+            Unit::DataSize => format_byte_count(value, 1000),
             Unit::Count => group_thousands(value.round() as u64),
         }
     }
@@ -186,7 +212,7 @@ impl Unit {
     pub fn full_scale(self) -> Option<f64> {
         match self {
             Unit::Percent => Some(100.0),
-            Unit::MemorySize | Unit::Count => None,
+            Unit::MemorySize | Unit::DataSize | Unit::Count => None,
         }
     }
 
@@ -195,18 +221,18 @@ impl Unit {
     pub fn format_scale(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.0}%"),
-            Unit::MemorySize | Unit::Count => self.format(value),
+            Unit::MemorySize | Unit::DataSize | Unit::Count => self.format(value),
         }
     }
 }
 
-/// Writes a memory size the way macOS writes it in memory style
-/// (`ByteCountFormatter.CountStyle.memory`, checked on macOS 27.3). Under
-/// 1 KB it counts bytes. Above, it picks the largest unit (each 1024 times
-/// the last) whose rounded value stays under 1024, rounds half up to 0
-/// decimals for KB, 1 for MB and 2 for larger units, and drops trailing
-/// zeros.
-fn format_memory_size(bytes: f64) -> String {
+/// Writes a byte count the way macOS writes it in memory style (`base` 1024,
+/// `ByteCountFormatter.CountStyle.memory`) or file style (`base` 1000,
+/// `.file`), checked on macOS 27.3. Under 1 KB it counts bytes. Above, it
+/// picks the largest unit (each `base` times the last) whose rounded value
+/// stays under `base`, rounds half up to 0 decimals for KB, 1 for MB and 2
+/// for larger units, and drops trailing zeros.
+fn format_byte_count(bytes: f64, base: u64) -> String {
     const UNITS: [(&str, u32); 6] = [
         ("KB", 0),
         ("MB", 1),
@@ -219,15 +245,15 @@ fn format_memory_size(bytes: f64) -> String {
     match bytes {
         0 => return String::from("Zero KB"),
         1 => return String::from("1 byte"),
-        2..1024 => return format!("{} bytes", group_thousands(bytes)),
+        2.. if bytes < base => return format!("{} bytes", group_thousands(bytes)),
         _ => {}
     }
     let mut size = bytes as f64;
     for (unit, decimals) in UNITS {
-        size /= 1024.0;
+        size /= base as f64;
         let scale = 10_u64.pow(decimals);
         let rounded = (size * scale as f64).round() as u64;
-        if rounded < 1024 * scale {
+        if rounded < base * scale {
             let whole = group_thousands(rounded / scale);
             let fraction = format!("{:0width$}", rounded % scale, width = decimals as usize);
             let fraction = fraction.trim_end_matches('0');
@@ -238,7 +264,7 @@ fn format_memory_size(bytes: f64) -> String {
             };
         }
     }
-    unreachable!("a u64 byte count is under 16 EB")
+    unreachable!("a u64 byte count is under 1,000 EB")
 }
 
 /// A whole number with a comma between each group of three digits: "1,234".

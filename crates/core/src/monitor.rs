@@ -4,8 +4,11 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget};
-use crate::{ActionError, Platform, Process, ProcessAction, Sample, Timestamp, Unavailable, Value};
+use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
+use crate::{
+    ActionError, Platform, Ports, Process, ProcessAction, Sample, Socket, Subject, Timestamp,
+    Unavailable, Value,
+};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -62,11 +65,14 @@ pub struct Point {
 pub struct Monitor<P> {
     platform: P,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
-    /// their Processes.
+    /// their Processes and sockets.
     live: VecDeque<Sample>,
     /// The Processes of the newest Sample. Older Samples drop theirs: no
     /// query reads them, and a minute of every Process would take megabytes.
     processes: Value<Vec<Process>>,
+    /// The socket list of the newest Sample. Ports data is live only, so
+    /// older Samples drop theirs.
+    sockets: Value<Vec<Socket>>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
 }
@@ -77,6 +83,7 @@ impl<P: Platform> Monitor<P> {
             platform,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            sockets: Value::Unavailable(Unavailable::NeedsEarlierSample),
             last_action: None,
         }
     }
@@ -85,6 +92,7 @@ impl<P: Platform> Monitor<P> {
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
+        self.sockets = std::mem::take(&mut newest.sockets);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -111,22 +119,55 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
+    /// The Listening Ports and Connections of the newest Sample, each with
+    /// its owner Process and App, or why the socket list is unavailable. A
+    /// Process Action on an owner names it by PID and PID version, like one
+    /// from the Process table.
+    pub fn ports(&self) -> Result<Ports, Unavailable> {
+        match &self.sockets {
+            Value::Available(sockets) => {
+                let processes = self.processes().unwrap_or_default();
+                Ok(Ports::of(sockets, processes))
+            }
+            Value::Unavailable(reason) => Err(reason.clone()),
+        }
+    }
+
+    /// Whether the next Samples read the socket list for [`Monitor::ports`].
+    /// The UI turns it on only while it shows Ports, because reading the
+    /// list costs CPU time. Turning it off forgets the list at once, so
+    /// Ports never shows sockets from before the user came back.
+    pub fn watch_ports(&mut self, watch: bool) {
+        self.platform.watch_sockets(watch);
+        if !watch {
+            self.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+    }
+
     /// Runs the Process Action of `request`, because the user clicked it (and
     /// confirmed it, when [`check_action`](crate::check_action) asked for
     /// that). Returns its result, which [`Monitor::last_action`] keeps.
     ///
-    /// Nothing is sent when the Process has no PID version, because its PID
-    /// alone could name another Process.
+    /// An action on an App goes to each of its Processes, except Quit, which
+    /// asks the App itself to quit the way Cmd-Q does. Nothing is sent to a
+    /// Process that has no PID version, because its PID alone could name
+    /// another Process.
     pub fn run_action(&mut self, request: ActionRequest) -> &ActionReport {
         let action = request.action();
-        let result = match ActionTarget::of(request.process()) {
-            None => ActionResult::Failed(ActionError::Unidentified),
-            Some(target) => match self.platform.run_action(target, action) {
-                Ok(()) if action == ProcessAction::Quit => ActionResult::Waiting,
-                Ok(()) => ActionResult::Done,
-                Err(error) => ActionResult::Failed(error),
-            },
-        };
+        let quit_app =
+            action == ProcessAction::Quit && matches!(request.subject(), Subject::App(_));
+        let outcomes: Vec<Result<(), ActionError>> = targets(request.subject(), action)
+            .into_iter()
+            .map(|process| {
+                let target = ActionTarget::of(process).ok_or(ActionError::Unidentified)?;
+                if quit_app {
+                    self.platform.quit_app(target)
+                } else {
+                    self.platform.run_action(target, action)
+                }
+            })
+            .collect();
+        let result = ActionResult::of(action, &outcomes);
         let sent_at = self.live.back().map(|sample| sample.timestamp);
         self.last_action
             .insert(ActionReport::new(request, result, sent_at))

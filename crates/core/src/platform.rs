@@ -19,6 +19,17 @@ pub trait Platform {
         target: ActionTarget,
         action: ProcessAction,
     ) -> Result<(), ActionError>;
+
+    /// Asks the App whose own Process is `target` to quit, the way Cmd-Q
+    /// does, so it can ask to save work and end its helpers. Returns
+    /// [`ActionError::Ended`] in the same cases as
+    /// [`run_action`](Platform::run_action).
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError>;
+
+    /// Whether the next Samples read the socket list. Reading it costs CPU
+    /// time, so the UI asks for it only while it shows Ports. A Platform
+    /// that does not need to save that time ignores this.
+    fn watch_sockets(&mut self, _watch: bool) {}
 }
 
 /// A Platform that replays recorded Samples in order, and records every
@@ -29,6 +40,7 @@ pub struct FakePlatform {
     /// Action can reach.
     running: Vec<ActionTarget>,
     ran: Vec<(ActionTarget, ProcessAction)>,
+    quit_apps: Vec<ActionTarget>,
 }
 
 impl FakePlatform {
@@ -37,12 +49,20 @@ impl FakePlatform {
             samples: samples.into_iter(),
             running: Vec::new(),
             ran: Vec::new(),
+            quit_apps: Vec::new(),
         }
     }
 
-    /// Every Process Action this Platform ran, oldest first.
+    /// Every Process Action this Platform ran, oldest first. An App asked
+    /// to quit is in [`FakePlatform::quit_apps`] instead.
     pub fn ran_actions(&self) -> &[(ActionTarget, ProcessAction)] {
         &self.ran
+    }
+
+    /// The own Process of every App this Platform asked to quit the way
+    /// Cmd-Q does, oldest first.
+    pub fn quit_apps(&self) -> &[ActionTarget] {
+        &self.quit_apps
     }
 }
 
@@ -75,6 +95,16 @@ impl Platform for FakePlatform {
             return Err(ActionError::Ended);
         }
         self.ran.push((target, action));
+        Ok(())
+    }
+
+    /// Asks the App to quit when `target` is in the newest replayed Sample,
+    /// and records it.
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.quit_apps.push(target);
         Ok(())
     }
 }

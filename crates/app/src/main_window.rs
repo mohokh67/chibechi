@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, UpdateRate};
+use chibechi_core::{ActionRequest, Monitor, UpdateRate};
 use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
     Window, div, px,
@@ -12,6 +12,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::ports_page::PortsPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{cpu_page, settings, version_check};
@@ -20,15 +21,17 @@ use crate::{cpu_page, settings, version_check};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Cpu,
+    Ports,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 2] = [Page::Cpu, Page::Processes];
+    const ALL: [Page; 3] = [Page::Cpu, Page::Ports, Page::Processes];
 
     fn name(self) -> &'static str {
         match self {
             Page::Cpu => "CPU",
+            Page::Ports => "Ports",
             Page::Processes => "Processes",
         }
     }
@@ -39,11 +42,12 @@ pub struct MainWindow {
     monitor: Monitor<MacPlatform>,
     page: Page,
     processes_page: Entity<ProcessesPage>,
+    ports_page: Entity<PortsPage>,
     update_rate: UpdateRate,
     _sampling: Task<()>,
     _settings_changed: Subscription,
     _version_check_changed: Subscription,
-    _run_actions: Subscription,
+    _run_actions: [Subscription; 2],
 }
 
 impl MainWindow {
@@ -52,18 +56,24 @@ impl MainWindow {
         monitor.take_sample();
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
+        let ports_page = cx.new(|cx| PortsPage::new(window, cx));
         let update_rate = settings::get(cx).update_rate;
 
         // The only place a Process Action runs: after the user clicked it.
-        let run_actions = cx.subscribe(&processes_page, |this, page, RunAction(request), cx| {
-            let report = this.monitor.run_action(request.clone());
-            page.update(cx, |page, cx| page.show_last_action(Some(report), cx));
-        });
+        let run_actions = [
+            cx.subscribe(&processes_page, |this, _, RunAction(request), cx| {
+                this.run_action(request, cx);
+            }),
+            cx.subscribe(&ports_page, |this, _, RunAction(request), cx| {
+                this.run_action(request, cx);
+            }),
+        ];
 
         Self {
             monitor,
             page: Page::Cpu,
             processes_page,
+            ports_page,
             update_rate,
             _sampling: Self::sample_every(update_rate.interval(), cx),
             _settings_changed: settings::observe(cx, Self::settings_changed),
@@ -88,6 +98,9 @@ impl MainWindow {
                         page.show(this.monitor.processes(), cx);
                         page.show_last_action(this.monitor.last_action(), cx);
                     });
+                    if this.page == Page::Ports {
+                        this.show_ports(cx);
+                    }
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -106,6 +119,31 @@ impl MainWindow {
             cx.notify();
         }
     }
+
+    fn run_action(&mut self, request: &ActionRequest, cx: &mut Context<Self>) {
+        let report = self.monitor.run_action(request.clone());
+        self.processes_page
+            .update(cx, |page, cx| page.show_last_action(Some(report), cx));
+        self.ports_page
+            .update(cx, |page, cx| page.show_last_action(Some(report), cx));
+    }
+
+    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        // Samples read the socket list only while the Ports page shows.
+        self.monitor.watch_ports(page == Page::Ports);
+        if page == Page::Ports {
+            self.show_ports(cx);
+        }
+        cx.notify();
+    }
+
+    fn show_ports(&mut self, cx: &mut Context<Self>) {
+        self.ports_page.update(cx, |page, cx| {
+            page.show(self.monitor.ports(), cx);
+            page.show_last_action(self.monitor.last_action(), cx);
+        });
+    }
 }
 
 impl Render for MainWindow {
@@ -113,15 +151,13 @@ impl Render for MainWindow {
         let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
             SidebarMenuItem::new(page.name())
                 .active(page == self.page)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = page;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
         }));
         let body = match self.page {
             Page::Cpu => {
                 cpu_page::render(&self.monitor, self.update_rate.interval(), cx).into_any_element()
             }
+            Page::Ports => self.ports_page.clone().into_any_element(),
             Page::Processes => self.processes_page.clone().into_any_element(),
         };
 

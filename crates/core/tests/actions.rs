@@ -20,6 +20,9 @@ fn process(pid: u32, pid_version: u32, name: &str) -> Process {
         volume: Value::Available(Volume::Other),
         path: Value::Available(format!("/usr/local/bin/{name}")),
         suspended: Value::Available(false),
+        parent_pid: Value::Available(1),
+        responsible_pid: Value::Available(pid),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(10_000_000.0),
         threads: Value::Available(1.0),
@@ -43,6 +46,7 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        sockets: Value::default(),
     }
 }
 

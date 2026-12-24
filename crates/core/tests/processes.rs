@@ -22,6 +22,9 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, threads: f64) -> Pro
         volume: Value::Available(Volume::Other),
         path: Value::Available(format!("/Applications/{name}.app/Contents/MacOS/{name}")),
         suspended: Value::Available(false),
+        parent_pid: Value::Available(1),
+        responsible_pid: Value::Available(pid),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
         threads: Value::Available(threads),
@@ -41,6 +44,9 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str) -> Process {
         volume: Value::Available(Volume::System),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
+        parent_pid: Value::Available(1),
+        responsible_pid: Value::Unavailable(Unavailable::NeedsHelper),
+        started_at: Value::Unavailable(Unavailable::NeedsHelper),
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),
@@ -52,6 +58,7 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        sockets: Value::default(),
     }
 }
 

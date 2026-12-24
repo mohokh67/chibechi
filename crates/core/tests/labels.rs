@@ -41,6 +41,9 @@ fn process(pid: u32, user: &str, path: &str, volume: Volume) -> Process {
         volume: Value::Available(volume),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
+        parent_pid: Value::Available(1),
+        responsible_pid: Value::Available(pid),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: usage(1.5),
         memory_bytes: usage(20_000_000.0),
         threads: usage(4.0),
@@ -83,6 +86,7 @@ fn sample(processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(1)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        sockets: Value::default(),
     }
 }
 

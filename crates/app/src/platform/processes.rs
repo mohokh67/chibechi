@@ -2,9 +2,10 @@
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version and the
-//! executable path for every Process; resource usage and task info (CPU time, memory, threads) only
-//! for the user's own Processes. For a Process of another user those calls
-//! fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR 0002).
+//! executable path for every Process; resource usage, task info (CPU time,
+//! memory, threads), the responsible Process and the start time only for the
+//! user's own Processes. For a Process of another user those calls fail with EPERM,
+//! which ChiBeChi reports as "needs the Helper" (ADR 0002).
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int};
@@ -13,9 +14,9 @@ use std::mem::{self, size_of};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::ptr;
-use std::time::Instant;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chibechi_core::{Process, SYSTEM_FOLDERS, Unavailable, Value, Volume};
+use chibechi_core::{Process, SYSTEM_FOLDERS, Timestamp, Unavailable, Value, Volume};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -57,22 +58,16 @@ struct Program {
     name: String,
     path: Value<String>,
     volume: Value<Volume>,
+    /// macOS sets it when the Process starts, so it is read once too.
+    responsible_pid: Value<u32>,
+    /// The same for the whole life of the Process, so it is read once too.
+    started_at: Value<Timestamp>,
 }
 
 impl ProcessReader {
     pub(super) fn new() -> Self {
-        let mut timebase = mach_timebase_info_data_t::default();
-        // SAFETY: `timebase` is a valid `mach_timebase_info` to fill in.
-        let result = unsafe { mach_timebase_info(&mut timebase) };
-        let nanos_per_tick = if result == KERN_SUCCESS && timebase.denom != 0 {
-            Ok(f64::from(timebase.numer) / f64::from(timebase.denom))
-        } else {
-            Err(Unavailable::MacOsError(format!(
-                "mach_timebase_info returned {result}"
-            )))
-        };
         Self {
-            nanos_per_tick,
+            nanos_per_tick: nanos_per_tick(),
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
@@ -145,6 +140,9 @@ impl ProcessReader {
                 volume: program.volume.clone(),
                 path: program.path.clone(),
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
+                parent_pid: Value::Available(info.pbsi_ppid),
+                responsible_pid: program.responsible_pid.clone(),
+                started_at: program.started_at.clone(),
                 cpu_percent,
                 memory_bytes,
                 threads,
@@ -183,6 +181,21 @@ impl ProcessReader {
     }
 }
 
+/// Nanoseconds per tick of the Mach clock (125/3 on Apple Silicon, so ticks
+/// are not nanoseconds).
+pub(super) fn nanos_per_tick() -> Result<f64, Unavailable> {
+    let mut timebase = mach_timebase_info_data_t::default();
+    // SAFETY: `timebase` is a valid `mach_timebase_info` to fill in.
+    let result = unsafe { mach_timebase_info(&mut timebase) };
+    if result == KERN_SUCCESS && timebase.denom != 0 {
+        Ok(f64::from(timebase.numer) / f64::from(timebase.denom))
+    } else {
+        Err(Unavailable::MacOsError(format!(
+            "mach_timebase_info returned {result}"
+        )))
+    }
+}
+
 impl Program {
     fn look_up(pid: u32, short_name: [c_char; libc::MAXCOMLEN]) -> Self {
         let path = executable_path(pid);
@@ -203,6 +216,8 @@ impl Program {
             name,
             path,
             volume,
+            responsible_pid: responsible_pid(pid),
+            started_at: start_time(pid),
         }
     }
 }
@@ -264,7 +279,7 @@ struct UniqueIdentifierInfo {
 
 /// The PID version: macOS changes it when it gives the PID to a new Process,
 /// and when the Process runs another program (`exec`).
-fn pid_version(pid: u32) -> Value<u32> {
+pub(super) fn pid_version(pid: u32) -> Value<u32> {
     // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
     let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
     match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
@@ -286,6 +301,38 @@ fn same_version(before: Value<u32>, after: Value<u32>) -> Value<u32> {
             Value::Unavailable(reason)
         }
         _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
+    }
+}
+
+unsafe extern "C" {
+    /// The PID of the Process that macOS holds responsible for `pid`, or -1
+    /// with `errno` set. Private, in libSystem; Activity Monitor uses it too.
+    fn responsibility_get_pid_responsible_for_pid(pid: libc::pid_t) -> libc::pid_t;
+}
+
+/// The PID of the Process that macOS holds responsible for `pid`: the App
+/// that started it or asked for it, or `pid` itself.
+fn responsible_pid(pid: u32) -> Value<u32> {
+    // SAFETY: no preconditions; it only reads the PID.
+    let responsible = unsafe { responsibility_get_pid_responsible_for_pid(pid as libc::pid_t) };
+    match u32::try_from(responsible) {
+        Ok(responsible) => Value::Available(responsible),
+        Err(_) => Value::Unavailable(os_error("responsibility_get_pid_responsible_for_pid")),
+    }
+}
+
+/// When the Process started. `exec` keeps it, unlike the PID version
+/// (checked on macOS 27.3).
+fn start_time(pid: u32) -> Value<Timestamp> {
+    // SAFETY: all zeros is a valid `proc_bsdinfo`.
+    let mut info: libc::proc_bsdinfo = unsafe { mem::zeroed() };
+    match pid_info(pid, libc::PROC_PIDTBSDINFO, &mut info) {
+        Ok(()) => Value::Available(Timestamp::from(
+            UNIX_EPOCH
+                + Duration::from_secs(info.pbi_start_tvsec)
+                + Duration::from_micros(info.pbi_start_tvusec),
+        )),
+        Err(reason) => Value::Unavailable(reason),
     }
 }
 
