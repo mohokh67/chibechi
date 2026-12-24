@@ -15,7 +15,7 @@ pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
 };
-pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
+pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, RANGE_POINTS, TimeRange};
 pub use platform::{FakePlatform, Platform};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,

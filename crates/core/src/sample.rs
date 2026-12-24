@@ -89,6 +89,12 @@ impl From<SystemTime> for Timestamp {
     }
 }
 
+impl From<Timestamp> for SystemTime {
+    fn from(timestamp: Timestamp) -> Self {
+        UNIX_EPOCH + Duration::from_millis(timestamp.0)
+    }
+}
+
 /// A metric value that macOS may not give. An unavailable value is never 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -127,6 +133,9 @@ pub enum Unavailable {
     NeedsHelper,
     /// The Sample was saved before ChiBeChi measured this value.
     NotRecorded,
+    /// History has no Sample for this time: ChiBeChi was not running, or the
+    /// Mac was asleep.
+    NoSample,
 }
 
 impl fmt::Display for Unavailable {
@@ -138,6 +147,9 @@ impl fmt::Display for Unavailable {
             Unavailable::MacOsError(error) => write!(f, "macOS did not give this value ({error})"),
             Unavailable::NeedsHelper => f.write_str("needs the Helper"),
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
+            Unavailable::NoSample => f.write_str(
+                "no Sample saved for this time, ChiBeChi was not running or the Mac was asleep",
+            ),
         }
     }
 }
