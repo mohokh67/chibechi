@@ -1,10 +1,10 @@
-//! The Processes page: every running Process in a flat table, sortable by any
-//! column and searchable by name or PID, with Process Actions for the
-//! selected Process.
+//! The Processes page: every running Process, grouped by App, as a
+//! parent/child tree or in a flat list, sortable by any column and searchable
+//! by name, PID or App, with Process Actions for the selected App or Process.
 
 use chibechi_core::{
-    ActionReport, Process, ProcessColumn, ProcessSort, SortOrder, Subject, Unavailable, Value,
-    process_rows,
+    ActionReport, Process, ProcessColumn, ProcessSort, ProcessView, SortOrder, Subject, TableRow,
+    Unavailable, Value, process_rows, process_table,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
@@ -12,9 +12,11 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Sizable, h_flex,
+    ActiveTheme, Icon, IconName, Selectable, Sizable,
+    button::{Button, ButtonGroup},
+    h_flex,
     input::{Input, InputEvent, InputState},
-    table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
+    table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
     tag::Tag,
     v_flex,
 };
@@ -35,8 +37,11 @@ const FIRST_SORT: ProcessSort = ProcessSort {
     order: SortOrder::Descending,
 };
 
-/// The Processes page. It keeps its search, sort, scroll position and
-/// selection while the user is on other pages.
+/// How far each level of the tree is indented.
+const INDENT: f32 = 16.;
+
+/// The Processes page. It keeps its view, search, sort, open rows, scroll
+/// position and selection while the user is on other pages.
 pub struct ProcessesPage {
     search: Entity<InputState>,
     table: Entity<TableState<ProcessTable>>,
@@ -44,13 +49,15 @@ pub struct ProcessesPage {
     last_action: Option<ActionReport>,
     _search_changed: Subscription,
     _table_changed: Subscription,
+    _row_double_clicked: Subscription,
 }
 
 impl EventEmitter<RunAction> for ProcessesPage {}
 
 impl ProcessesPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or PID"));
+        let search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search by name, PID or App"));
         let table = cx.new(|cx| {
             TableState::new(ProcessTable::default(), window, cx)
                 .col_movable(false)
@@ -60,19 +67,45 @@ impl ProcessesPage {
             if let InputEvent::Change = event {
                 let text = search.read(cx).value().to_string();
                 this.table.update(cx, |table, cx| {
-                    update_rows(table, cx, |rows| rows.search = text);
+                    update_rows(table, cx, |rows| {
+                        rows.search = text;
+                        rows.toggled.clear();
+                    });
                 });
             }
         });
         // The action bar follows the selected row.
         let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
+        let row_double_clicked = cx.subscribe(&table, |_, table, event, cx| {
+            if let TableEvent::DoubleClickedRow(row) = event {
+                let subject = table
+                    .read(cx)
+                    .delegate()
+                    .rows
+                    .get(*row)
+                    .map(|row| row.subject.clone());
+                if let Some(subject) = subject {
+                    table.update(cx, |table, cx| toggle(table, &subject, cx));
+                }
+            }
+        });
         Self {
             search,
             table,
             last_action: None,
             _search_changed: search_changed,
             _table_changed: table_changed,
+            _row_double_clicked: row_double_clicked,
         }
+    }
+
+    fn set_view(&mut self, view: ProcessView, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            update_rows(table, cx, |rows| {
+                rows.view = view;
+                rows.toggled.clear();
+            });
+        });
     }
 
     /// Shows the Processes of the newest Sample, or why they are unavailable.
@@ -99,14 +132,28 @@ impl Render for ProcessesPage {
         let selected = table
             .selected_row()
             .and_then(|row| rows.rows.get(row))
-            .map(|process| Subject::Process(process.clone()));
-        let action_bar = process_actions::action_bar(selected.as_ref(), &cx.weak_entity(), cx);
+            .map(|row| &row.subject);
+        let action_bar = process_actions::action_bar(selected, &cx.weak_entity(), cx);
+        let views = ButtonGroup::new("process-view")
+            .small()
+            .outline()
+            .children(ProcessView::ALL.map(|view| {
+                Button::new(view.name())
+                    .label(view.name())
+                    .tooltip(view.summary())
+                    .selected(view == rows.view)
+            }))
+            .on_click(cx.listener(|page, clicked: &Vec<usize>, _, cx| {
+                if let Some(&view) = clicked.first().and_then(|&ix| ProcessView::ALL.get(ix)) {
+                    page.set_view(view, cx);
+                }
+            }));
         let (count, body) = match &rows.processes {
             Ok(processes) => {
                 let count = if rows.search.trim().is_empty() {
                     format!("{} Processes", processes.len())
                 } else {
-                    format!("{} of {} Processes", rows.rows.len(), processes.len())
+                    format!("{} of {} Processes", rows.matches, processes.len())
                 };
                 let table = DataTable::new(&self.table)
                     .stripe(true)
@@ -139,10 +186,15 @@ impl Render for ProcessesPage {
                     .items_start()
                     .gap_4()
                     .child(
-                        Input::new(&self.search)
-                            .prefix(Icon::new(IconName::Search).small())
-                            .cleanable(true)
-                            .max_w(px(320.)),
+                        h_flex()
+                            .gap_4()
+                            .child(
+                                Input::new(&self.search)
+                                    .prefix(Icon::new(IconName::Search).small())
+                                    .cleanable(true)
+                                    .w(px(320.)),
+                            )
+                            .child(views),
                     )
                     .child(action_bar),
             )
@@ -155,61 +207,132 @@ impl Render for ProcessesPage {
     }
 }
 
-/// The rows of the table, and how they are searched and sorted.
+/// The rows of the table, and how they are arranged, searched and sorted.
 struct ProcessTable {
     /// Every Process of the newest Sample, or why the list is unavailable.
     processes: Result<Vec<Process>, Unavailable>,
+    view: ProcessView,
     search: String,
     sort: ProcessSort,
-    /// The Processes the table shows, in order.
-    rows: Vec<Process>,
+    /// The rows the user opened or closed, against how rows start.
+    toggled: Vec<Subject>,
+    /// The rows the table shows, in order: the open rows show the rows under
+    /// them.
+    rows: Vec<Row>,
+    /// How many Processes match the search.
+    matches: usize,
 }
 
 impl Default for ProcessTable {
     fn default() -> Self {
         Self {
             processes: Err(Unavailable::NeedsEarlierSample),
+            view: ProcessView::default(),
             search: String::new(),
             sort: FIRST_SORT,
+            toggled: Vec::new(),
             rows: Vec::new(),
+            matches: 0,
         }
     }
 }
 
+impl ProcessTable {
+    /// Whether the row of `subject`, which has rows under it, shows them. By
+    /// App starts with one closed row per App; the tree, and the results of
+    /// a search, start open, so every Process in them shows.
+    fn is_open(&self, subject: &Subject) -> bool {
+        let starts_open = self.view == ProcessView::Tree || !self.search.trim().is_empty();
+        starts_open != self.toggled.iter().any(|toggled| toggled.is_same(subject))
+    }
+
+    /// Adds `rows` at `depth` to `shown`, each open one with the rows under
+    /// it.
+    fn show_rows(&self, rows: Vec<TableRow>, depth: usize, shown: &mut Vec<Row>) {
+        for row in rows {
+            let opens = !row.children.is_empty();
+            let open = opens && self.is_open(&row.subject);
+            shown.push(Row {
+                subject: row.subject,
+                depth,
+                opens,
+                open,
+            });
+            if open {
+                self.show_rows(row.children, depth + 1, shown);
+            }
+        }
+    }
+}
+
+/// One row the table shows: an App or a Process.
+struct Row {
+    subject: Subject,
+    /// How many levels deep the row is in the tree or under its App.
+    depth: usize,
+    /// Whether the row has rows under it.
+    opens: bool,
+    /// Whether the rows under it show.
+    open: bool,
+}
+
 /// Changes what the table shows with `change`, then keeps the selection on
-/// the same Process, wherever its row moves, while it is still shown. The
-/// action bar acts on the selection, so a new Process that got the same PID
-/// is never selected in its place.
+/// the same App or Process, wherever its row moves, while it is still shown.
+/// The action bar acts on the selection, so a new Process that got the same
+/// PID is never selected in its place.
 fn update_rows(
     table: &mut TableState<ProcessTable>,
     cx: &mut Context<TableState<ProcessTable>>,
     change: impl FnOnce(&mut ProcessTable),
 ) {
     let rows = &table.delegate().rows;
-    let selected = table.selected_row().and_then(|row| rows.get(row)).cloned();
+    let selected = table
+        .selected_row()
+        .and_then(|row| rows.get(row))
+        .map(|row| row.subject.clone());
 
     let delegate = table.delegate_mut();
     change(delegate);
-    delegate.rows = match &delegate.processes {
-        Ok(processes) => process_rows(processes, &delegate.search, delegate.sort)
-            .into_iter()
-            .cloned()
-            .collect(),
-        Err(_) => Vec::new(),
-    };
+    let mut rows = Vec::new();
+    if let Ok(processes) = &delegate.processes {
+        let table_rows = process_table(processes, delegate.view, &delegate.search, delegate.sort);
+        delegate.show_rows(table_rows, 0, &mut rows);
+        delegate.matches = process_rows(processes, &delegate.search, delegate.sort).len();
+    }
+    delegate.rows = rows;
 
     if let Some(selected) = selected {
         match table
             .delegate()
             .rows
             .iter()
-            .position(|process| process.is_same_process(&selected))
+            .position(|row| row.subject.is_same(&selected))
         {
             Some(row) => table.set_selected_row(row, cx),
             None => table.clear_selection(cx),
         }
     }
     cx.notify();
+}
+
+/// Opens the row of `subject` if it is closed, or closes it if it is open.
+fn toggle(
+    table: &mut TableState<ProcessTable>,
+    subject: &Subject,
+    cx: &mut Context<TableState<ProcessTable>>,
+) {
+    update_rows(table, cx, |rows| {
+        match rows
+            .toggled
+            .iter()
+            .position(|toggled| toggled.is_same(subject))
+        {
+            Some(index) => {
+                rows.toggled.remove(index);
+            }
+            None => rows.toggled.push(subject.clone()),
+        }
+    });
 }
 
 impl TableDelegate for ProcessTable {
@@ -296,16 +419,46 @@ impl TableDelegate for ProcessTable {
         _: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let Some(process) = self.rows.get(row_ix) else {
+        let Some(row) = self.rows.get(row_ix) else {
             return div().into_any_element();
         };
         let column = ProcessColumn::ALL[col_ix];
-        match column.text(process) {
-            Value::Available(text) if column == ProcessColumn::Name && is_suspended(process) => {
+        match column.subject_text(&row.subject) {
+            Value::Available(text) if column == ProcessColumn::Name => {
+                // The flat list has no rows under rows, so no room for the
+                // arrow that opens them.
+                let arrow = (self.view != ProcessView::Flat).then(|| {
+                    let subject = row.subject.clone();
+                    div()
+                        .id(("open", row_ix))
+                        .flex_none()
+                        .w(px(INDENT))
+                        .when(row.opens, |arrow| {
+                            arrow
+                                .child(
+                                    Icon::new(if row.open {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .xsmall(),
+                                )
+                                .on_click(cx.listener(move |table, _, _, cx| {
+                                    // Not a click on the row: it neither
+                                    // selects it nor counts to a double-click.
+                                    cx.stop_propagation();
+                                    toggle(table, &subject, cx);
+                                }))
+                        })
+                });
                 h_flex()
                     .gap_1()
+                    .pl(px(INDENT * row.depth as f32))
+                    .children(arrow)
                     .child(div().min_w_0().truncate().child(text))
-                    .child(Tag::warning().xsmall().child("Suspended"))
+                    .when(is_suspended(&row.subject), |cell| {
+                        cell.child(Tag::warning().xsmall().child("Suspended"))
+                    })
                     .into_any_element()
             }
             Value::Available(text) => div().truncate().child(text).into_any_element(),
@@ -321,19 +474,31 @@ impl TableDelegate for ProcessTable {
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
-        let process = self.rows.get(row_ix)?;
+        let row = self.rows.get(row_ix)?;
         let column = ProcessColumn::ALL[col_ix];
-        let text = match column.text(process) {
-            Value::Available(text) if column == ProcessColumn::Name && is_suspended(process) => {
-                format!("{text}, Suspended")
-            }
+        let mut text = match column.subject_text(&row.subject) {
             Value::Available(text) => text,
             Value::Unavailable(reason) => reason.text(),
         };
+        if column == ProcessColumn::Name {
+            if let Subject::App(app) = &row.subject {
+                text.push_str(&format!(", App of {} Processes", app.processes.len()));
+            }
+            if row.opens {
+                text.push_str(if row.open { ", open" } else { ", closed" });
+            }
+            if is_suspended(&row.subject) {
+                text.push_str(", Suspended");
+            }
+        }
         Some(text.into())
     }
 }
 
-fn is_suspended(process: &Process) -> bool {
-    process.suspended == Value::Available(true)
+/// Whether the Process, or every Process of the App, is Suspended.
+fn is_suspended(subject: &Subject) -> bool {
+    subject
+        .processes()
+        .iter()
+        .all(|process| process.suspended == Value::Available(true))
 }
