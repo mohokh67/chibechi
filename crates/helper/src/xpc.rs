@@ -53,9 +53,9 @@ unsafe extern "C" {
         requirement: *const c_char,
     ) -> c_int;
     fn xpc_connection_set_event_handler(connection: RawObject, handler: &Block<dyn Fn(RawObject)>);
+    fn xpc_connection_get_euid(connection: RawObject) -> libc::uid_t;
     fn xpc_connection_resume(connection: RawObject);
     fn xpc_connection_cancel(connection: RawObject);
-    fn xpc_connection_get_euid(connection: RawObject) -> libc::uid_t;
     fn xpc_connection_send_message(connection: RawObject, message: RawObject);
     fn xpc_connection_send_message_with_reply(
         connection: RawObject,

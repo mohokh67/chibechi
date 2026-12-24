@@ -38,6 +38,9 @@ pub(super) struct ProcessReader {
     programs: HashMap<u32, Program>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// The user ID ChiBeChi runs as. A Process of any other user is a
+    /// Protected Process.
+    own_uid: libc::uid_t,
     /// Asks the Helper for the usage of Protected Processes.
     helper: Client,
 }
@@ -82,6 +85,8 @@ impl ProcessReader {
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
+            // SAFETY: no preconditions; geteuid always succeeds.
+            own_uid: unsafe { libc::geteuid() },
             helper: Client::new(),
         }
     }
@@ -166,6 +171,7 @@ impl ProcessReader {
                 pid_version,
                 name: program.name.clone(),
                 user: self.user_name(info.pbsi_uid),
+                protected: Value::Available(info.pbsi_uid != self.own_uid),
                 path: program.path.clone(),
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
                 parent_pid: Value::Available(info.pbsi_ppid),

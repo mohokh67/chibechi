@@ -16,6 +16,7 @@ mod sample;
 pub use action::{
     ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, ActionTarget,
     Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action, check_app_action,
+    is_critical_pid,
 };
 pub use app::{App, Subject, apps};
 pub use metric::{

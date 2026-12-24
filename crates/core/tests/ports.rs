@@ -32,6 +32,7 @@ fn process(pid: u32, path: &str) -> Process {
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
         threads: Value::Available(2.0),
+        protected: Value::Available(false),
     }
 }
 

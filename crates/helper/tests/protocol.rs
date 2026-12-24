@@ -1,7 +1,7 @@
 //! The messages between the app and the Helper, and the rules each side
 //! checks on what it receives.
 
-use chibechi_core::{Unavailable, Value};
+use chibechi_core::{ActionError, ProcessAction, Signal, Unavailable, Value};
 use chibechi_helper::detail::{Counters, Descriptor, Detail, MemorySizes, ThreadTime};
 use chibechi_helper::libproc::Usage;
 use chibechi_helper::protocol::{
@@ -144,14 +144,14 @@ fn a_reply_of_another_kind_is_never_read_as_the_answer() {
 
     assert_eq!(
         decode_reply(&encode_reply(&usage), &READ_DETAIL),
-        Err(ProtocolError::WrongProcesses)
+        Err(ProtocolError::WrongReply)
     );
     assert_eq!(
         decode_reply(
             &encode_reply(&Reply::Detail(Some(detail()))),
             &read_usage(&[400])
         ),
-        Err(ProtocolError::WrongProcesses)
+        Err(ProtocolError::WrongReply)
     );
 }
 
@@ -275,5 +275,105 @@ fn the_app_reads_only_replies_of_its_own_version_and_shape() {
     assert_eq!(
         decode_reply(br#"{"version":7,"body":{"usage":[]}}"#, &request),
         Err(ProtocolError::WrongVersion { version: 7 })
+    );
+}
+
+fn run_action(pid: u32, action: ProcessAction) -> Request {
+    Request::RunAction {
+        pid,
+        pid_version: 40_000,
+        action,
+    }
+}
+
+#[test]
+fn the_helper_reads_each_of_the_five_process_actions_the_app_wrote() {
+    for action in [
+        ProcessAction::Quit,
+        ProcessAction::ForceKill,
+        ProcessAction::Suspend,
+        ProcessAction::Resume,
+        ProcessAction::SendSignal(Signal::SIGUSR1),
+    ] {
+        let request = run_action(400, action);
+
+        assert_eq!(decode_request(&encode_request(&request)), Ok(request));
+    }
+}
+
+#[test]
+fn the_helper_reads_only_the_five_process_actions_and_nothing_else() {
+    for bytes in [
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"kill"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"SIGKILL"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":9}}"#),
+        message(
+            r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIG0"}}"#,
+        ),
+        message(
+            r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIGHUP","extra":1}}"#,
+        ),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"quit","extra":1}"#),
+        message(r#"{"job":"run_action","pid":400,"action":"quit"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":-1,"action":"quit"}"#),
+        message(r#"{"job":"exec","path":"/bin/sh"}"#),
+    ] {
+        assert!(
+            malformed(decode_request(&bytes)),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+}
+
+#[test]
+fn the_helper_never_acts_on_a_critical_process_or_an_invalid_pid() {
+    let cases = [
+        (0, ProtocolError::CriticalProcess { pid: 0 }),
+        (1, ProtocolError::CriticalProcess { pid: 1 }),
+        (
+            MAX_PID + 1,
+            ProtocolError::PidOutOfRange { pid: MAX_PID + 1 },
+        ),
+        (u32::MAX, ProtocolError::PidOutOfRange { pid: u32::MAX }),
+    ];
+    for (pid, error) in cases {
+        let request = run_action(pid, ProcessAction::ForceKill);
+
+        assert_eq!(decode_request(&encode_request(&request)), Err(error));
+    }
+}
+
+#[test]
+fn the_app_reads_what_came_of_a_process_action() {
+    let request = run_action(400, ProcessAction::Suspend);
+
+    for reply in [
+        Reply::Action(Ok(())),
+        Reply::Action(Err(ActionError::Ended)),
+        Reply::Action(Err(ActionError::MacOsError(String::from(
+            "Operation not permitted (os error 1)",
+        )))),
+        Reply::Refused(ProtocolError::NotAdmin { uid: 501 }),
+    ] {
+        assert_eq!(decode_reply(&encode_reply(&reply), &request), Ok(reply));
+    }
+}
+
+#[test]
+fn the_app_accepts_only_the_kind_of_reply_that_answers_its_request() {
+    let action = run_action(400, ProcessAction::Suspend);
+    let usage = Reply::Usage(vec![ProcessUsage {
+        pid: 400,
+        usage: Ok(usage()),
+    }]);
+
+    assert_eq!(
+        decode_reply(&encode_reply(&usage), &action),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(&encode_reply(&Reply::Action(Ok(()))), &read_usage(&[400])),
+        Err(ProtocolError::WrongReply)
     );
 }

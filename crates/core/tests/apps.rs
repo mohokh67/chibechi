@@ -30,6 +30,7 @@ fn process(pid: u32, path: &str) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: name.into(),
         user: "alice".into(),
+        protected: Value::Available(false),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -66,6 +67,7 @@ fn protected(process: Process) -> Process {
     let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
     Process {
         user: "root".into(),
+        protected: Value::Available(true),
         responsible_pid: Value::Unavailable(Unavailable::NeedsHelper),
         started_at: Value::Unavailable(Unavailable::NeedsHelper),
         cpu_percent: hidden(),
@@ -661,10 +663,11 @@ fn quit_on_an_app_is_blocked_when_no_process_is_the_app_itself() {
         "ChiBeChi cannot tell which Process of Backup Agent is the App itself, so it cannot ask \
          Backup Agent to quit the way Cmd-Q does. Quit its Processes one by one instead."
     );
-    // Every other Process Action still reaches each of its Processes.
+    // No other Process Action is blocked. Its one Process is a Protected
+    // Process, which needs the Helper in Limited Mode.
     assert!(matches!(
         check_app_action(&app, ProcessAction::Suspend),
-        ActionCheck::RunsNow(_)
+        ActionCheck::NeedsHelper(_)
     ));
 }
 

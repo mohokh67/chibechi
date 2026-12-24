@@ -33,6 +33,7 @@ fn process(pid: u32, name: &str, parent: u32) -> Process {
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
         threads: Value::Available(3.0),
+        protected: Value::Available(false),
     }
 }
 
@@ -50,6 +51,7 @@ fn protected(process: Process) -> Process {
         cpu_percent: hidden(),
         memory_bytes: hidden(),
         threads: hidden(),
+        protected: Value::Available(true),
         ..process
     }
 }

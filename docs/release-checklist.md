@@ -23,6 +23,8 @@ Use a Mac with an admin account. Write down the macOS version and the result of 
 
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory and Threads show "Unavailable". The tooltip says "Unavailable: needs the Helper". No value shows as 0.
 2. Your own Processes show all values.
+3. Start a Protected Process to test on: `sudo sleep 600 &`. Select its `sleep` row and click Suspend. ChiBeChi says "Suspend needs the Helper" and offers Install Helper. Click Not Now. `ps -o stat= -p <PID>` does not show `T`: nothing was sent.
+4. Select `launchd`. Every Process Action button is off, and its tooltip says that it is a Critical Process.
 
 ## 3. Install the Helper
 
@@ -36,6 +38,18 @@ Use a Mac with an admin account. Write down the macOS version and the result of 
 
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory and Threads show values, not "Unavailable".
 2. Sort by CPU. Protected Processes rank among your own Processes.
+
+## 4a. Process Actions with the Helper
+
+Act only on the `sleep` Process you started as root for this check (`sudo sleep 600 &`), never on a Process of macOS.
+
+1. Select its `sleep` row and click Suspend. A confirmation says that it runs as root, not as you. Click Suspend in it. No password prompt appears. The result line says "Done", the row is tagged Suspended, and `ps -o stat= -p <PID>` shows `T`.
+2. Click Resume and confirm. The tag goes away.
+3. Send Signal > SIGHUP and confirm. The Process ends (`ps -p <PID>` lists nothing). Start a new one with `sudo sleep 600 &`.
+4. Click Quit and confirm. The result goes from "Waiting" to "Done".
+5. Start one more, then click Force Kill. The confirmation says that the Process stops at once with no cleanup, and that it runs as root. Confirm. The result says "Done".
+6. Select `launchd`. Every Process Action button stays off, with the Helper installed too.
+7. Non-admin refusal: log in as a standard (not admin) user, open ChiBeChi from `/Applications` and do step 1 on a `sudo sleep 600 &` started by an admin. The result says that the Helper gave an error: only an admin can act on Protected Processes. The Process is not suspended.
 
 ## 5. The signature check
 

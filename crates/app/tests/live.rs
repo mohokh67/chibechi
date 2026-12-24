@@ -66,6 +66,8 @@ fn every_running_process_appears_including_protected_processes() {
     // This test's own Process is fully measured.
     let own = find(std::process::id());
     assert_eq!(own.user, sleep.user);
+    assert_eq!(own.protected, Value::Available(false));
+    assert_eq!(sleep.protected, Value::Available(false));
     let cpu = *own.cpu_percent.available().expect("own CPU is measured");
     assert!(cpu >= 0.0, "{cpu}%");
     assert!(*own.memory_bytes.available().expect("own memory") > 1_000_000.0);
@@ -76,6 +78,7 @@ fn every_running_process_appears_including_protected_processes() {
     let launchd = find(1);
     assert_eq!(launchd.name, "launchd");
     assert_eq!(launchd.user, "root");
+    assert_eq!(launchd.protected, Value::Available(true));
     assert_eq!(
         launchd.path,
         Value::Available(String::from("/sbin/launchd"))
@@ -95,6 +98,42 @@ fn every_running_process_appears_including_protected_processes() {
 
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+#[test]
+fn without_the_helper_a_protected_process_needs_it_for_every_process_action() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    // A plain cargo build has no Team ID, so it never asks the Helper: this
+    // is Limited Mode. The checks only say what would happen; nothing is sent.
+    let root = processes
+        .iter()
+        .find(|process| process.pid > 1 && process.user == "root")
+        .expect("a Process other than launchd runs as root");
+    assert_eq!(root.protected, Value::Available(true));
+
+    for action in [
+        ProcessAction::Quit,
+        ProcessAction::ForceKill,
+        ProcessAction::Suspend,
+        ProcessAction::Resume,
+        ProcessAction::SendSignal(Signal::SIGHUP),
+    ] {
+        let ActionCheck::NeedsHelper(reason) = check_action(root, action) else {
+            panic!(
+                "{} on {} does not need the Helper",
+                action.name(),
+                root.name
+            );
+        };
+        assert!(reason.contains("Limited Mode"), "{reason}");
+    }
+    let launchd = processes.iter().find(|process| process.pid == 1).unwrap();
+    assert!(matches!(
+        check_action(launchd, ProcessAction::Suspend),
+        ActionCheck::Blocked(_)
+    ));
 }
 
 /// A child Process this test starts. It is the only kind of Process the live
@@ -153,7 +192,9 @@ fn run(
     let request = match check_action(process, action) {
         ActionCheck::RunsNow(request) => request,
         ActionCheck::NeedsConfirmation(confirmation) => confirmation.confirm(),
-        ActionCheck::Blocked(reason) => panic!("{} is blocked: {reason}", action.name()),
+        ActionCheck::NeedsHelper(reason) | ActionCheck::Blocked(reason) => {
+            panic!("{} does not run: {reason}", action.name())
+        }
     };
     monitor.run_action(request).result.clone()
 }

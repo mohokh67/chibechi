@@ -58,6 +58,10 @@ pub struct Process {
     pub name: String,
     /// The user account the Process runs as, such as "root".
     pub user: String,
+    /// Whether this is a Protected Process: it runs as a user other than the
+    /// one ChiBeChi runs as.
+    #[serde(default)]
+    pub protected: Value<bool>,
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,
