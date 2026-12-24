@@ -514,6 +514,12 @@ fn a_first_word_with_an_equals_sign_is_quoted_so_a_shell_runs_it() {
 }
 
 #[test]
+fn a_word_that_starts_with_an_equals_sign_is_quoted() {
+    // Bare, zsh would put the path of the program `ls` in its place.
+    assert_eq!(command_line_text(&["program", "=ls"]), "program '=ls'");
+}
+
+#[test]
 fn control_characters_on_the_command_line_show_as_escapes() {
     assert_eq!(
         command_line_text(&["program", "\u{1b}[2Jgone", "a\nb", "it's\\"]),
@@ -526,8 +532,20 @@ fn control_characters_on_the_command_line_show_as_escapes() {
     );
     assert_eq!(
         command_line_text(&["program", "'\u{7}\\"]),
-        r"program $'\'\x07\\'"
+        r"program $'\x27\x07\\'"
     );
+}
+
+#[test]
+fn escaped_arguments_hold_no_raw_quote_or_exclamation_mark_for_history_expansion() {
+    // The history expansion of an interactive bash 3.2 does not know
+    // `$'...'`: a raw `'` would end the quotes early for it, and the `!#`
+    // after it would put the line typed so far in its place.
+    let shown = command_line_text(&["program", "it's\u{1b}!#"]);
+
+    assert_eq!(shown, r"program $'it\x27s\x1b\x21#'");
+    let inside = &shown["program $'".len()..shown.len() - 1];
+    assert!(!inside.contains(['\'', '!']), "{inside}");
 }
 
 #[test]

@@ -118,14 +118,18 @@ fn reason<T>(value: &Value<T>) -> Option<&Unavailable> {
 /// no other meaning.
 ///
 /// Only an argument made of letters, digits and `_ - . / : , + @ %` stays
-/// bare, and `=` too, except in the `first` word, where a shell reads it as
-/// a variable to set. Any other argument is in single quotes (`'\''` for a
-/// quote in it), or in `$'...'` with each control character written as the
-/// escapes of its UTF-8 bytes, such as `$'\x1b'` for ESC.
+/// bare, and `=` too, after the first character of any word but the
+/// `first` one: bash reads `NAME=value` there as a variable to set, and zsh
+/// reads `=name` as the path of a program. Any other argument is in single
+/// quotes (`'\''` for a quote in it), or in `$'...'` with each control
+/// character written as the escapes of its UTF-8 bytes, such as `$'\x1b'`
+/// for ESC.
 fn quoted(argument: &str, first: bool) -> String {
     let bare = !argument.is_empty()
-        && argument.chars().all(|char| {
-            char.is_ascii_alphanumeric() || "_-./:,+@%".contains(char) || (char == '=' && !first)
+        && argument.char_indices().all(|(index, char)| {
+            char.is_ascii_alphanumeric()
+                || "_-./:,+@%".contains(char)
+                || (char == '=' && index > 0 && !first)
         });
     if bare {
         return argument.to_owned();
@@ -137,9 +141,11 @@ fn quoted(argument: &str, first: bool) -> String {
     for char in argument.chars() {
         match char {
             '\\' => text.push_str(r"\\"),
-            '\'' => text.push_str(r"\'"),
-            // Byte by byte, which the bash 3.2 of macOS reads too.
-            char if is_hidden(char) => {
+            // Byte by byte, which the bash 3.2 of macOS reads too. A raw
+            // quote or `!` here would let the history expansion of an
+            // interactive bash, which does not know `$'...'`, change the
+            // line.
+            char if is_hidden(char) || char == '\'' || char == '!' => {
                 for byte in char.encode_utf8(&mut [0; 4]).bytes() {
                     text.push_str(&format!(r"\x{byte:02x}"));
                 }
