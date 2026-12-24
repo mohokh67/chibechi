@@ -48,11 +48,17 @@ pub fn uninstall(cx: &mut App) {
 }
 
 fn show(cx: &mut App, level: PromptLevel, message: &str, detail: &str) {
-    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-        return;
-    };
-    // The dialog has one button, so its answer is not needed.
-    let _ = window.update(cx, |_, window, cx| {
-        drop(window.prompt(level, message, Some(detail), &["OK"], cx));
+    let (message, detail) = (message.to_owned(), detail.to_owned());
+    // gpui runs the action while it updates the window the action came from,
+    // and a window cannot be updated twice at once, so the dialog opens right
+    // after.
+    cx.defer(move |cx| {
+        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+            return;
+        };
+        // The dialog has one button, so its answer is not needed.
+        let _ = window.update(cx, |_, window, cx| {
+            drop(window.prompt(level, &message, Some(&detail), &["OK"], cx));
+        });
     });
 }
