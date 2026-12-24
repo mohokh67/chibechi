@@ -1,0 +1,564 @@
+//! The Ports page beyond the plain lists, through the core API with a
+//! FakePlatform: the service launchd holds a port for and where System
+//! Settings turns it off, hiding the ports of System Processes with a chip
+//! that counts them, and host names for remote addresses, which the Monitor
+//! never asks for while the user has them off.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, UNIX_EPOCH};
+
+use chibechi_core::{
+    ActionCheck, Cpu, FakePlatform, HiddenPorts, LaunchdService, ListeningPort, Monitor, Ports,
+    Process, ProcessAction, Protocol, Sample, Socket, SocketId, TcpState, Timestamp, Unavailable,
+    Value, Volume, check_action,
+};
+
+const LISTEN: Protocol = Protocol::Tcp(TcpState::Listen);
+const ESTABLISHED: Protocol = Protocol::Tcp(TcpState::Established);
+
+/// A Process of the current user that runs the program at `path`, on
+/// `volume`.
+fn process(pid: u32, path: &str, volume: Volume) -> Process {
+    Process {
+        pid,
+        pid_version: Value::Available(pid + 10_000),
+        name: path.rsplit('/').next().unwrap().into(),
+        user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(volume),
+        path: Value::Available(path.into()),
+        suspended: Value::Available(false),
+        parent_pid: Value::Available(1),
+        responsible_pid: Value::Available(pid),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
+        cpu_percent: Value::Available(1.0),
+        memory_bytes: Value::Available(1_000_000.0),
+        threads: Value::Available(2.0),
+    }
+}
+
+fn launchd() -> Process {
+    Process {
+        user: "root".into(),
+        protected: Value::Available(true),
+        ..process(1, "/sbin/launchd", Volume::System)
+    }
+}
+
+/// rapportd: a System Process that the user runs.
+fn rapportd() -> Process {
+    process(400, "/usr/libexec/rapportd", Volume::System)
+}
+
+fn postgres() -> Process {
+    process(
+        500,
+        "/Applications/Postgres.app/Contents/Versions/16/bin/postgres",
+        Volume::Other,
+    )
+}
+
+fn node() -> Process {
+    process(700, "/opt/homebrew/bin/node", Volume::Other)
+}
+
+fn every_process() -> Vec<Process> {
+    vec![launchd(), rapportd(), postgres(), node()]
+}
+
+fn address(text: &str) -> SocketAddr {
+    text.parse().unwrap()
+}
+
+fn socket(id: u64, protocol: Protocol, local: &str, remote: Option<&str>, owner: u32) -> Socket {
+    Socket {
+        id: SocketId {
+            generation: 1,
+            number: id,
+        },
+        protocol,
+        local: address(local),
+        remote: remote.map(address),
+        owner_pid: owner,
+        bytes_in: Value::Available(0.0),
+        bytes_out: Value::Available(0.0),
+        opened_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
+    }
+}
+
+fn listening(id: u64, protocol: Protocol, local: &str, owner: u32) -> Socket {
+    socket(id, protocol, local, None, owner)
+}
+
+fn connected(id: u64, local: &str, remote: &str, owner: u32) -> Socket {
+    socket(id, ESTABLISHED, local, Some(remote), owner)
+}
+
+/// What launchd's own definitions on macOS 27.3 ask for: File Sharing
+/// (`com.apple.smbd`, service name "microsoft-ds") and NetBIOS names.
+fn macos_service(label: &str, port: u16, protocol: Protocol) -> LaunchdService {
+    LaunchdService {
+        label: label.into(),
+        port,
+        protocol,
+        ships_with_macos: true,
+    }
+}
+
+fn file_sharing() -> LaunchdService {
+    macos_service("com.apple.smbd", 445, LISTEN)
+}
+
+/// `count` Samples with the same Processes and sockets, one second apart.
+fn samples(count: u64, processes: Vec<Process>, sockets: Vec<Socket>) -> Vec<Sample> {
+    (1..=count)
+        .map(|seconds| Sample {
+            timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
+            cpu: Cpu::default(),
+            processes: Value::Available(processes.clone()),
+            sockets: Value::Available(sockets.clone()),
+        })
+        .collect()
+}
+
+/// A Monitor watching Ports that has taken one Sample.
+fn watching(platform: FakePlatform) -> Monitor<FakePlatform> {
+    let mut monitor = Monitor::new(platform);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    monitor
+}
+
+/// The Ports of one Sample, with launchd's definitions asking for
+/// `services`.
+fn ports_with(services: Vec<LaunchdService>, sockets: Vec<Socket>) -> Ports {
+    let platform =
+        FakePlatform::new(samples(1, every_process(), sockets)).with_launchd_services(services);
+    watching(platform).ports().unwrap()
+}
+
+#[test]
+fn a_port_launchd_holds_names_the_service_its_definition_asks_for() {
+    let ports = ports_with(
+        vec![
+            file_sharing(),
+            macos_service("com.apple.netbiosd", 137, Protocol::Udp),
+        ],
+        vec![
+            listening(1, LISTEN, "0.0.0.0:445", 1),
+            listening(2, Protocol::Udp, "0.0.0.0:137", 1),
+        ],
+    );
+
+    // By port number.
+    let [netbios, smb] = &ports.listening_ports[..] else {
+        panic!("{ports:#?}");
+    };
+    let smb_service = smb.service.as_ref().unwrap();
+    assert_eq!(smb_service.name(), "File Sharing");
+    assert_eq!(
+        smb_service.owner_text(),
+        "launchd, for File Sharing (port 445)"
+    );
+    // A service macOS gives no name to the user shows its label.
+    assert_eq!(
+        netbios.service.as_ref().unwrap().owner_text(),
+        "launchd, for com.apple.netbiosd (port 137)"
+    );
+    // The owner is still launchd itself.
+    assert_eq!(smb.owner.process, Some(launchd()));
+}
+
+#[test]
+fn a_service_must_match_the_port_and_its_protocol_and_be_held_by_launchd() {
+    let ports = ports_with(
+        vec![file_sharing()],
+        vec![
+            // UDP 445 is not the TCP port the definition asks for.
+            listening(1, Protocol::Udp, "0.0.0.0:445", 1),
+            // Another Process that holds TCP 445 is no launchd service.
+            listening(2, LISTEN, "127.0.0.1:445", 700),
+        ],
+    );
+
+    for port in &ports.listening_ports {
+        assert_eq!(port.service, None, "{port:#?}");
+    }
+}
+
+#[test]
+fn a_launchd_port_points_to_the_sharing_pane_that_turns_its_service_off() {
+    let cases = [
+        (
+            "com.apple.smbd",
+            445,
+            "File Sharing",
+            "x-apple.systempreferences:com.apple.preferences.sharing?Services_PersonalFileSharing",
+        ),
+        (
+            "com.openssh.sshd",
+            22,
+            "Remote Login",
+            "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteLogin",
+        ),
+        (
+            "com.apple.screensharing",
+            5900,
+            "Screen Sharing",
+            "x-apple.systempreferences:com.apple.preferences.sharing?Services_ScreenSharing",
+        ),
+        (
+            "com.apple.AEServer",
+            3031,
+            "Remote Apple Events",
+            "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteAppleEvent",
+        ),
+        (
+            "org.cups.cups-lpd",
+            515,
+            "Printer Sharing",
+            "x-apple.systempreferences:com.apple.preferences.sharing?Services_PrinterSharing",
+        ),
+    ];
+    for (label, port, name, url) in cases {
+        let step = macos_service(label, port, LISTEN).next_step();
+
+        assert_eq!(
+            step.text,
+            format!("To close this port, turn off {name} in System Settings > General > Sharing.")
+        );
+        assert_eq!(
+            step.settings_pane.map(|pane| pane.url),
+            Some(url),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_launchd_port_of_another_apps_service_points_to_login_items() {
+    let docker = LaunchdService {
+        label: "com.docker.socket".into(),
+        port: 2375,
+        protocol: LISTEN,
+        ships_with_macos: false,
+    };
+
+    let step = docker.next_step();
+
+    assert_eq!(
+        docker.owner_text(),
+        "launchd, for com.docker.socket (port 2375)"
+    );
+    assert_eq!(
+        step.text,
+        "Another App added com.docker.socket. To close this port, turn that App off under Allow \
+         in the Background in System Settings > General > Login Items & Extensions."
+    );
+    assert_eq!(
+        step.settings_pane.map(|pane| pane.url),
+        Some("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+    );
+}
+
+#[test]
+fn a_definition_outside_macos_cannot_borrow_the_name_or_pane_of_a_macos_service() {
+    let impostor = LaunchdService {
+        ships_with_macos: false,
+        ..file_sharing()
+    };
+
+    assert_eq!(impostor.name(), "com.apple.smbd");
+    assert_eq!(
+        impostor.next_step().settings_pane.map(|pane| pane.url),
+        Some("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
+    );
+}
+
+#[test]
+fn a_macos_service_that_system_settings_cannot_turn_off_says_so_with_no_link() {
+    let tftp = macos_service("com.apple.tftpd", 69, Protocol::Udp);
+
+    let step = tftp.next_step();
+
+    assert_eq!(
+        step.text,
+        "com.apple.tftpd is part of macOS, and System Settings has no switch for it."
+    );
+    assert_eq!(step.settings_pane, None);
+}
+
+#[test]
+fn every_process_action_on_a_launchd_service_port_stays_blocked() {
+    let ports = ports_with(
+        vec![file_sharing()],
+        vec![listening(1, LISTEN, "0.0.0.0:445", 1)],
+    );
+    let owner = ports.listening_ports[0].owner.process.as_ref().unwrap();
+
+    assert!(ports.listening_ports[0].owner.is_launchd());
+    for action in [ProcessAction::Quit, ProcessAction::ForceKill] {
+        assert!(matches!(
+            check_action(owner, action),
+            ActionCheck::Blocked(_)
+        ));
+    }
+}
+
+#[test]
+fn a_search_for_the_service_name_finds_the_port_launchd_holds_for_it() {
+    let ports = ports_with(
+        vec![file_sharing()],
+        vec![
+            listening(1, LISTEN, "0.0.0.0:445", 1),
+            listening(2, LISTEN, "0.0.0.0:3000", 700),
+        ],
+    );
+
+    let rows = ports.listening_port_rows("file sharing", false);
+
+    assert_eq!(rows.shown.len(), 1);
+    assert_eq!(rows.shown[0].port, 445);
+}
+
+#[test]
+fn launchd_definitions_are_read_when_ports_start_to_show_not_on_every_sample() {
+    let platform = FakePlatform::new(samples(
+        4,
+        every_process(),
+        vec![listening(1, LISTEN, "0.0.0.0:445", 1)],
+    ))
+    .with_launchd_services(vec![file_sharing()]);
+    let mut monitor = Monitor::new(platform);
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_service_reads(), 0);
+
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    monitor.take_sample();
+    // Asked again while Ports still shows.
+    monitor.watch_ports(true);
+    assert_eq!(monitor.platform().launchd_service_reads(), 1);
+
+    // The user leaves Ports and comes back: a definition may have changed.
+    monitor.watch_ports(false);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_service_reads(), 2);
+    assert!(
+        monitor.ports().unwrap().listening_ports[0]
+            .service
+            .is_some()
+    );
+}
+
+/// Every kind of Listening Port: launchd's File Sharing (open to the
+/// network), rapportd on every address and on loopback, Postgres on
+/// loopback and node on every address.
+fn mixed_listening_ports() -> Ports {
+    ports_with(
+        vec![file_sharing()],
+        vec![
+            listening(1, LISTEN, "0.0.0.0:445", 1),
+            listening(2, LISTEN, "[::]:49152", 400),
+            listening(3, Protocol::Udp, "127.0.0.1:5000", 400),
+            listening(4, LISTEN, "127.0.0.1:5432", 500),
+            listening(5, LISTEN, "0.0.0.0:3000", 700),
+        ],
+    )
+}
+
+fn ports_of(rows: &[&ListeningPort]) -> Vec<u16> {
+    rows.iter().map(|port| port.port).collect()
+}
+
+#[test]
+fn hiding_system_processes_leaves_out_their_ports_and_the_chip_counts_them() {
+    let ports = mixed_listening_ports();
+
+    let rows = ports.listening_port_rows("", true);
+
+    assert_eq!(ports_of(&rows.shown), [3000, 5432]);
+    // launchd's 445 and rapportd's 49152 are open to the network.
+    assert_eq!(
+        rows.hidden,
+        HiddenPorts {
+            count: 3,
+            open_to_network: 2,
+        }
+    );
+}
+
+#[test]
+fn with_hiding_off_every_port_shows_and_nothing_is_hidden() {
+    let ports = mixed_listening_ports();
+
+    let rows = ports.listening_port_rows("", false);
+
+    assert_eq!(ports_of(&rows.shown), [445, 3000, 5000, 5432, 49152]);
+    assert_eq!(rows.hidden, HiddenPorts::default());
+}
+
+#[test]
+fn the_chip_counts_only_the_hidden_ports_that_match_the_search() {
+    let ports = mixed_listening_ports();
+
+    let rows = ports.listening_port_rows("445", true);
+
+    assert!(rows.shown.is_empty());
+    assert_eq!(
+        rows.hidden,
+        HiddenPorts {
+            count: 1,
+            open_to_network: 1,
+        }
+    );
+}
+
+#[test]
+fn a_port_whose_owner_ended_or_has_no_label_is_never_hidden_on_a_guess() {
+    let no_volume = Process {
+        volume: Value::Unavailable(Unavailable::NeedsHelper),
+        ..process(800, "/usr/sbin/mystery", Volume::System)
+    };
+    let platform = FakePlatform::new(samples(
+        1,
+        vec![no_volume],
+        vec![
+            listening(1, LISTEN, "0.0.0.0:7000", 800),
+            // PID 900 ended since the socket list was read.
+            listening(2, LISTEN, "0.0.0.0:8000", 900),
+        ],
+    ));
+
+    let rows = watching(platform)
+        .ports()
+        .unwrap()
+        .listening_port_rows("", true)
+        .shown
+        .len();
+
+    assert_eq!(rows, 2);
+}
+
+#[test]
+fn connections_of_system_processes_are_hidden_too_and_never_count_as_open() {
+    let ports = ports_with(
+        vec![],
+        vec![
+            connected(1, "192.168.1.20:61000", "17.253.1.1:443", 400),
+            connected(2, "192.168.1.20:61001", "1.1.1.1:443", 700),
+        ],
+    );
+
+    let rows = ports.connection_rows("", true);
+
+    assert_eq!(rows.shown.len(), 1);
+    assert_eq!(rows.shown[0].owner.pid, 700);
+    assert_eq!(
+        rows.hidden,
+        HiddenPorts {
+            count: 1,
+            open_to_network: 0,
+        }
+    );
+}
+
+fn google() -> IpAddr {
+    "8.8.8.8".parse().unwrap()
+}
+
+/// A Platform with Connections to 8.8.8.8 and 1.1.1.1, where 8.8.8.8 is
+/// named dns.google.
+fn platform_with_connections(count: u64) -> FakePlatform {
+    FakePlatform::new(samples(
+        count,
+        every_process(),
+        vec![
+            listening(1, LISTEN, "0.0.0.0:3000", 700),
+            connected(2, "192.168.1.20:61000", "8.8.8.8:443", 700),
+            connected(3, "192.168.1.20:61001", "8.8.8.8:853", 700),
+            connected(4, "192.168.1.20:61002", "1.1.1.1:443", 700),
+        ],
+    ))
+    .with_host_names(HashMap::from([(google(), "dns.google".to_owned())]))
+}
+
+#[test]
+fn with_host_names_off_by_default_chibechi_never_asks_for_one() {
+    let mut monitor = watching(platform_with_connections(3));
+    monitor.take_sample();
+    monitor.take_sample();
+
+    let ports = monitor.ports().unwrap();
+
+    assert!(monitor.platform().host_name_lookups().is_empty());
+    let to_google = &ports.connections[1];
+    assert_eq!(to_google.remote_host_name, None);
+    assert_eq!(to_google.remote_text(), "8.8.8.8:443");
+}
+
+#[test]
+fn with_host_names_on_connections_show_the_name_and_keep_the_address() {
+    let mut monitor = Monitor::new(platform_with_connections(1));
+    monitor.look_up_host_names(true);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+
+    let ports = monitor.ports().unwrap();
+    let texts: Vec<String> = ports
+        .connections
+        .iter()
+        .map(|connection| connection.remote_text())
+        .collect();
+
+    assert_eq!(
+        texts,
+        [
+            "1.1.1.1:443",
+            "dns.google (8.8.8.8:443)",
+            "dns.google (8.8.8.8:853)"
+        ]
+    );
+    // One lookup per remote address, and none for a Listening Port.
+    let mut asked = monitor.platform().host_name_lookups().to_vec();
+    asked.sort();
+    assert_eq!(asked, ["1.1.1.1".parse::<IpAddr>().unwrap(), google()]);
+}
+
+#[test]
+fn turning_host_names_off_forgets_them_at_once_and_stops_every_lookup() {
+    let mut monitor = Monitor::new(platform_with_connections(3));
+    monitor.look_up_host_names(true);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    let asked = monitor.platform().host_name_lookups().len();
+
+    monitor.look_up_host_names(false);
+    assert!(
+        monitor
+            .ports()
+            .unwrap()
+            .connections
+            .iter()
+            .all(|connection| connection.remote_host_name.is_none())
+    );
+    monitor.take_sample();
+    monitor.take_sample();
+
+    assert_eq!(monitor.platform().host_name_lookups().len(), asked);
+}
+
+#[test]
+fn host_names_are_never_asked_while_ports_do_not_show() {
+    let mut monitor = Monitor::new(platform_with_connections(3));
+    monitor.look_up_host_names(true);
+    // The FakePlatform replays its sockets even while Ports does not show.
+    monitor.take_sample();
+    monitor.watch_ports(true);
+    monitor.watch_ports(false);
+    monitor.take_sample();
+
+    assert!(monitor.platform().host_name_lookups().is_empty());
+}

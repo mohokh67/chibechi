@@ -7,7 +7,11 @@
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
-use crate::{App, Process, Timestamp, Value, apps};
+use crate::labels::is_known_system_process;
+use crate::{App, LaunchdService, Process, Timestamp, Value, apps};
+
+/// launchd's PID. macOS never gives it to another Process.
+const LAUNCHD_PID: u32 = 1;
 
 /// One TCP or UDP socket of the kernel's socket list, over IPv4 or IPv6.
 /// The Ports queries make it a Listening Port, a Connection, or neither (a
@@ -185,6 +189,19 @@ pub struct Owner {
 }
 
 impl Owner {
+    /// Whether the owner is launchd, which holds ports for the services it
+    /// starts on demand.
+    pub fn is_launchd(&self) -> bool {
+        self.pid == LAUNCHD_PID
+    }
+
+    /// Whether "Hide System Processes" hides the owner's ports: only when
+    /// its Process is known to be a System Process. An owner that ended, or
+    /// whose label is unavailable, stays shown, so nothing hides on a guess.
+    pub fn is_system_process(&self) -> bool {
+        self.process.as_ref().is_some_and(is_known_system_process)
+    }
+
     /// Whether `other` is the same Process (PID and PID version). An owner
     /// with no Process is never the same as another.
     fn is_same(&self, other: &Owner) -> bool {
@@ -207,6 +224,9 @@ pub struct ListeningPort {
     pub address: IpAddr,
     pub exposure: Exposure,
     pub owner: Owner,
+    /// The service launchd holds the port for, when launchd is the owner
+    /// and one of its service definitions asks for this port.
+    pub service: Option<LaunchdService>,
 }
 
 impl ListeningPort {
@@ -217,9 +237,11 @@ impl ListeningPort {
 
     /// Whether the Listening Port matches what the user typed in the search
     /// box: the search is its port number, or its owner's Process or App
-    /// name contains it (ignoring case). An empty search matches every one.
+    /// name, or the name of the service launchd holds it for, contains it
+    /// (ignoring case). An empty search matches every one.
     pub fn matches(&self, search: &str) -> bool {
-        Search::new(search).matches(&[self.port], &self.owner)
+        let service = self.service.as_ref().map(LaunchdService::name);
+        Search::new(search).matches(&[self.port], &self.owner, service)
     }
 
     /// Whether `other`, maybe from another Sample, is this very Listening
@@ -242,6 +264,9 @@ pub struct Connection {
     pub protocol: Protocol,
     /// The address and port at the other end.
     pub remote: SocketAddr,
+    /// The host name of the remote address, when the user turned host-name
+    /// lookup on and the Platform has found it by now.
+    pub remote_host_name: Option<String>,
     /// How many bytes came in since it opened.
     pub bytes_in: Value<f64>,
     /// How many bytes went out since it opened.
@@ -266,7 +291,18 @@ impl Connection {
     /// Process or App name contains it (ignoring case). An empty search
     /// matches every one.
     pub fn matches(&self, search: &str) -> bool {
-        Search::new(search).matches(&[self.local_port, self.remote.port()], &self.owner)
+        Search::new(search).matches(&[self.local_port, self.remote.port()], &self.owner, None)
+    }
+
+    /// The other end as the user reads it: the address and port, after the
+    /// host name when there is one, such as "dns.google (8.8.8.8:443)". The
+    /// numbers stay, because anyone who controls the address can pick its
+    /// name.
+    pub fn remote_text(&self) -> String {
+        match &self.remote_host_name {
+            Some(name) => format!("{name} ({})", self.remote),
+            None => self.remote.to_string(),
+        }
     }
 
     /// Whether `other`, maybe from another Sample, is this very Connection:
@@ -293,8 +329,15 @@ pub struct Ports {
 
 impl Ports {
     /// The Listening Ports and Connections of `sockets`, each with the
-    /// owner it has among `processes`.
-    pub(crate) fn of(sockets: &[Socket], processes: &[Process]) -> Self {
+    /// owner it has among `processes`. A Listening Port of launchd gets the
+    /// first of `services` on its port and protocol, and a Connection the
+    /// name its remote address has in `host_names`.
+    pub(crate) fn of(
+        sockets: &[Socket],
+        processes: &[Process],
+        services: &[LaunchdService],
+        host_names: &HashMap<IpAddr, String>,
+    ) -> Self {
         let apps = apps(processes);
         let app_by_pid: HashMap<u32, &App> = apps
             .iter()
@@ -313,35 +356,41 @@ impl Ports {
             app: app_by_pid.get(&socket.owner_pid).map(|&app| app.clone()),
         };
 
+        let service = |socket: &Socket| {
+            let port = socket.local.port();
+            services
+                .iter()
+                .find(|service| service.port == port && service.protocol == socket.protocol)
+                .cloned()
+        };
+
         let mut ports = Ports::default();
         for socket in sockets {
-            // A socket with no port yet takes no part.
-            if socket.local.port() == 0 {
-                continue;
-            }
-            match (socket.protocol, socket.remote) {
-                (Protocol::Tcp(TcpState::Listen), _) | (Protocol::Udp, None) => {
+            match socket.kind() {
+                Some(Kind::Listening) => {
+                    let owner = owner(socket);
                     ports.listening_ports.push(ListeningPort {
                         id: socket.id,
                         port: socket.local.port(),
                         protocol: socket.protocol,
                         address: socket.local.ip(),
                         exposure: Exposure::of(socket.local.ip()),
-                        owner: owner(socket),
+                        service: owner.is_launchd().then(|| service(socket)).flatten(),
+                        owner,
                     });
                 }
-                (_, Some(remote)) => ports.connections.push(Connection {
+                Some(Kind::Connection(remote)) => ports.connections.push(Connection {
                     id: socket.id,
                     local_port: socket.local.port(),
                     protocol: socket.protocol,
                     remote,
+                    remote_host_name: host_names.get(&remote.ip()).cloned(),
                     bytes_in: socket.bytes_in.clone(),
                     bytes_out: socket.bytes_out.clone(),
                     open_since: socket.opened_at.clone(),
                     owner: owner(socket),
                 }),
-                // A TCP socket on a port that neither listens nor connects.
-                (Protocol::Tcp(_), None) => {}
+                None => {}
             }
         }
         // Each order is the same from Sample to Sample, so rows stay put.
@@ -364,6 +413,115 @@ impl Ports {
         });
         ports
     }
+
+    /// The Listening Ports that match `search` (see
+    /// [`ListeningPort::matches`]), less those of System Processes while
+    /// `hide_system_processes` is on, and what that hides.
+    pub fn listening_port_rows(
+        &self,
+        search: &str,
+        hide_system_processes: bool,
+    ) -> PortRows<'_, ListeningPort> {
+        PortRows::of(
+            self.listening_ports
+                .iter()
+                .filter(|port| port.matches(search)),
+            |port| &port.owner,
+            |port| port.exposure == Exposure::OpenToNetwork,
+            hide_system_processes,
+        )
+    }
+
+    /// The Connections that match `search` (see [`Connection::matches`]),
+    /// less those of System Processes while `hide_system_processes` is on,
+    /// and what that hides.
+    pub fn connection_rows(
+        &self,
+        search: &str,
+        hide_system_processes: bool,
+    ) -> PortRows<'_, Connection> {
+        PortRows::of(
+            self.connections
+                .iter()
+                .filter(|connection| connection.matches(search)),
+            |connection| &connection.owner,
+            |_| false,
+            hide_system_processes,
+        )
+    }
+}
+
+/// The rows of one list of the Ports page, and what "Hide System
+/// Processes" hides from it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PortRows<'a, T> {
+    /// The rows that stay shown, in the order of [`Ports`].
+    pub shown: Vec<&'a T>,
+    pub hidden: HiddenPorts,
+}
+
+/// What "Hide System Processes" hides from a list of the Ports page, so
+/// nothing disappears without notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct HiddenPorts {
+    /// How many rows it hides.
+    pub count: usize,
+    /// How many of them are Listening Ports open to the network.
+    pub open_to_network: usize,
+}
+
+impl<'a, T> PortRows<'a, T> {
+    fn of(
+        rows: impl Iterator<Item = &'a T>,
+        owner: impl Fn(&T) -> &Owner,
+        open_to_network: impl Fn(&T) -> bool,
+        hide_system_processes: bool,
+    ) -> Self {
+        let mut port_rows = PortRows {
+            shown: Vec::new(),
+            hidden: HiddenPorts::default(),
+        };
+        for row in rows {
+            if hide_system_processes && owner(row).is_system_process() {
+                port_rows.hidden.count += 1;
+                port_rows.hidden.open_to_network += usize::from(open_to_network(row));
+            } else {
+                port_rows.shown.push(row);
+            }
+        }
+        port_rows
+    }
+}
+
+/// What the Ports queries make of a socket.
+enum Kind {
+    Listening,
+    Connection(SocketAddr),
+}
+
+impl Socket {
+    /// A Listening Port (TCP Listen, or UDP with no remote end), a
+    /// Connection (any other socket with a remote end), or neither: a socket
+    /// with no port yet, or a TCP socket that neither listens nor connects.
+    fn kind(&self) -> Option<Kind> {
+        if self.local.port() == 0 {
+            return None;
+        }
+        match (self.protocol, self.remote) {
+            (Protocol::Tcp(TcpState::Listen), _) | (Protocol::Udp, None) => Some(Kind::Listening),
+            (_, Some(remote)) => Some(Kind::Connection(remote)),
+            (Protocol::Tcp(_), None) => None,
+        }
+    }
+}
+
+/// The remote address of each Connection among `sockets`: the addresses
+/// whose host names the Ports page can show.
+pub(crate) fn remote_addresses(sockets: &[Socket]) -> impl Iterator<Item = IpAddr> + '_ {
+    sockets.iter().filter_map(|socket| match socket.kind() {
+        Some(Kind::Connection(remote)) => Some(remote.ip()),
+        _ => None,
+    })
 }
 
 /// The name the owner sorts by: its App's, else its Process's.
@@ -391,12 +549,13 @@ impl Search {
     }
 
     /// Whether the search is one of `ports`, or the owner's Process or App
-    /// name contains it.
-    fn matches(&self, ports: &[u16], owner: &Owner) -> bool {
+    /// name, or the `service` name, contains it.
+    fn matches(&self, ports: &[u16], owner: &Owner, service: Option<&str>) -> bool {
         let contains = |name: &str| name.to_lowercase().contains(&self.text);
         self.text.is_empty()
             || self.port.is_some_and(|port| ports.contains(&port))
             || owner.process.as_ref().is_some_and(|p| contains(&p.name))
             || owner.app.as_ref().is_some_and(|app| contains(&app.name))
+            || service.is_some_and(contains)
     }
 }

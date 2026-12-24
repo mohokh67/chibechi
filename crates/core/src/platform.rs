@@ -1,6 +1,9 @@
 //! The Platform: the only boundary between the core and macOS.
 
-use crate::{ActionError, ActionTarget, ProcessAction, Sample, Value};
+use std::collections::HashMap;
+use std::net::IpAddr;
+
+use crate::{ActionError, ActionTarget, LaunchdService, ProcessAction, Sample, Value};
 
 /// The only way the core reaches macOS. It has two jobs: take a Sample, and
 /// run a Process Action.
@@ -30,6 +33,27 @@ pub trait Platform {
     /// time, so the UI asks for it only while it shows Ports. A Platform
     /// that does not need to save that time ignores this.
     fn watch_sockets(&mut self, _watch: bool) {}
+
+    /// The ports launchd's service definitions ask it to listen on, read
+    /// offline. Reading every definition takes time, so the Monitor asks
+    /// only when Ports starts to show, not on every Sample. A definition the
+    /// Platform cannot read is left out.
+    fn launchd_services(&mut self) -> Vec<LaunchdService> {
+        Vec::new()
+    }
+
+    /// Whether the user allows host-name lookups (reverse DNS) for remote
+    /// addresses. It is off until the Monitor turns it on. Turned off, the
+    /// Platform sends no more DNS queries and forgets the names it found.
+    fn look_up_host_names(&mut self, _on: bool) {}
+
+    /// The host name of `address`, when the Platform has found it by now.
+    /// It never waits for the network: a Platform that must ask asks in the
+    /// background and gives the name in a later call. The Monitor calls it
+    /// only while host-name lookup is on.
+    fn host_name(&mut self, _address: IpAddr) -> Option<String> {
+        None
+    }
 }
 
 /// A Platform that replays recorded Samples in order, and records every
@@ -41,6 +65,10 @@ pub struct FakePlatform {
     running: Vec<ActionTarget>,
     ran: Vec<(ActionTarget, ProcessAction)>,
     quit_apps: Vec<ActionTarget>,
+    launchd_services: Vec<LaunchdService>,
+    launchd_service_reads: usize,
+    host_names: HashMap<IpAddr, String>,
+    host_name_lookups: Vec<IpAddr>,
 }
 
 impl FakePlatform {
@@ -50,7 +78,36 @@ impl FakePlatform {
             running: Vec::new(),
             ran: Vec::new(),
             quit_apps: Vec::new(),
+            launchd_services: Vec::new(),
+            launchd_service_reads: 0,
+            host_names: HashMap::new(),
+            host_name_lookups: Vec::new(),
         }
+    }
+
+    /// This Platform with launchd's service definitions asking for
+    /// `services`.
+    pub fn with_launchd_services(self, services: Vec<LaunchdService>) -> Self {
+        Self {
+            launchd_services: services,
+            ..self
+        }
+    }
+
+    /// This Platform with `host_names` as the answers to host-name lookups.
+    pub fn with_host_names(self, host_names: HashMap<IpAddr, String>) -> Self {
+        Self { host_names, ..self }
+    }
+
+    /// How many times the Monitor asked for launchd's service definitions.
+    pub fn launchd_service_reads(&self) -> usize {
+        self.launchd_service_reads
+    }
+
+    /// Every address the Monitor asked the host name of, oldest first: each
+    /// one would be a DNS query on the real Platform.
+    pub fn host_name_lookups(&self) -> &[IpAddr] {
+        &self.host_name_lookups
     }
 
     /// Every Process Action this Platform ran, oldest first. An App asked
@@ -106,5 +163,16 @@ impl Platform for FakePlatform {
         }
         self.quit_apps.push(target);
         Ok(())
+    }
+
+    fn launchd_services(&mut self) -> Vec<LaunchdService> {
+        self.launchd_service_reads += 1;
+        self.launchd_services.clone()
+    }
+
+    /// Records the lookup, and answers at once from the names it was given.
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_name_lookups.push(address);
+        self.host_names.get(&address).cloned()
     }
 }

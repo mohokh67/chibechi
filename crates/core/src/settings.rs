@@ -22,6 +22,14 @@ pub struct Settings {
     /// Whether the Processes page hides System Processes. Off by default, so
     /// the list is complete.
     pub processes_page_hides_system_processes: bool,
+    /// Whether the Ports page hides the ports of System Processes. On by
+    /// default, so the ports the user's own Apps opened stand out; a chip
+    /// says how many are hidden.
+    pub ports_page_hides_system_processes: bool,
+    /// Whether Connections show the host names of their remote addresses,
+    /// which needs a DNS query for each address. Off by default: while it is
+    /// off, ChiBeChi sends no DNS queries.
+    pub look_up_host_names: bool,
 }
 
 impl Default for Settings {
@@ -30,6 +38,8 @@ impl Default for Settings {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
             processes_page_hides_system_processes: false,
+            ports_page_hides_system_processes: true,
+            look_up_host_names: false,
         }
     }
 }

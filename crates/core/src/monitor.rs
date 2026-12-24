@@ -1,13 +1,15 @@
 //! The Monitor: takes Samples from the Platform and answers chart queries.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
+use crate::ports::remote_addresses;
 use crate::{
-    ActionError, Platform, Ports, Process, ProcessAction, Sample, Socket, Subject, Timestamp,
-    Unavailable, Value,
+    ActionError, LaunchdService, Platform, Ports, Process, ProcessAction, Sample, Socket, Subject,
+    Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -73,6 +75,16 @@ pub struct Monitor<P> {
     /// The socket list of the newest Sample. Ports data is live only, so
     /// older Samples drop theirs.
     sockets: Value<Vec<Socket>>,
+    /// Whether Samples read the socket list.
+    watching_ports: bool,
+    /// The ports launchd's service definitions ask for, read when Ports
+    /// started to show.
+    launchd_services: Vec<LaunchdService>,
+    /// Whether the user turned host-name lookup (reverse DNS) on.
+    looks_up_host_names: bool,
+    /// The host names of the newest Sample's remote addresses that the
+    /// Platform has found. Live only, like the socket list.
+    host_names: HashMap<IpAddr, String>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
 }
@@ -84,6 +96,10 @@ impl<P: Platform> Monitor<P> {
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             sockets: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            watching_ports: false,
+            launchd_services: Vec::new(),
+            looks_up_host_names: false,
+            host_names: HashMap::new(),
             last_action: None,
         }
     }
@@ -93,6 +109,16 @@ impl<P: Platform> Monitor<P> {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
         self.sockets = std::mem::take(&mut newest.sockets);
+        self.host_names.clear();
+        let ask = self.looks_up_host_names && self.watching_ports;
+        if let (true, Value::Available(sockets)) = (ask, &self.sockets) {
+            let addresses: HashSet<IpAddr> = remote_addresses(sockets).collect();
+            for address in addresses {
+                if let Some(name) = self.platform.host_name(address) {
+                    self.host_names.insert(address, name);
+                }
+            }
+        }
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -122,12 +148,19 @@ impl<P: Platform> Monitor<P> {
     /// The Listening Ports and Connections of the newest Sample, each with
     /// its owner Process and App, or why the socket list is unavailable. A
     /// Process Action on an owner names it by PID and PID version, like one
-    /// from the Process table.
+    /// from the Process table. A Listening Port that launchd holds names the
+    /// service it holds the port for, and a Connection the host name of its
+    /// remote address while host-name lookup is on.
     pub fn ports(&self) -> Result<Ports, Unavailable> {
         match &self.sockets {
             Value::Available(sockets) => {
                 let processes = self.processes().unwrap_or_default();
-                Ok(Ports::of(sockets, processes))
+                Ok(Ports::of(
+                    sockets,
+                    processes,
+                    &self.launchd_services,
+                    &self.host_names,
+                ))
             }
             Value::Unavailable(reason) => Err(reason.clone()),
         }
@@ -135,12 +168,30 @@ impl<P: Platform> Monitor<P> {
 
     /// Whether the next Samples read the socket list for [`Monitor::ports`].
     /// The UI turns it on only while it shows Ports, because reading the
-    /// list costs CPU time. Turning it off forgets the list at once, so
+    /// list costs CPU time. Turning it on (from off) also reads launchd's
+    /// service definitions again, once. Turning it off forgets the list at once, so
     /// Ports never shows sockets from before the user came back.
     pub fn watch_ports(&mut self, watch: bool) {
         self.platform.watch_sockets(watch);
+        if watch && !self.watching_ports {
+            self.launchd_services = self.platform.launchd_services();
+        }
+        self.watching_ports = watch;
         if !watch {
             self.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
+            self.host_names.clear();
+        }
+    }
+
+    /// Whether Connections show the host names of their remote addresses
+    /// (reverse DNS). Off until the user turns it on: while it is off, the
+    /// Monitor never asks the Platform for a host name, so ChiBeChi sends no
+    /// DNS queries. Turning it off forgets every name.
+    pub fn look_up_host_names(&mut self, on: bool) {
+        self.looks_up_host_names = on;
+        self.platform.look_up_host_names(on);
+        if !on {
+            self.host_names.clear();
         }
     }
 
