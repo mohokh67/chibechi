@@ -3,6 +3,7 @@ mod main_window;
 mod metric_view;
 mod palette;
 mod process_actions;
+mod process_detail_page;
 mod processes_page;
 mod top_list;
 
@@ -14,7 +15,9 @@ use gpui_component::{Root, Theme};
 
 use crate::main_window::MainWindow;
 
-actions!(chibechi, [Quit]);
+// InstallHelper has no handler until ChiBeChi can install the Helper, so
+// Process Detail hides its "Install the Helper" link until then.
+actions!(chibechi, [Quit, InstallHelper]);
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
