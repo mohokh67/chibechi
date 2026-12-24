@@ -6,22 +6,24 @@ use chibechi_core::{
 };
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, div, px,
+    Styled, Window, div, px,
 };
 use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::metric_view::{self, plain_words_tooltip};
-use crate::top_list;
+use crate::{top_list, wifi_section};
 
 /// The width of each value column of the Network Interfaces table.
 const VALUE_WIDTH: f32 = 130.;
 
 /// The Network page: download and upload speed on live charts, what the Mac
-/// moved since ChiBeChi started, each Network Interface, and the Processes
-/// that download and upload the most.
+/// moved since ChiBeChi started, each Network Interface, Wi-Fi details, and
+/// the Processes that download and upload the most. `show_network_name`
+/// opens (`true`) or closes the Wi-Fi network-name section.
 pub fn render(
     monitor: &Monitor<impl Platform>,
     sample_interval: Duration,
+    show_network_name: impl Fn(&bool, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
     let charts =
@@ -59,6 +61,12 @@ pub fn render(
         .child(div().text_xl().child("Since ChiBeChi started"))
         .child(h_flex().flex_wrap().items_start().gap_4().children(totals))
         .child(interfaces(monitor.network_interfaces(), cx))
+        .children(wifi_section::render(
+            monitor.wifi(),
+            monitor.network_name(),
+            show_network_name,
+            cx,
+        ))
         .child(
             h_flex()
                 .flex_wrap()

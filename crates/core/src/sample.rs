@@ -194,6 +194,9 @@ pub enum Unavailable {
     OnCharger,
     /// macOS has not finished estimating the value yet.
     Estimating,
+    /// macOS gives the value only to Apps that may use Location, such as
+    /// the Wi-Fi network name.
+    NeedsLocationPermission,
 }
 
 impl fmt::Display for Unavailable {
@@ -211,6 +214,7 @@ impl fmt::Display for Unavailable {
             Unavailable::NoCharger => f.write_str("no charger is connected"),
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
             Unavailable::Estimating => f.write_str("macOS is still estimating it"),
+            Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
         }
     }
 }

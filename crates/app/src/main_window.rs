@@ -135,6 +135,9 @@ impl Render for MainWindow {
                 .active(page == self.page)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
+                    // Wi-Fi details cost CPU time to read, so only the
+                    // Network page reads them.
+                    this.monitor.watch_wifi(page == Page::Network);
                     cx.notify();
                 }))
         }));
@@ -150,8 +153,19 @@ impl Render for MainWindow {
             Page::Disk => {
                 disk_page::render(&self.monitor, self.update_rate.interval(), cx).into_any_element()
             }
-            Page::Network => network_page::render(&self.monitor, self.update_rate.interval(), cx)
-                .into_any_element(),
+            Page::Network => {
+                let show_network_name = cx.listener(|this, show: &bool, _, cx| {
+                    this.monitor.show_network_name(*show);
+                    cx.notify();
+                });
+                network_page::render(
+                    &self.monitor,
+                    self.update_rate.interval(),
+                    show_network_name,
+                    cx,
+                )
+                .into_any_element()
+            }
             Page::Sensors => sensors_page::render(&self.monitor, self.update_rate.interval(), cx)
                 .into_any_element(),
             Page::Processes => self.processes_page.clone().into_any_element(),

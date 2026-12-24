@@ -1,14 +1,17 @@
 //! Reads the network: the traffic of each Network Interface from the
 //! kernel's interface list (64-bit byte counters, readable without root),
 //! and the name the user knows each interface by from SystemConfiguration.
-//! The traffic of each Process comes from [`statistics`].
+//! The traffic of each Process comes from [`statistics`], and Wi-Fi details
+//! from [`wifi`].
 
 mod statistics;
+mod wifi;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_int, c_void};
 use std::io;
 use std::mem::size_of;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::ptr;
 use std::time::Instant;
 
@@ -18,6 +21,7 @@ use core_foundation::base::TCFType;
 use core_foundation::string::{CFString, CFStringRef};
 
 pub(super) use self::statistics::TrafficReader;
+use self::wifi::WiFiReader;
 
 #[link(name = "SystemConfiguration", kind = "framework")]
 unsafe extern "C" {
@@ -38,6 +42,7 @@ pub(super) struct NetworkReader {
     /// When the previous Sample was read, and every interface's counters
     /// then.
     previous: Option<(Instant, HashMap<String, Counters>)>,
+    wifi: WiFiReader,
 }
 
 /// The bytes an interface received and sent since it started.
@@ -52,23 +57,45 @@ impl NetworkReader {
         Self {
             known: system_interfaces(),
             previous: None,
+            wifi: WiFiReader::new(),
         }
     }
 
     pub(super) fn read(&mut self) -> Network {
+        let addresses = interface_addresses();
         Network {
-            interfaces: self.interfaces(),
+            interfaces: self.interfaces(&addresses),
+            wifi: self.wifi.read(&addresses),
         }
     }
 
-    fn interfaces(&mut self) -> Value<Vec<NetworkInterface>> {
-        let (connected, counters) = match (connected_interfaces(), interface_counters()) {
-            (Ok(connected), Ok(counters)) => (connected, counters),
+    /// Whether [`NetworkReader::read`] reads Wi-Fi details.
+    pub(super) fn watch_wifi(&mut self, watch: bool) {
+        self.wifi.watch(watch);
+    }
+
+    /// Asks macOS for Location permission, which the Wi-Fi network name
+    /// needs.
+    pub(super) fn request_location_permission(&mut self) {
+        self.wifi.request_location_permission();
+    }
+
+    /// Every connected interface and its traffic. `addresses` are the IP
+    /// addresses of every interface that is up, by interface name.
+    fn interfaces(
+        &mut self,
+        addresses: &Result<Vec<(String, IpAddr)>, Unavailable>,
+    ) -> Value<Vec<NetworkInterface>> {
+        let addresses = addresses.as_ref().map_err(Unavailable::clone);
+        let (addresses, counters) = match (addresses, interface_counters()) {
+            (Ok(addresses), Ok(counters)) => (addresses, counters),
             (Err(reason), _) | (_, Err(reason)) => {
                 self.previous = None;
                 return Value::Unavailable(reason);
             }
         };
+        // An interface with an address is on a network.
+        let connected: HashSet<&str> = addresses.iter().map(|(id, _)| id.as_str()).collect();
         let now = Instant::now();
         let previous = self.previous.take();
         let seconds = previous
@@ -77,7 +104,7 @@ impl NetworkReader {
 
         let mut interfaces = Vec::new();
         for (id, counts) in &counters {
-            if !connected.contains(id) {
+            if !connected.contains(id.as_str()) {
                 continue;
             }
             let before = previous.as_ref().and_then(|(_, before)| before.get(id));
@@ -147,18 +174,18 @@ fn is_vpn(id: &str) -> bool {
         .any(|prefix| id.starts_with(prefix))
 }
 
-/// The names of the interfaces that are up and have an address on a
-/// network: IPv4, or IPv6 other than the link-local address (fe80::) every
-/// interface has. Loopback is left out. So an unplugged Ethernet port,
-/// Wi-Fi that is off and the idle tunnels macOS keeps for its own services
-/// are left out too.
-fn connected_interfaces() -> Result<HashSet<String>, Unavailable> {
+/// The addresses on a network of every interface that is up, with the
+/// interface's name, in the order macOS lists them: IPv4, and IPv6 other than
+/// the link-local address (fe80::) every interface has. Loopback is left out.
+/// So an unplugged Ethernet port, Wi-Fi that is off and the idle tunnels
+/// macOS keeps for its own services have none.
+fn interface_addresses() -> Result<Vec<(String, IpAddr)>, Unavailable> {
     let mut list = ptr::null_mut();
     // SAFETY: `list` is a valid place for the list, freed below.
     if unsafe { libc::getifaddrs(&mut list) } != 0 {
         return Err(os_error("getifaddrs"));
     }
-    let mut connected = HashSet::new();
+    let mut addresses = Vec::new();
     let mut entry = list;
     while !entry.is_null() {
         // SAFETY: `entry` is a node of the list getifaddrs gave.
@@ -172,26 +199,34 @@ fn connected_interfaces() -> Result<HashSet<String>, Unavailable> {
             continue;
         }
         // SAFETY: `ifa_addr` points to a sockaddr of the family it names.
-        let on_network = match c_int::from(unsafe { (*address.ifa_addr).sa_family }) {
-            libc::AF_INET => true,
+        let ip = match c_int::from(unsafe { (*address.ifa_addr).sa_family }) {
+            libc::AF_INET => {
+                // SAFETY: an AF_INET address is a `sockaddr_in`.
+                let ip = unsafe { &*address.ifa_addr.cast::<libc::sockaddr_in>() }
+                    .sin_addr
+                    .s_addr;
+                IpAddr::V4(Ipv4Addr::from(u32::from_be(ip)))
+            }
             libc::AF_INET6 => {
                 // SAFETY: an AF_INET6 address is a `sockaddr_in6`.
                 let ip = unsafe { &*address.ifa_addr.cast::<libc::sockaddr_in6>() }
                     .sin6_addr
                     .s6_addr;
-                !(ip[0] == 0xfe && ip[1] & 0xc0 == 0x80)
+                let ip = Ipv6Addr::from(ip);
+                if ip.is_unicast_link_local() {
+                    continue;
+                }
+                IpAddr::V6(ip)
             }
-            _ => false,
+            _ => continue,
         };
-        if on_network {
-            // SAFETY: `ifa_name` is a C string in the list.
-            let name = unsafe { CStr::from_ptr(address.ifa_name) };
-            connected.insert(name.to_string_lossy().into_owned());
-        }
+        // SAFETY: `ifa_name` is a C string in the list.
+        let name = unsafe { CStr::from_ptr(address.ifa_name) };
+        addresses.push((name.to_string_lossy().into_owned(), ip));
     }
     // SAFETY: `list` came from getifaddrs and is freed once.
     unsafe { libc::freeifaddrs(list) };
-    Ok(connected)
+    Ok(addresses)
 }
 
 /// The byte counters of every interface, in the order macOS lists them, from

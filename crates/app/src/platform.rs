@@ -93,4 +93,12 @@ impl Platform for MacPlatform {
     ) -> Result<(), ActionError> {
         actions::run(target, action)
     }
+
+    fn watch_wifi(&mut self, watch: bool) {
+        self.network.watch_wifi(watch);
+    }
+
+    fn request_location_permission(&mut self) {
+        self.network.request_location_permission();
+    }
 }

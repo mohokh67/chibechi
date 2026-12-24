@@ -203,8 +203,8 @@ pub enum Level {
 ///
 /// Usually a higher value is the less healthy one. When `red_from` is below
 /// `yellow_from`, a lower value is the less healthy one, as for battery
-/// charge. Either way, each Level starts at its boundary value and goes up to
-/// the next boundary, not included.
+/// charge or Wi-Fi signal strength. Either way, each Level starts at its
+/// boundary value and goes up to the next boundary, not included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
     /// The value where yellow starts.
@@ -312,6 +312,11 @@ pub enum Unit {
     /// Bytes moved each second, written like [`Unit::FileSize`] per second,
     /// with zero as a number: "0 bytes/s", "12.3 MB/s".
     FileSizePerSecond,
+    /// A radio signal level in decibel-milliwatts, as the Wi-Fi menu writes
+    /// it: "-57 dBm". It is below 0, and closer to 0 is stronger.
+    Dbm,
+    /// A link speed in megabits per second, with no decimals: "1,200 Mbps".
+    Mbps,
 }
 
 impl Unit {
@@ -335,6 +340,8 @@ impl Unit {
             Unit::FileSize => format_file_size(value),
             Unit::FileSizePerSecond if value.round() == 0.0 => String::from("0 bytes/s"),
             Unit::FileSizePerSecond => format!("{}/s", format_file_size(value)),
+            Unit::Dbm => format!("{value:.0} dBm"),
+            Unit::Mbps => format!("{} Mbps", group_thousands(value.round() as u64)),
         }
     }
 
@@ -358,7 +365,9 @@ impl Unit {
             | Unit::Level
             | Unit::Decimal
             | Unit::FileSize
-            | Unit::FileSizePerSecond => None,
+            | Unit::FileSizePerSecond
+            | Unit::Dbm
+            | Unit::Mbps => None,
         }
     }
 
@@ -379,7 +388,9 @@ impl Unit {
             | Unit::Level
             | Unit::Megahertz { .. }
             | Unit::FileSize
-            | Unit::FileSizePerSecond => self.format(value),
+            | Unit::FileSizePerSecond
+            | Unit::Dbm
+            | Unit::Mbps => self.format(value),
             Unit::Celsius => format!("{value:.0}°C"),
             Unit::Rpm => format!("{} rpm", group_thousands(value.round().max(0.0) as u64)),
             Unit::Minutes => {

@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget};
 use crate::network::NetworkTotals;
+use crate::wifi::WiFiState;
 use crate::{ActionError, Platform, Process, ProcessAction, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
@@ -61,7 +62,7 @@ pub struct Point {
 
 /// Takes Samples from the Platform and answers chart and Process queries.
 pub struct Monitor<P> {
-    platform: P,
+    pub(crate) platform: P,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
     /// their Processes.
     live: VecDeque<Sample>,
@@ -72,6 +73,8 @@ pub struct Monitor<P> {
     last_action: Option<ActionReport>,
     /// What the network moved since the first Sample.
     pub(crate) network_totals: NetworkTotals,
+    /// The Wi-Fi details of the newest Sample and the network-name section.
+    pub(crate) wifi: WiFiState,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -82,6 +85,7 @@ impl<P: Platform> Monitor<P> {
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             last_action: None,
             network_totals: NetworkTotals::default(),
+            wifi: WiFiState::default(),
         }
     }
 
@@ -90,6 +94,7 @@ impl<P: Platform> Monitor<P> {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
         self.network_totals.add(&newest.network);
+        self.wifi.take(&mut newest.network, &mut self.platform);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live

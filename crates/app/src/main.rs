@@ -15,6 +15,7 @@ mod settings_window;
 mod support_folder;
 mod top_list;
 mod version_check;
+mod wifi_section;
 
 use gpui::{
     App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
