@@ -1,4 +1,4 @@
-//! The GPU: the readings a Sample keeps, the Metric of each one, and the
+//! The GPU: the values a Sample keeps, the Metric of each one, and the
 //! Monitor query the GPU page shows.
 
 use serde::{Deserialize, Serialize};

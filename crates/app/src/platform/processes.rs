@@ -26,6 +26,7 @@ use super::gpu::GpuTimeReader;
 /// time, to measure CPU use since then, and the program names and user names
 /// it already looked up.
 pub(super) struct ProcessReader {
+    /// Each Process's GPU time, to measure GPU use since the previous Sample.
     gpu_times: GpuTimeReader,
     /// Nanoseconds per tick of the Mach clock, the unit of CPU times (125/3
     /// on Apple Silicon, so ticks are not nanoseconds).

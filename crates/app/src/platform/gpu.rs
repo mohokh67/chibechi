@@ -36,7 +36,7 @@ pub(super) struct GpuReader {
     /// The clock speed of each working performance state in MHz, slowest
     /// first, or why it is unknown.
     frequencies: Result<Vec<f64>, Unavailable>,
-    /// The counters at the previous reading, and when it was taken.
+    /// The counters at the previous Sample, and when it was taken.
     previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
 }
 
@@ -56,29 +56,29 @@ impl GpuReader {
         }
     }
 
-    /// The GPU's load, clock speed and power since the previous reading.
+    /// The GPU's load, clock speed and power since the previous Sample.
     pub(super) fn read(&mut self) -> Gpu {
         let counters = match &self.counters {
             Ok(counters) => counters,
             Err(reason) => return unavailable(reason),
         };
         let now = Instant::now();
-        let Some(current) = counters.sample() else {
+        let Some(current) = counters.read() else {
             self.previous = None;
-            return unavailable(&Unavailable::MacOsError("IOReport gave no Sample".into()));
+            return unavailable(&Unavailable::MacOsError("IOReport gave no counters".into()));
         };
-        // The counters only count up, so every value needs two readings.
+        // The counters only count up, so every value needs two Samples.
         let Some((previous, then)) = self.previous.replace((current.clone(), now)) else {
             return unavailable(&Unavailable::NeedsEarlierSample);
         };
         let Some(change) = change(&previous, &current) else {
             return unavailable(&Unavailable::MacOsError("IOReport gave no change".into()));
         };
-        let readings = Readings::from(&change);
+        let measured = Measurements::from(&change);
         Gpu {
-            load_percent: readings.load_percent(),
-            clock_mhz: readings.clock_mhz(&self.frequencies),
-            power_watts: readings.power_watts(now.duration_since(then).as_secs_f64()),
+            load_percent: measured.load_percent(),
+            clock_mhz: measured.clock_mhz(&self.frequencies),
+            power_watts: measured.power_watts(now.duration_since(then).as_secs_f64()),
         }
     }
 }
@@ -152,7 +152,7 @@ impl Counters {
     }
 
     /// The counters now, or `None` when IOReport gives none.
-    fn sample(&self) -> Option<CFDictionary<CFString, CFType>> {
+    fn read(&self) -> Option<CFDictionary<CFString, CFType>> {
         // SAFETY: the subscription and its channels are the pair that
         // IOReportCreateSubscription returned.
         let samples = unsafe {
@@ -257,8 +257,8 @@ fn change(
     (!change.is_null()).then(|| unsafe { CFDictionary::wrap_under_create_rule(change) })
 }
 
-/// What the GPU channels measured between two readings.
-struct Readings {
+/// What the GPU channels measured between two Samples.
+struct Measurements {
     /// The GPU's energy in joules, or `None` when it has no energy counter.
     energy_joules: Option<f64>,
     /// How long the GPU spent in each performance state, by state name, or
@@ -266,9 +266,9 @@ struct Readings {
     states: Option<Vec<(String, i64)>>,
 }
 
-impl Readings {
+impl Measurements {
     fn from(change: &CFDictionary<CFString, CFType>) -> Self {
-        let mut readings = Readings {
+        let mut measured = Measurements {
             energy_joules: None,
             states: None,
         };
@@ -287,7 +287,7 @@ impl Readings {
                                 )
                             })
                             .collect();
-                        readings.states = Some(states);
+                        measured.states = Some(states);
                     }
                     Some(Channel::Energy) => {
                         let joules_per_count =
@@ -298,14 +298,14 @@ impl Readings {
                                 _ => continue,
                             };
                         let count = IOReportSimpleGetIntegerValue(channel, 0);
-                        *readings.energy_joules.get_or_insert(0.0) +=
+                        *measured.energy_joules.get_or_insert(0.0) +=
                             count as f64 * joules_per_count;
                     }
                     None => {}
                 }
             }
         }
-        readings
+        measured
     }
 
     fn load_percent(&self) -> Value<f64> {
@@ -437,9 +437,9 @@ const IDLE_AFTER: Duration = Duration::from_secs(5);
 pub(super) struct GpuTimeReader {
     /// The GPU's accelerators (one on Apple Silicon), or why there are none.
     accelerators: Result<Vec<IoObject>, Unavailable>,
-    /// When the previous reading was taken, or `None` before the first.
+    /// When the previous Sample was taken, or `None` before the first.
     previous: Option<Instant>,
-    /// Every client on the GPU at the previous reading, by registry entry ID.
+    /// Every client on the GPU at the previous Sample, by registry entry ID.
     clients: HashMap<u64, Client>,
 }
 
@@ -470,7 +470,7 @@ impl Client {
         // The time drops when one of the client's command queues ends, so it
         // never counts as less than none.
         let grown = gpu_nanos.saturating_sub(self.gpu_nanos);
-        let percent = percent(grown, now.duration_since(self.read_at));
+        let percent = gpu_percent(grown, now.duration_since(self.read_at));
         if grown > 0 {
             self.grew_at = now;
         }
@@ -481,7 +481,7 @@ impl Client {
 }
 
 /// `gpu_nanos` of GPU time in `elapsed`, in percent of the whole GPU.
-fn percent(gpu_nanos: u64, elapsed: Duration) -> f64 {
+fn gpu_percent(gpu_nanos: u64, elapsed: Duration) -> f64 {
     let elapsed = elapsed.as_nanos() as f64;
     if elapsed > 0.0 {
         gpu_nanos as f64 / elapsed * 100.0
@@ -490,13 +490,13 @@ fn percent(gpu_nanos: u64, elapsed: Duration) -> f64 {
     }
 }
 
-/// Each Process's GPU use since the previous reading, or why it is
+/// Each Process's GPU use since the previous Sample, or why it is
 /// unavailable.
 pub(super) struct GpuTimes(Result<HashMap<u32, f64>, Unavailable>);
 
 impl GpuTimes {
     /// The GPU use of `pid` in percent of the whole GPU. A Process with no
-    /// GPU time since the previous reading used none.
+    /// GPU time since the previous Sample used none.
     pub(super) fn percent(&self, pid: u32) -> Value<f64> {
         match &self.0 {
             Ok(percents) => Value::Available(percents.get(&pid).copied().unwrap_or(0.0)),
@@ -514,55 +514,51 @@ impl GpuTimeReader {
         }
     }
 
-    /// Each Process's GPU use since the previous reading.
+    /// Each Process's GPU use since the previous Sample.
     pub(super) fn read(&mut self) -> GpuTimes {
         let accelerators = match &self.accelerators {
             Ok(accelerators) => accelerators,
             Err(reason) => return GpuTimes(Err(reason.clone())),
         };
+        let iterators: Vec<IoIterator> = match accelerators.iter().map(user_clients).collect() {
+            Ok(iterators) => iterators,
+            Err(reason) => return GpuTimes(Err(reason)),
+        };
         let now = Instant::now();
         let mut clients = HashMap::with_capacity(self.clients.len());
         let mut percents: HashMap<u32, f64> = HashMap::new();
-        for accelerator in accelerators {
-            let children = match children(accelerator) {
-                Ok(children) => children,
-                Err(reason) => {
-                    self.previous = None;
-                    self.clients.clear();
-                    return GpuTimes(Err(reason));
+        for child in iterators.into_iter().flatten() {
+            let Some(id) = child.entry_id() else {
+                continue;
+            };
+            let (client, percent) = match self.clients.remove(&id) {
+                Some(client) if !client.due(now) => (client, 0.0),
+                Some(mut client) => {
+                    let percent = client.update(child.gpu_nanos(), now);
+                    (client, percent)
+                }
+                None => {
+                    let gpu_nanos = child.gpu_nanos();
+                    // A client opened since the previous Sample, so all its
+                    // time is new.
+                    let percent = self.previous.map_or(0.0, |previous| {
+                        gpu_percent(gpu_nanos, now.duration_since(previous))
+                    });
+                    let client = Client {
+                        pid: child.creator_pid(),
+                        gpu_nanos,
+                        read_at: now,
+                        grew_at: now,
+                    };
+                    (client, percent)
                 }
             };
-            for child in children {
-                let Some(id) = child.entry_id() else {
-                    continue;
-                };
-                let (client, percent) = match self.clients.remove(&id) {
-                    Some(client) if !client.due(now) => (client, 0.0),
-                    Some(mut client) => {
-                        let percent = client.update(child.gpu_nanos(), now);
-                        (client, percent)
-                    }
-                    None => {
-                        let gpu_nanos = child.gpu_nanos();
-                        // A client opened since the previous reading, so all
-                        // its time is new.
-                        let percent = self.previous.map_or(0.0, |previous| {
-                            percent(gpu_nanos, now.duration_since(previous))
-                        });
-                        let client = Client {
-                            pid: child.creator_pid(),
-                            gpu_nanos,
-                            read_at: now,
-                            grew_at: now,
-                        };
-                        (client, percent)
-                    }
-                };
-                if let Some(pid) = client.pid.filter(|_| percent > 0.0) {
-                    *percents.entry(pid).or_default() += percent;
-                }
-                clients.insert(id, client);
+            if percent > 0.0
+                && let Some(pid) = client.pid
+            {
+                *percents.entry(pid).or_default() += percent;
             }
+            clients.insert(id, client);
         }
         self.clients = clients;
         match self.previous.replace(now) {
@@ -595,8 +591,8 @@ fn accelerators() -> Result<Vec<IoObject>, Unavailable> {
     Ok(accelerators)
 }
 
-/// The children of `accelerator`: its user clients.
-fn children(accelerator: &IoObject) -> Result<IoIterator, Unavailable> {
+/// The user clients of `accelerator`: its children.
+fn user_clients(accelerator: &IoObject) -> Result<IoIterator, Unavailable> {
     let mut iterator = MACH_PORT_NULL;
     // SAFETY: `accelerator` is a live registry entry.
     let result = unsafe {

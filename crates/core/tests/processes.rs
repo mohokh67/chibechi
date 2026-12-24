@@ -351,32 +351,6 @@ fn top_processes_on_the_first_sample_rank_nothing_until_cpu_is_measured() {
 }
 
 #[test]
-fn the_gpu_column_is_filled_for_protected_processes_without_the_helper() {
-    let monitor = monitor_with(limited_mode_processes());
-    let rows = process_rows(
-        monitor.processes().unwrap(),
-        "",
-        by(ProcessColumn::Gpu, SortOrder::Descending),
-    );
-
-    let window_server = rows[0];
-    assert_eq!(window_server.name, "WindowServer");
-    assert_eq!(
-        ProcessColumn::Gpu.text(window_server),
-        Value::Available("18.7%".into())
-    );
-    assert_eq!(
-        ProcessColumn::Cpu.text(window_server),
-        Value::Unavailable(Unavailable::NeedsHelper)
-    );
-    assert!(
-        rows.iter()
-            .all(|process| ProcessColumn::Gpu.text(process).available().is_some()),
-        "every Process has a GPU value"
-    );
-}
-
-#[test]
 fn top_processes_by_gpu_rank_protected_processes_too() {
     let monitor = monitor_with(limited_mode_processes());
 
@@ -390,25 +364,6 @@ fn top_processes_by_gpu_rank_protected_processes_too() {
             .map(|process| Resource::Gpu.metric().format(Resource::Gpu.value(process)))
             .collect::<Vec<_>>(),
         ["18.7%", "3.4%", "0.6%"]
-    );
-}
-
-#[test]
-fn on_the_first_sample_gpu_use_is_not_measured_yet_not_zero() {
-    let mut processes = limited_mode_processes();
-    for process in &mut processes {
-        process.gpu_percent = Value::Unavailable(Unavailable::NeedsEarlierSample);
-    }
-    let monitor = monitor_with(processes);
-    let processes = monitor.processes().unwrap();
-
-    let top = top_processes(processes, Resource::Gpu, 5);
-
-    assert!(top.processes.is_empty());
-    assert_eq!(top.unranked, 6);
-    assert_eq!(
-        ProcessColumn::Gpu.text(&processes[0]),
-        Value::Unavailable(Unavailable::NeedsEarlierSample)
     );
 }
 

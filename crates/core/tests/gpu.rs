@@ -117,9 +117,7 @@ fn a_sample_saved_without_gpu_data_shows_gpu_values_as_not_recorded() {
 
 #[test]
 fn recorded_protected_processes_have_gpu_use_without_the_helper() {
-    let samples = recorded_samples();
-    let expected = samples[1].clone();
-    let monitor = monitor_after(samples, 2);
+    let monitor = monitor_after(recorded_samples(), 2);
     let processes = monitor.processes().unwrap();
     let window_server = processes
         .iter()
@@ -135,9 +133,10 @@ fn recorded_protected_processes_have_gpu_use_without_the_helper() {
         Value::Unavailable(Unavailable::NeedsHelper),
         "WindowServer is a Protected Process"
     );
-    let recorded = expected.processes.available().unwrap();
-    assert_eq!(window_server.gpu_percent, recorded[0].gpu_percent);
-    assert!(*window_server.gpu_percent.available().unwrap() > 0.0);
+    assert_eq!(
+        ProcessColumn::Gpu.text(window_server),
+        Value::Available("3.3%".into())
+    );
     assert_eq!(
         ProcessColumn::Gpu.text(launchd),
         Value::Available("0.0%".into())
