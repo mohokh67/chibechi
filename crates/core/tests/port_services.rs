@@ -9,9 +9,9 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, Cpu, FakePlatform, HiddenPorts, LaunchdService, ListeningPort, Monitor, Ports,
-    Process, ProcessAction, Protocol, Sample, Socket, SocketId, TcpState, Timestamp, Unavailable,
-    Value, Volume, check_action,
+    ActionCheck, Connection, Cpu, FakePlatform, HiddenPorts, LaunchdDefinitions, LaunchdService,
+    ListeningPort, Monitor, Ports, Process, ProcessAction, Protocol, Sample, Socket, SocketId,
+    TcpState, Timestamp, Unavailable, Value, Volume, check_action,
 };
 
 const LISTEN: Protocol = Protocol::Tcp(TcpState::Listen);
@@ -130,12 +130,25 @@ fn watching(platform: FakePlatform) -> Monitor<FakePlatform> {
     monitor
 }
 
-/// The Ports of one Sample, with launchd's definitions asking for
-/// `services`.
-fn ports_with(services: Vec<LaunchdService>, sockets: Vec<Socket>) -> Ports {
-    let platform =
-        FakePlatform::new(samples(1, every_process(), sockets)).with_launchd_services(services);
+/// A read of every definition, which found `services`.
+fn complete(services: Vec<LaunchdService>) -> LaunchdDefinitions {
+    LaunchdDefinitions {
+        services,
+        skipped: 0,
+    }
+}
+
+/// The Ports of one Sample, with launchd's definitions as `definitions`.
+fn ports_with_definitions(definitions: LaunchdDefinitions, sockets: Vec<Socket>) -> Ports {
+    let platform = FakePlatform::new(samples(1, every_process(), sockets))
+        .with_launchd_definitions(definitions);
     watching(platform).ports().unwrap()
+}
+
+/// The Ports of one Sample, after a complete read of launchd's definitions
+/// found `services`.
+fn ports_with(services: Vec<LaunchdService>, sockets: Vec<Socket>) -> Ports {
+    ports_with_definitions(complete(services), sockets)
 }
 
 #[test]
@@ -156,14 +169,15 @@ fn a_port_launchd_holds_names_the_service_its_definition_asks_for() {
         panic!("{ports:#?}");
     };
     assert_eq!(smb.launchd_service().unwrap().name(), "File Sharing");
+    // "Likely": the kernel does not say which definition launchd used.
     assert_eq!(
         smb.launchd_owner_text().unwrap(),
-        "launchd, for File Sharing (port 445)"
+        "launchd, likely for File Sharing (port 445)"
     );
     // A service macOS gives no name to the user shows its label.
     assert_eq!(
         netbios.launchd_owner_text().unwrap(),
-        "launchd, for com.apple.netbiosd (port 137)"
+        "launchd, likely for com.apple.netbiosd (port 137)"
     );
     // The owner is still launchd itself.
     assert_eq!(smb.owner.process, Some(launchd()));
@@ -207,7 +221,7 @@ fn a_port_two_definitions_ask_for_names_both_labels_and_claims_no_macos_name() {
     assert_eq!(port.launchd_service(), None);
     assert_eq!(
         port.launchd_owner_text().unwrap(),
-        "launchd, for one of: com.apple.smbd, com.example.smb (port 445)"
+        "launchd, likely for one of: com.apple.smbd, com.example.smb (port 445)"
     );
     let step = port.launchd_next_step().unwrap();
     assert_eq!(
@@ -239,7 +253,7 @@ fn one_definition_that_asks_for_the_port_more_than_once_is_still_one_service() {
     assert_eq!(port.launchd_service(), Some(&file_sharing()));
     assert_eq!(
         port.launchd_owner_text().unwrap(),
-        "launchd, for File Sharing (port 445)"
+        "launchd, likely for File Sharing (port 445)"
     );
 }
 
@@ -282,7 +296,10 @@ fn a_launchd_port_points_to_the_sharing_pane_that_turns_its_service_off() {
 
         assert_eq!(
             step.text,
-            format!("To close this port, turn off {name} in System Settings > General > Sharing.")
+            format!(
+                "This port is likely for {name}. To close it, turn off {name} in System Settings \
+                 > General > Sharing."
+            )
         );
         assert_eq!(
             step.settings_pane.map(|pane| pane.url),
@@ -305,12 +322,13 @@ fn a_launchd_port_of_another_apps_service_points_to_login_items() {
 
     assert_eq!(
         docker.owner_text(),
-        "launchd, for com.docker.socket (port 2375)"
+        "launchd, likely for com.docker.socket (port 2375)"
     );
     assert_eq!(
         step.text,
-        "Another App added com.docker.socket. To close this port, turn that App off under Allow \
-         in the Background in System Settings > General > Login Items & Extensions."
+        "This port is likely for com.docker.socket, which another App added. To close it, turn \
+         that App off under Allow in the Background in System Settings > General > Login Items \
+         & Extensions."
     );
     assert_eq!(
         step.settings_pane.map(|pane| pane.url),
@@ -340,7 +358,8 @@ fn a_macos_service_that_system_settings_cannot_turn_off_says_so_with_no_link() {
 
     assert_eq!(
         step.text,
-        "com.apple.tftpd is part of macOS, and System Settings has no switch for it."
+        "This port is likely for com.apple.tftpd, which is part of macOS. System Settings has no \
+         switch for it."
     );
     assert_eq!(step.settings_pane, None);
 }
@@ -378,49 +397,98 @@ fn a_search_for_the_service_name_finds_the_port_launchd_holds_for_it() {
     assert_eq!(rows.shown[0].port, 445);
 }
 
+/// One Sample per entry of `sockets`, one second apart, with every
+/// Process.
+fn samples_of(sockets: Vec<Vec<Socket>>) -> Vec<Sample> {
+    sockets
+        .into_iter()
+        .zip(1..)
+        .map(|(sockets, seconds)| Sample {
+            timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
+            cpu: Cpu::default(),
+            processes: Value::Available(every_process()),
+            sockets: Value::Available(sockets),
+        })
+        .collect()
+}
+
 #[test]
-fn launchd_definitions_are_read_when_ports_start_to_show_not_on_every_sample() {
-    let platform = FakePlatform::new(samples(
-        4,
-        every_process(),
-        vec![listening(1, LISTEN, "0.0.0.0:445", 1)],
-    ))
-    .with_launchd_services(vec![file_sharing()]);
+fn launchd_definitions_are_read_when_launchd_holds_a_new_port_not_on_every_sample() {
+    let smb = || listening(1, LISTEN, "0.0.0.0:445", 1);
+    let ssh = || listening(2, LISTEN, "0.0.0.0:22", 1);
+    let platform = FakePlatform::new(samples_of(vec![
+        vec![smb()],
+        vec![smb()],
+        vec![smb()],
+        vec![smb()],
+        vec![smb(), ssh()],
+        vec![smb()],
+    ]))
+    .with_launchd_definitions(complete(vec![file_sharing()]));
     let mut monitor = Monitor::new(platform);
+    // Ports does not show yet.
     monitor.take_sample();
-    assert_eq!(monitor.platform().launchd_service_reads(), 0);
+    assert_eq!(monitor.platform().launchd_definition_reads(), 0);
 
     monitor.watch_ports(true);
     monitor.take_sample();
     monitor.take_sample();
-    // Asked again while Ports still shows.
-    monitor.watch_ports(true);
-    assert_eq!(monitor.platform().launchd_service_reads(), 1);
-
-    // The user leaves Ports and comes back: a definition may have changed.
-    monitor.watch_ports(false);
-    monitor.watch_ports(true);
-    monitor.take_sample();
-    assert_eq!(monitor.platform().launchd_service_reads(), 2);
+    assert_eq!(monitor.platform().launchd_definition_reads(), 1);
     assert!(
         monitor.ports().unwrap().listening_ports[0]
             .launchd_service()
             .is_some()
     );
+
+    // The user leaves Ports and comes back: a definition may have changed.
+    monitor.watch_ports(false);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_definition_reads(), 2);
+
+    // launchd starts to hold port 22.
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_definition_reads(), 3);
+    // A port that goes away needs no new read.
+    monitor.take_sample();
+    assert_eq!(monitor.platform().launchd_definition_reads(), 3);
+}
+
+#[test]
+fn without_a_port_held_by_launchd_no_definition_is_read() {
+    let platform = FakePlatform::new(samples(
+        3,
+        every_process(),
+        vec![listening(1, LISTEN, "0.0.0.0:3000", 700)],
+    ))
+    .with_launchd_definitions(complete(vec![file_sharing()]));
+    let mut monitor = Monitor::new(platform);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    monitor.take_sample();
+    monitor.take_sample();
+
+    assert_eq!(monitor.platform().launchd_definition_reads(), 0);
+}
+
+/// macOS's FTP proxy, which listens on loopback only.
+fn ftp_proxy() -> LaunchdService {
+    macos_service("com.apple.ftp-proxy", 8021, LISTEN)
 }
 
 /// Every kind of Listening Port: launchd's File Sharing (open to the
-/// network), rapportd on every address and on loopback, Postgres on
-/// loopback and node on every address.
+/// network) and FTP proxy (loopback), rapportd on every address and on
+/// loopback, Postgres on loopback and node on every address.
 fn mixed_listening_ports() -> Ports {
     ports_with(
-        vec![file_sharing()],
+        vec![file_sharing(), ftp_proxy()],
         vec![
             listening(1, LISTEN, "0.0.0.0:445", 1),
-            listening(2, LISTEN, "[::]:49152", 400),
-            listening(3, Protocol::Udp, "127.0.0.1:5000", 400),
-            listening(4, LISTEN, "127.0.0.1:5432", 500),
-            listening(5, LISTEN, "0.0.0.0:3000", 700),
+            listening(2, LISTEN, "127.0.0.1:8021", 1),
+            listening(3, LISTEN, "[::]:49152", 400),
+            listening(4, Protocol::Udp, "127.0.0.1:5000", 400),
+            listening(5, LISTEN, "127.0.0.1:5432", 500),
+            listening(6, LISTEN, "0.0.0.0:3000", 700),
         ],
     )
 }
@@ -435,13 +503,14 @@ fn hiding_system_processes_leaves_out_their_ports_and_the_chip_counts_them() {
 
     let rows = ports.listening_port_rows("", true);
 
-    assert_eq!(ports_of(&rows.shown), [3000, 5432]);
-    // launchd's 445 and rapportd's 49152 are open to the network.
+    // launchd's 445 is open to the network, so it stays.
+    assert_eq!(ports_of(&rows.shown), [445, 3000, 5432]);
+    // rapportd's 49152 is open to the network.
     assert_eq!(
         rows.hidden,
         HiddenPorts {
             count: 3,
-            open_to_network: 2,
+            open_to_network: 1,
         }
     );
 }
@@ -452,7 +521,7 @@ fn with_hiding_off_every_port_shows_and_nothing_is_hidden() {
 
     let rows = ports.listening_port_rows("", false);
 
-    assert_eq!(ports_of(&rows.shown), [445, 3000, 5000, 5432, 49152]);
+    assert_eq!(ports_of(&rows.shown), [445, 3000, 5000, 5432, 8021, 49152]);
     assert_eq!(rows.hidden, HiddenPorts::default());
 }
 
@@ -460,7 +529,7 @@ fn with_hiding_off_every_port_shows_and_nothing_is_hidden() {
 fn the_chip_counts_only_the_hidden_ports_that_match_the_search() {
     let ports = mixed_listening_ports();
 
-    let rows = ports.listening_port_rows("445", true);
+    let rows = ports.listening_port_rows("49152", true);
 
     assert!(rows.shown.is_empty());
     assert_eq!(
@@ -469,6 +538,60 @@ fn the_chip_counts_only_the_hidden_ports_that_match_the_search() {
             count: 1,
             open_to_network: 1,
         }
+    );
+}
+
+#[test]
+fn a_loopback_launchd_port_only_a_macos_definition_asks_for_is_hidden() {
+    let ports = ports_with(
+        vec![ftp_proxy()],
+        vec![listening(1, LISTEN, "127.0.0.1:8021", 1)],
+    );
+
+    let rows = ports.listening_port_rows("", true);
+
+    assert!(rows.shown.is_empty());
+    assert_eq!(
+        rows.hidden,
+        HiddenPorts {
+            count: 1,
+            open_to_network: 0,
+        }
+    );
+}
+
+#[test]
+fn a_launchd_port_open_to_the_network_is_never_hidden_even_for_a_macos_service() {
+    // A job loaded from a definition ChiBeChi cannot see could hold it.
+    let ports = ports_with(
+        vec![file_sharing()],
+        vec![listening(1, LISTEN, "0.0.0.0:445", 1)],
+    );
+
+    let rows = ports.listening_port_rows("", true);
+
+    assert_eq!(ports_of(&rows.shown), [445]);
+    assert_eq!(rows.hidden, HiddenPorts::default());
+}
+
+#[test]
+fn after_an_incomplete_read_no_launchd_port_is_hidden() {
+    // One definition could not be read, and could ask for the same port.
+    let definitions = LaunchdDefinitions {
+        services: vec![ftp_proxy()],
+        skipped: 1,
+    };
+    let ports =
+        ports_with_definitions(definitions, vec![listening(1, LISTEN, "127.0.0.1:8021", 1)]);
+
+    let rows = ports.listening_port_rows("", true);
+
+    assert_eq!(ports_of(&rows.shown), [8021]);
+    assert_eq!(rows.hidden, HiddenPorts::default());
+    // The likely service still shows.
+    assert_eq!(
+        rows.shown[0].launchd_owner_text().unwrap(),
+        "launchd, likely for com.apple.ftp-proxy (port 8021)"
     );
 }
 
@@ -492,15 +615,16 @@ fn a_launchd_port_stays_shown_unless_only_a_macos_definition_asks_for_it() {
             macos_service("com.apple.screensharing", 5900, LISTEN),
             impostor,
         ],
+        // All on loopback, so only the definitions decide.
         vec![
             // Only macOS's File Sharing asks for 445: hidden.
-            listening(1, LISTEN, "0.0.0.0:445", 1),
+            listening(1, LISTEN, "127.0.0.1:445", 1),
             // Another App's service.
-            listening(2, LISTEN, "0.0.0.0:2375", 1),
+            listening(2, LISTEN, "127.0.0.1:2375", 1),
             // Two definitions, one from another App.
-            listening(3, LISTEN, "0.0.0.0:5900", 1),
+            listening(3, LISTEN, "127.0.0.1:5900", 1),
             // No definition asks for it.
-            listening(4, LISTEN, "0.0.0.0:6000", 1),
+            listening(4, LISTEN, "127.0.0.1:6000", 1),
         ],
     );
 
@@ -511,7 +635,7 @@ fn a_launchd_port_stays_shown_unless_only_a_macos_definition_asks_for_it() {
         rows.hidden,
         HiddenPorts {
             count: 1,
-            open_to_network: 1,
+            open_to_network: 0,
         }
     );
 }
@@ -630,8 +754,8 @@ fn with_host_names_on_connections_show_the_name_and_keep_the_address() {
         texts,
         [
             "1.1.1.1:443",
-            "dns.google (8.8.8.8:443)",
-            "dns.google (8.8.8.8:853)"
+            "8.8.8.8:443 (dns.google)",
+            "8.8.8.8:853 (dns.google)"
         ]
     );
     // One lookup per remote address, and none for a Listening Port.
@@ -674,4 +798,61 @@ fn host_names_are_never_asked_while_ports_do_not_show() {
     monitor.take_sample();
 
     assert!(monitor.platform().host_name_lookups().is_empty());
+}
+
+/// The Connection to 8.8.8.8:443 when its host name is `name`.
+fn connection_named(name: &str) -> Connection {
+    let platform = FakePlatform::new(samples(
+        1,
+        every_process(),
+        vec![connected(1, "192.168.1.20:61000", "8.8.8.8:443", 700)],
+    ))
+    .with_host_names(HashMap::from([(google(), name.to_owned())]));
+    let mut monitor = Monitor::new(platform);
+    monitor.look_up_host_names(true);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+    monitor.ports().unwrap().connections.remove(0)
+}
+
+#[test]
+fn a_long_host_name_is_cut_from_the_left_after_the_address_and_whole_in_the_tooltip() {
+    // Its start imitates another address and a known domain. Cut from the
+    // right, the cell would show "1.1.1.1.secure-login.paypal…".
+    let name = "1.1.1.1.secure-login.paypal.com.attacker-domain.example";
+
+    let connection = connection_named(name);
+
+    // The end, which only the domain owner controls, stays.
+    assert_eq!(
+        connection.remote_text(),
+        "8.8.8.8:443 (…pal.com.attacker-domain.example)"
+    );
+    assert_eq!(
+        connection.remote_full_text(),
+        format!("8.8.8.8:443 ({name})")
+    );
+}
+
+#[test]
+fn control_and_direction_characters_never_reach_the_host_name_text() {
+    // U+202E turns the text after it right to left: "elgoog.snd" would
+    // read "dns.google".
+    let connection = connection_named("evil\u{202E}elgoog.snd\u{200B}\n.example");
+
+    assert_eq!(
+        connection.remote_text(),
+        "8.8.8.8:443 (evilelgoog.snd.example)"
+    );
+    assert_eq!(
+        connection.remote_full_text(),
+        "8.8.8.8:443 (evilelgoog.snd.example)"
+    );
+}
+
+#[test]
+fn a_host_name_of_only_hidden_characters_shows_the_address_alone() {
+    let connection = connection_named("\u{202E}\u{2066}");
+
+    assert_eq!(connection.remote_text(), "8.8.8.8:443");
 }

@@ -2,9 +2,12 @@
 //! LaunchDaemons and LaunchAgents folders, for the ports their `Sockets`
 //! ask launchd to listen on.
 //!
-//! The files are data, never code: ChiBeChi runs nothing they name, follows
-//! no link to another file, reads each file only up to a size limit, and
-//! skips any file it cannot read or understand.
+//! The files are data, never code: ChiBeChi runs nothing they name, resolves
+//! a link the way launchd does and then opens the file with no link left in
+//! its path, reads each file only up to a size limit, parses it only up to
+//! limits on values, decoded bytes and nesting, and skips any file it cannot
+//! read or understand. It counts each file it skips, because that file
+//! could ask for any port.
 //!
 //! A definition's `Disabled` key is not read: it is only the default, and
 //! System Settings turns services such as File Sharing on through launchd's
@@ -13,19 +16,24 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{Cursor, Read};
+use std::io::{self, Cursor, Read};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
 
-use chibechi_core::{LaunchdService, Protocol, TcpState, Value as Label, Volume};
+use chibechi_core::{
+    LaunchdDefinitions, LaunchdService, Protocol, TcpState, Value as Label, Volume,
+};
+use plist::stream::{Event, Reader};
 use plist::{Dictionary, Value};
 
 use super::processes::volume_of;
 
-/// The folders launchd loads service definitions from, and whether macOS
-/// ships the definitions in each. A definition ships with macOS only when
-/// it is also on the sealed, read-only system volume, which only macOS can
-/// write to.
+/// The folders launchd loads every user's service definitions from, and
+/// whether macOS ships the definitions in each. A definition ships with
+/// macOS only when it is also on the sealed, read-only system volume, which
+/// only macOS can write to.
 const FOLDERS: [(&str, bool); 4] = [
     ("/System/Library/LaunchDaemons", true),
     ("/System/Library/LaunchAgents", true),
@@ -33,12 +41,17 @@ const FOLDERS: [(&str, bool); 4] = [
     ("/Library/LaunchAgents", false),
 ];
 
+/// The folder of the user's own definitions, in their home folder. Any App
+/// the user runs can add one.
+const USER_FOLDER: &str = "Library/LaunchAgents";
+
 /// The list of port names, such as "microsoft-ds" for 445.
 const PORT_NAMES_FILE: &str = "/etc/services";
 
-/// The largest definition ChiBeChi reads. The biggest on macOS 27.3 is a
-/// few kilobytes.
-const MAX_DEFINITION_BYTES: u64 = 256 * 1024;
+/// The largest definition ChiBeChi reads. The biggest file in the folders
+/// on macOS 27.3 is 278 KB (memory settings, with no socket); a service
+/// definition has a few kilobytes.
+const MAX_DEFINITION_BYTES: u64 = 1024 * 1024;
 
 /// The largest port name list ChiBeChi reads. macOS 27.3's is 678 KB.
 const MAX_PORT_NAMES_BYTES: u64 = 4 * 1024 * 1024;
@@ -50,50 +63,149 @@ const MAX_FILES_PER_FOLDER: usize = 4096;
 /// The longest label ChiBeChi shows.
 const MAX_LABEL_CHARS: usize = 128;
 
+/// The most values, keys and collection ends ChiBeChi parses in one file.
+/// The biggest file on macOS 27.3 has about 17,000.
+const MAX_EVENTS: usize = 100_000;
+
+/// The most text and data bytes ChiBeChi parses in one file. A binary
+/// property list can name one big string many times, so this can pass the
+/// file size; the biggest file on macOS 27.3 holds less than 500 KB.
+const MAX_DECODED_BYTES: usize = 4 * 1024 * 1024;
+
+/// The deepest nesting of arrays and dictionaries ChiBeChi parses. A
+/// definition on macOS 27.3 nests a few levels deep.
+const MAX_DEPTH: usize = 32;
+
 const TCP: Protocol = Protocol::Tcp(TcpState::Listen);
 
-/// Every TCP and UDP port that a definition in [`FOLDERS`] asks launchd to
-/// listen on, in folder and file name order.
-pub(super) fn read_services() -> Vec<LaunchdService> {
-    let port_names = read_limited(Path::new(PORT_NAMES_FILE), MAX_PORT_NAMES_BYTES)
+/// The reads of launchd's service definitions that run in the background,
+/// so the main thread never waits for the files.
+#[derive(Default)]
+pub(super) struct DefinitionReads {
+    /// The newest read, until its definitions are taken. An older read that
+    /// has not ended is forgotten.
+    newest: Option<Receiver<LaunchdDefinitions>>,
+}
+
+impl DefinitionReads {
+    /// Starts a new read on its own thread.
+    pub(super) fn start(&mut self) {
+        let (sender, receiver) = mpsc::channel();
+        let spawned = thread::Builder::new()
+            .name("launchd definitions".into())
+            .spawn(move || sender.send(read_definitions()));
+        self.newest = spawned.is_ok().then_some(receiver);
+    }
+
+    /// The definitions of the newest read, once it has ended, and only once.
+    pub(super) fn take_finished(&mut self) -> Option<LaunchdDefinitions> {
+        let definitions = self.newest.as_ref()?.try_recv().ok()?;
+        self.newest = None;
+        Some(definitions)
+    }
+}
+
+/// Every TCP and UDP port that a definition in [`FOLDERS`] or the user's
+/// [`USER_FOLDER`] asks launchd to listen on, in folder and file name order,
+/// and how many definitions could not be read.
+fn read_definitions() -> LaunchdDefinitions {
+    // /etc is a link to /private/etc.
+    let port_names = fs::canonicalize(PORT_NAMES_FILE)
+        .ok()
+        .and_then(|path| read_limited(&path, MAX_PORT_NAMES_BYTES))
         .map(|(_, bytes)| port_names(&String::from_utf8_lossy(&bytes)))
         .unwrap_or_default();
-    let mut services = Vec::new();
+    let mut definitions = LaunchdDefinitions::default();
     for (folder, in_macos_folder) in FOLDERS {
-        let Ok(entries) = fs::read_dir(folder) else {
+        read_folder(
+            Path::new(folder),
+            in_macos_folder,
+            &port_names,
+            &mut definitions,
+        );
+    }
+    match std::env::var_os("HOME") {
+        Some(home) => {
+            let folder = PathBuf::from(home).join(USER_FOLDER);
+            read_folder(&folder, false, &port_names, &mut definitions);
+        }
+        // The user's definitions are unknown.
+        None => definitions.skipped += 1,
+    }
+    definitions
+}
+
+/// Adds the ports the definitions in `folder` ask for to `definitions`,
+/// and counts each definition it cannot read. A folder that does not exist
+/// holds no definition.
+fn read_folder(
+    folder: &Path,
+    in_macos_folder: bool,
+    port_names: &HashMap<(String, Protocol), u16>,
+    definitions: &mut LaunchdDefinitions,
+) {
+    let entries = match fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+        Err(_) => {
+            definitions.skipped += 1;
+            return;
+        }
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let Ok(entry) = entry else {
+            definitions.skipped += 1;
             continue;
         };
-        let mut paths: Vec<_> = entries
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "plist")
-            })
-            .take(MAX_FILES_PER_FOLDER)
-            .collect();
-        paths.sort();
-        for path in paths {
-            let Some((file, bytes)) = read_limited(&path, MAX_DEFINITION_BYTES) else {
-                continue;
-            };
-            // The same volume rule as for a System Process (#7), read from
-            // the open file.
-            let ships_with_macos = in_macos_folder
-                && volume_of(&file, &path.to_string_lossy()) == Label::Available(Volume::System);
-            services.extend(services_in(&bytes, ships_with_macos, &port_names));
+        let path = entry.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "plist")
+        {
+            if paths.len() == MAX_FILES_PER_FOLDER {
+                definitions.skipped += 1;
+                break;
+            }
+            paths.push(path);
         }
     }
-    services
+    paths.sort();
+    for path in paths {
+        match read_definition(&path, in_macos_folder, port_names) {
+            Some(services) => definitions.services.extend(services),
+            None => definitions.skipped += 1,
+        }
+    }
+}
+
+/// The ports the definition at `path` asks for, or `None` when ChiBeChi
+/// cannot read it.
+fn read_definition(
+    path: &Path,
+    in_macos_folder: bool,
+    port_names: &HashMap<(String, Protocol), u16>,
+) -> Option<Vec<LaunchdService>> {
+    // launchd follows a link, such as one from /System/Library into the
+    // Safari cryptex, so ChiBeChi reads the file it leads to.
+    let real_path = fs::canonicalize(path).ok()?;
+    let (file, bytes) = read_limited(&real_path, MAX_DEFINITION_BYTES)?;
+    // The same volume rule as for a System Process (#7), read from the open
+    // file.
+    let volume = volume_of(&file, &real_path.to_string_lossy());
+    let ships_with_macos =
+        in_macos_folder && matches!(volume, Label::Available(Volume::System | Volume::Cryptex));
+    services_in(&bytes, ships_with_macos, port_names)
 }
 
 /// The regular file at `path`, open, and its bytes, or `None` when it is
-/// not one, cannot be read or is bigger than `limit`. A link is not
-/// followed, and a FIFO or device never blocks the read.
+/// not one, cannot be read or is bigger than `limit`. A link anywhere in
+/// `path` is not followed, so the open file is the one at `path`, and a
+/// FIFO or device never blocks the read.
 fn read_limited(path: &Path, limit: u64) -> Option<(File, Vec<u8>)> {
     let file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .custom_flags(libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK)
         .open(path)
         .ok()?;
     let metadata = file.metadata().ok()?;
@@ -106,35 +218,27 @@ fn read_limited(path: &Path, limit: u64) -> Option<(File, Vec<u8>)> {
     (bytes.len() as u64 <= limit).then_some((file, bytes))
 }
 
-/// The ports the definition in `bytes` asks launchd to listen on.
+/// The ports the definition in `bytes` asks launchd to listen on, or `None`
+/// when ChiBeChi cannot tell: the definition is damaged, passes a parse
+/// limit, or asks for sockets under a label ChiBeChi cannot show.
 fn services_in(
     bytes: &[u8],
     ships_with_macos: bool,
     port_names: &HashMap<(String, Protocol), u16>,
-) -> Vec<LaunchdService> {
-    // Most definitions ask for no socket, so skip parsing them. The key is
-    // plain text in both the XML and the binary form.
-    if !bytes
-        .windows(b"Sockets".len())
-        .any(|window| window == b"Sockets")
-    {
-        return Vec::new();
-    }
-    let Ok(Value::Dictionary(definition)) = Value::from_reader(Cursor::new(bytes)) else {
-        return Vec::new();
+) -> Option<Vec<LaunchdService>> {
+    let Value::Dictionary(definition) = parse_limited(bytes)? else {
+        return None;
     };
-    let Some(label) = definition
+    let Some(sockets) = definition.get("Sockets") else {
+        return Some(Vec::new());
+    };
+    let sockets = sockets.as_dictionary()?;
+    let label = definition
         .get("Label")
         .and_then(Value::as_string)
-        .filter(|label| is_plain_label(label))
-    else {
-        return Vec::new();
-    };
-    let Some(sockets) = definition.get("Sockets").and_then(Value::as_dictionary) else {
-        return Vec::new();
-    };
+        .filter(|label| is_plain_label(label))?;
     // Each entry is one socket, or a list of them.
-    sockets
+    let services = sockets
         .values()
         .flat_map(|entry| match entry {
             Value::Dictionary(socket) => vec![socket],
@@ -148,7 +252,50 @@ fn services_in(
             protocol,
             ships_with_macos,
         })
-        .collect()
+        .collect();
+    Some(services)
+}
+
+/// The property list in `bytes`, or `None` when it is damaged or passes
+/// [`MAX_EVENTS`], [`MAX_DECODED_BYTES`] or [`MAX_DEPTH`]. The parse stops
+/// at the first value past a limit, so the objects a binary property list
+/// shares never expand past it, and no nesting gets deep enough to use up
+/// the stack when the value is dropped.
+fn parse_limited(bytes: &[u8]) -> Option<Value> {
+    let mut count = ParseCount::default();
+    let mut within_limits = true;
+    let events = Reader::new(Cursor::new(bytes)).map_while(|event| {
+        within_limits = event.as_ref().map_or(true, |event| count.add(event));
+        within_limits.then_some(event)
+    });
+    let value = Value::from_events(events).ok();
+    value.filter(|_| within_limits)
+}
+
+/// What a property list parse has read so far.
+#[derive(Default)]
+struct ParseCount {
+    events: usize,
+    decoded_bytes: usize,
+    depth: usize,
+}
+
+impl ParseCount {
+    /// Counts `event`, and tells whether the parse is still within every
+    /// limit.
+    fn add(&mut self, event: &Event) -> bool {
+        self.events += 1;
+        match event {
+            Event::StartArray(_) | Event::StartDictionary(_) => self.depth += 1,
+            Event::EndCollection => self.depth = self.depth.saturating_sub(1),
+            Event::String(text) => self.decoded_bytes += text.len(),
+            Event::Data(data) => self.decoded_bytes += data.len(),
+            _ => {}
+        }
+        self.events <= MAX_EVENTS
+            && self.decoded_bytes <= MAX_DECODED_BYTES
+            && self.depth <= MAX_DEPTH
+    }
 }
 
 /// Whether `label` is safe to show as it is: short, printable ASCII with
@@ -251,9 +398,27 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
 
     fn ports_of(bytes: &[u8]) -> Vec<(String, u16, Protocol)> {
         services_in(bytes, true, &port_names(PORT_NAMES))
+            .expect("a definition ChiBeChi can read")
             .into_iter()
             .map(|service| (service.label, service.port, service.protocol))
             .collect()
+    }
+
+    /// `definition` as a binary property list.
+    fn binary(definition: &Value) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        definition.to_writer_binary(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// A folder of its own for one test, empty.
+    fn test_folder(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("chibechi-launchd-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(&folder).unwrap();
+        // The temporary folder is behind a link (/var to /private/var).
+        fs::canonicalize(&folder).unwrap()
     }
 
     #[test]
@@ -317,7 +482,7 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
     }
 
     #[test]
-    fn a_damaged_or_strange_definition_gives_no_service() {
+    fn a_damaged_or_strange_definition_cannot_be_read() {
         let sockets = "<key>s</key><dict><key>SockServiceName</key><string>ssh</string></dict>";
         for bytes in [
             b"Sockets but no property list".to_vec(),
@@ -327,12 +492,22 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
             definition("com example tool", sockets),
             definition(&"a".repeat(MAX_LABEL_CHARS + 1), sockets),
         ] {
-            assert!(
-                ports_of(&bytes).is_empty(),
+            assert_eq!(
+                services_in(&bytes, true, &port_names(PORT_NAMES)),
+                None,
                 "{}",
                 String::from_utf8_lossy(&bytes)
             );
         }
+    }
+
+    #[test]
+    fn a_definition_with_no_sockets_asks_for_no_port() {
+        let bytes = br#"<plist version="1.0"><dict>
+<key>Label</key><string>com.example.no-sockets</string>
+</dict></plist>"#;
+
+        assert_eq!(ports_of(bytes), []);
     }
 
     #[test]
@@ -341,17 +516,96 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
             "com.openssh.sshd",
             "<key>Listeners</key><dict><key>SockServiceName</key><string>ssh</string></dict>",
         );
-        let value = Value::from_reader(Cursor::new(&xml)).unwrap();
-        let mut binary = Vec::new();
-        value.to_writer_binary(&mut binary).unwrap();
+        let binary = binary(&Value::from_reader(Cursor::new(&xml)).unwrap());
 
         assert_eq!(ports_of(&binary), [("com.openssh.sshd".into(), 22, TCP)]);
     }
 
     #[test]
+    fn a_binary_definition_that_names_one_big_string_many_times_is_not_parsed() {
+        // The writer stores the string once: each copy is a 1-byte reference.
+        let big = Value::String("x".repeat(64 * 1024));
+        let with_copies = |copies: usize| {
+            let xml = definition(
+                "com.example.tool",
+                "<key>s</key><dict><key>SockServiceName</key><string>ssh</string></dict>",
+            );
+            let mut value = Value::from_reader(Cursor::new(&xml)).unwrap();
+            let dictionary = value.as_dictionary_mut().unwrap();
+            dictionary.insert("Padding".into(), Value::Array(vec![big.clone(); copies]));
+            binary(&value)
+        };
+        let names = port_names(PORT_NAMES);
+
+        // 2 copies stay within the limits.
+        assert!(services_in(&with_copies(2), true, &names).is_some());
+        // 200 copies would expand to 12.5 MiB from a file of about 64 KiB.
+        let bomb = with_copies(200);
+        assert!(bomb.len() as u64 <= MAX_DEFINITION_BYTES);
+        assert_eq!(services_in(&bomb, true, &names), None);
+    }
+
+    #[test]
+    fn a_deeply_nested_definition_is_not_parsed_and_never_uses_up_the_stack() {
+        let nested = |depth: usize| {
+            format!(
+                "<plist version=\"1.0\">{}{}</plist>",
+                "<array>".repeat(depth),
+                "</array>".repeat(depth)
+            )
+            .into_bytes()
+        };
+
+        assert!(parse_limited(&nested(MAX_DEPTH)).is_some());
+        assert_eq!(parse_limited(&nested(MAX_DEPTH + 1)), None);
+        // Within the size limit, and far deeper than a stack can recurse.
+        let deep = nested(50_000);
+        assert!(deep.len() as u64 <= MAX_DEFINITION_BYTES);
+        assert_eq!(parse_limited(&deep), None);
+    }
+
+    #[test]
+    fn a_folder_counts_each_definition_it_cannot_read() {
+        let folder = test_folder("count");
+        let sshd = definition(
+            "com.openssh.sshd",
+            "<key>Listeners</key><dict><key>SockServiceName</key><string>ssh</string></dict>",
+        );
+        fs::write(folder.join("good.plist"), &sshd).unwrap();
+        fs::write(folder.join("damaged.plist"), b"<plist><dict>").unwrap();
+        // launchd follows a link, so ChiBeChi does too.
+        std::os::unix::fs::symlink(folder.join("good.plist"), folder.join("link.plist")).unwrap();
+        std::os::unix::fs::symlink(folder.join("gone"), folder.join("dangling.plist")).unwrap();
+        // Not a definition: launchd reads only .plist files.
+        fs::write(folder.join("notes.txt"), b"x").unwrap();
+        let mut definitions = LaunchdDefinitions::default();
+
+        // Even in a macOS folder, a file outside the system volume and the
+        // cryptexes of macOS does not ship with it.
+        read_folder(&folder, true, &port_names(PORT_NAMES), &mut definitions);
+        read_folder(
+            &folder.join("missing"),
+            true,
+            &port_names(PORT_NAMES),
+            &mut definitions,
+        );
+
+        assert_eq!(definitions.services.len(), 2);
+        assert!(
+            definitions
+                .services
+                .iter()
+                .all(|service| !service.ships_with_macos)
+        );
+        // damaged.plist and dangling.plist.
+        assert_eq!(definitions.skipped, 2);
+        assert!(!definitions.is_complete());
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn only_a_regular_file_within_the_limit_is_read() {
-        let folder = std::env::temp_dir().join(format!("chibechi-launchd-{}", std::process::id()));
-        fs::create_dir_all(&folder).unwrap();
+        let folder = test_folder("files");
         let small = folder.join("small.plist");
         let big = folder.join("big.plist");
         let link = folder.join("link.plist");

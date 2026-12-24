@@ -395,7 +395,8 @@ impl PortColumn {
             }
             PortColumn::RemoteAddress => {
                 "The address and port at the other end. With host names on in Settings, the \
-                 name the address gives for itself comes first."
+                 name the address gives for itself comes after it. Whoever owns the address \
+                 picks that name."
             }
             PortColumn::Exposure => "Who can reach the port: only this Mac, or the network too.",
             PortColumn::State => "What the port or Connection does now.",
@@ -404,8 +405,8 @@ impl PortColumn {
             PortColumn::OpenSince => "How long ago the Connection opened.",
             PortColumn::App => "The App of the Process that holds the port.",
             PortColumn::Process => {
-                "The Process that holds the port, and for launchd, the service it holds the \
-                 port for."
+                "The Process that holds the port, and for launchd, the service it likely holds \
+                 the port for."
             }
             PortColumn::Pid => "The Process ID of the Process that holds the port.",
         }
@@ -526,9 +527,10 @@ impl Row {
                 Cell::Text(String::from("Every address"))
             }
             (PortColumn::Address, Row::Listening(port)) => Cell::Text(port.address.to_string()),
-            (PortColumn::RemoteAddress, Row::Connection(connection)) => {
-                Cell::Text(connection.remote_text())
-            }
+            (PortColumn::RemoteAddress, Row::Connection(connection)) => Cell::Shortened {
+                text: connection.remote_text(),
+                full: connection.remote_full_text(),
+            },
             (PortColumn::Exposure, Row::Listening(port)) => Cell::Exposure(port.exposure),
             (PortColumn::State, Row::Listening(port)) => Cell::Text(port.state().into()),
             (PortColumn::State, Row::Connection(connection)) => {
@@ -571,6 +573,11 @@ enum Cell {
     Text(String),
     /// Text in a softer color, for an owner the row does not have.
     Muted(String),
+    /// Text shortened to fit, with the whole text in its tooltip.
+    Shortened {
+        text: String,
+        full: String,
+    },
     Unavailable(Unavailable),
     Exposure(Exposure),
 }
@@ -579,7 +586,9 @@ impl Cell {
     /// The cell as a screen reader reads it.
     fn label(&self) -> String {
         match self {
-            Cell::Text(text) | Cell::Muted(text) => text.clone(),
+            Cell::Text(text) | Cell::Muted(text) | Cell::Shortened { full: text, .. } => {
+                text.clone()
+            }
             Cell::Unavailable(reason) => reason.text(),
             Cell::Exposure(exposure) => exposure.name().into(),
         }
@@ -767,6 +776,12 @@ impl TableDelegate for PortsTable {
                 .truncate()
                 .text_color(cx.theme().muted_foreground)
                 .child(text)
+                .into_any_element(),
+            Cell::Shortened { text, full } => div()
+                .id(("shortened", row_ix))
+                .truncate()
+                .child(text)
+                .tooltip(plain_words_tooltip(full))
                 .into_any_element(),
             // Too long for a cell: the reason is in the tooltip.
             Cell::Unavailable(reason) => div()

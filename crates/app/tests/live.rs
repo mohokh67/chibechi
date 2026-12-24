@@ -712,7 +712,21 @@ fn a_loopback_connection_shows_its_state_bytes_and_open_time() {
 
 #[test]
 fn launchd_definitions_of_macos_ask_for_file_sharing_and_remote_login() {
-    let services = MacPlatform::new().launchd_services();
+    let mut platform = MacPlatform::new();
+    assert_eq!(platform.new_launchd_definitions(), None);
+    platform.read_launchd_definitions();
+    // The read runs in the background.
+    let mut definitions = None;
+    for _ in 0..500 {
+        definitions = platform.new_launchd_definitions();
+        if definitions.is_some() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    let services = definitions.expect("the read ends within 10 s").services;
+    // Taken once.
+    assert_eq!(platform.new_launchd_definitions(), None);
     let macos = |label: &str, port: u16, protocol: Protocol| LaunchdService {
         label: label.into(),
         port,

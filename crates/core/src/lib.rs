@@ -22,7 +22,7 @@ pub use action::{
 };
 pub use app::{App, Subject, apps};
 pub use labels::{SYSTEM_FOLDERS, Volume, without_system_processes};
-pub use launchd::{LaunchdService, NextStep, SettingsPane};
+pub use launchd::{LaunchdDefinitions, LaunchdService, NextStep, SettingsPane};
 pub use metric::{
     CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY,
     PROCESS_THREADS, TOTAL_CPU, Unit,

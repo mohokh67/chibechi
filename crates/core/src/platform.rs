@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 
-use crate::{ActionError, ActionTarget, LaunchdService, ProcessAction, Sample, Value};
+use crate::{ActionError, ActionTarget, LaunchdDefinitions, ProcessAction, Sample, Value};
 
 /// The only way the core reaches macOS. It has two jobs: take a Sample, and
 /// run a Process Action.
@@ -34,12 +34,16 @@ pub trait Platform {
     /// that does not need to save that time ignores this.
     fn watch_sockets(&mut self, _watch: bool) {}
 
-    /// The ports launchd's service definitions ask it to listen on, read
-    /// offline. Reading every definition takes time, so the Monitor asks
-    /// only when Ports starts to show, not on every Sample. A definition the
-    /// Platform cannot read is left out.
-    fn launchd_services(&mut self) -> Vec<LaunchdService> {
-        Vec::new()
+    /// Starts to read launchd's service definitions offline. Reading every
+    /// definition takes time, so the Monitor asks only when launchd holds a
+    /// Listening Port it did not hold before, never on every Sample. A
+    /// Platform that must read files reads in the background and gives the
+    /// result in a later [`Platform::new_launchd_definitions`].
+    fn read_launchd_definitions(&mut self) {}
+
+    /// The definitions of a read that ended since the last call, if any.
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        None
     }
 
     /// Whether the user allows host-name lookups (reverse DNS) for remote
@@ -65,8 +69,10 @@ pub struct FakePlatform {
     running: Vec<ActionTarget>,
     ran: Vec<(ActionTarget, ProcessAction)>,
     quit_apps: Vec<ActionTarget>,
-    launchd_services: Vec<LaunchdService>,
-    launchd_service_reads: usize,
+    launchd_definitions: LaunchdDefinitions,
+    launchd_definition_reads: usize,
+    /// The definitions of the newest read, until the Monitor takes them.
+    read_definitions: Option<LaunchdDefinitions>,
     host_names: HashMap<IpAddr, String>,
     host_name_lookups: Vec<IpAddr>,
 }
@@ -78,18 +84,19 @@ impl FakePlatform {
             running: Vec::new(),
             ran: Vec::new(),
             quit_apps: Vec::new(),
-            launchd_services: Vec::new(),
-            launchd_service_reads: 0,
+            launchd_definitions: LaunchdDefinitions::default(),
+            launchd_definition_reads: 0,
+            read_definitions: None,
             host_names: HashMap::new(),
             host_name_lookups: Vec::new(),
         }
     }
 
-    /// This Platform with launchd's service definitions asking for
-    /// `services`.
-    pub fn with_launchd_services(self, services: Vec<LaunchdService>) -> Self {
+    /// This Platform with `definitions` as what a read of launchd's service
+    /// definitions finds.
+    pub fn with_launchd_definitions(self, definitions: LaunchdDefinitions) -> Self {
         Self {
-            launchd_services: services,
+            launchd_definitions: definitions,
             ..self
         }
     }
@@ -99,9 +106,10 @@ impl FakePlatform {
         Self { host_names, ..self }
     }
 
-    /// How many times the Monitor asked for launchd's service definitions.
-    pub fn launchd_service_reads(&self) -> usize {
-        self.launchd_service_reads
+    /// How many times the Monitor asked to read launchd's service
+    /// definitions.
+    pub fn launchd_definition_reads(&self) -> usize {
+        self.launchd_definition_reads
     }
 
     /// Every address the Monitor asked the host name of, oldest first: each
@@ -165,9 +173,14 @@ impl Platform for FakePlatform {
         Ok(())
     }
 
-    fn launchd_services(&mut self) -> Vec<LaunchdService> {
-        self.launchd_service_reads += 1;
-        self.launchd_services.clone()
+    /// Records the read, which ends at once.
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definition_reads += 1;
+        self.read_definitions = Some(self.launchd_definitions.clone());
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        self.read_definitions.take()
     }
 
     /// Records the lookup, and answers at once from the names it was given.

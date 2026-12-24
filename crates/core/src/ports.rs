@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 
 use crate::labels::is_known_system_process;
 use crate::launchd;
-use crate::{App, LaunchdService, NextStep, Process, Timestamp, Value, apps};
+use crate::{App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp, Value, apps};
 
 /// launchd's PID. macOS never gives it to another Process.
 const LAUNCHD_PID: u32 = 1;
@@ -269,13 +269,18 @@ impl ListeningPort {
         Search::new(search).matches(&[self.port], &self.owner, services)
     }
 
-    /// Whether "Hide System Processes" hides it. A port launchd holds is
-    /// hidden only when it is known to serve macOS itself: launchd is a
-    /// System Process, but a port it holds for another App's service (a
-    /// common way for unwanted software to stay running) must stay shown.
-    fn is_hidden_with_system_processes(&self) -> bool {
+    /// Whether "Hide System Processes" hides it. launchd is a System
+    /// Process, but a port it holds for another App's service (a common way
+    /// for unwanted software to stay running) must stay shown, and the
+    /// service match is only a guess. So a port launchd holds hides only
+    /// when it is open to this Mac only, every definition was read
+    /// (`definitions_complete`), and only a definition that ships with macOS
+    /// asks for it.
+    fn is_hidden_with_system_processes(&self, definitions_complete: bool) -> bool {
         if self.owner.is_launchd() {
-            launchd::serves_macos(&self.launchd_services)
+            definitions_complete
+                && self.exposure == Exposure::ThisMacOnly
+                && launchd::only_macos_asks(&self.launchd_services)
         } else {
             self.owner.is_known_system_process()
         }
@@ -338,15 +343,38 @@ impl Connection {
         !self.owner.is_launchd() && self.owner.is_known_system_process()
     }
 
-    /// The other end as the user reads it: the address and port, after the
-    /// host name when there is one, such as "dns.google (8.8.8.8:443)". The
-    /// numbers stay, because anyone who controls the address can pick its
-    /// name.
+    /// The other end as a table cell shows it: the address and port first,
+    /// then the host name when there is one, such as "8.8.8.8:443
+    /// (dns.google)". Whoever controls an address picks its name, so the
+    /// name never comes first, loses control and direction characters, and
+    /// a long one is cut from the left, keeping the domain at its end.
     pub fn remote_text(&self) -> String {
-        match &self.remote_host_name {
-            Some(name) => format!("{name} ({})", self.remote),
+        match self.remote_host_name_text() {
+            Some(name) => format!("{} ({})", self.remote, shorten_from_left(&name)),
             None => self.remote.to_string(),
         }
+    }
+
+    /// The address and port with the whole host name, cleaned the same way,
+    /// for a tooltip. The same as [`Connection::remote_text`] for a short
+    /// name.
+    pub fn remote_full_text(&self) -> String {
+        match self.remote_host_name_text() {
+            Some(name) => format!("{} ({name})", self.remote),
+            None => self.remote.to_string(),
+        }
+    }
+
+    /// The host name without control or direction characters, or `None`
+    /// when none is left.
+    fn remote_host_name_text(&self) -> Option<String> {
+        let name: String = self
+            .remote_host_name
+            .as_deref()?
+            .chars()
+            .filter(|&char| !is_hidden_char(char))
+            .collect();
+        (!name.is_empty()).then_some(name)
     }
 
     /// Whether `other`, maybe from another Sample, is this very Connection:
@@ -369,17 +397,20 @@ pub struct Ports {
     pub listening_ports: Vec<ListeningPort>,
     /// Every Connection, grouped by owner.
     pub connections: Vec<Connection>,
+    /// Whether the Platform skipped a launchd service definition it could
+    /// not read.
+    launchd_definitions_incomplete: bool,
 }
 
 impl Ports {
     /// The Listening Ports and Connections of `sockets`, each with the
     /// owner it has among `processes`. A Listening Port of launchd gets
-    /// every one of `services` on its port and protocol, and a Connection
-    /// the name its remote address has in `host_names`.
+    /// every service of `definitions` on its port and protocol, and a
+    /// Connection the name its remote address has in `host_names`.
     pub(crate) fn of(
         sockets: &[Socket],
         processes: &[Process],
-        services: &[LaunchdService],
+        definitions: &LaunchdDefinitions,
         host_names: &HashMap<IpAddr, String>,
     ) -> Self {
         let apps = apps(processes);
@@ -403,14 +434,18 @@ impl Ports {
         let launchd_services = |socket: &Socket| {
             let port = socket.local.port();
             launchd::distinct(
-                services
+                definitions
+                    .services
                     .iter()
                     .filter(|service| service.port == port && service.protocol == socket.protocol)
                     .cloned(),
             )
         };
 
-        let mut ports = Ports::default();
+        let mut ports = Ports {
+            launchd_definitions_incomplete: !definitions.is_complete(),
+            ..Ports::default()
+        };
         for socket in sockets {
             match socket.kind() {
                 Some(Kind::Listening) => {
@@ -476,7 +511,7 @@ impl Ports {
             self.listening_ports
                 .iter()
                 .filter(|port| port.matches(search)),
-            ListeningPort::is_hidden_with_system_processes,
+            |port| port.is_hidden_with_system_processes(!self.launchd_definitions_incomplete),
             |port| port.exposure == Exposure::OpenToNetwork,
             hide_system_processes,
         )
@@ -563,6 +598,49 @@ impl Socket {
             (Protocol::Tcp(_), None) => None,
         }
     }
+}
+
+/// The most characters of a host name a table cell shows.
+const MAX_HOST_NAME_CHARS: usize = 32;
+
+/// `name` cut to [`MAX_HOST_NAME_CHARS`] from the left, so its end, the
+/// part a domain owner cannot fake, stays: "…ample.com".
+fn shorten_from_left(name: &str) -> String {
+    let count = name.chars().count();
+    if count <= MAX_HOST_NAME_CHARS {
+        return name.to_owned();
+    }
+    let kept: String = name
+        .chars()
+        .skip(count - (MAX_HOST_NAME_CHARS - 1))
+        .collect();
+    format!("…{kept}")
+}
+
+/// Whether `char` is a control character, or an invisible one that can
+/// change the direction or look of the text around it.
+fn is_hidden_char(char: char) -> bool {
+    char.is_control()
+        || matches!(
+            char,
+            '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// The port and protocol of each Listening Port launchd holds among
+/// `sockets`.
+pub(crate) fn launchd_listening_ports(
+    sockets: &[Socket],
+) -> impl Iterator<Item = (u16, Protocol)> + '_ {
+    sockets
+        .iter()
+        .filter(|socket| socket.owner_pid == LAUNCHD_PID)
+        .filter(|socket| matches!(socket.kind(), Some(Kind::Listening)))
+        .map(|socket| (socket.local.port(), socket.protocol))
 }
 
 /// The remote address of each Connection among `sockets`: the addresses

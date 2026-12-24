@@ -5,8 +5,29 @@
 //! when someone connects, so the kernel names launchd as the port's owner.
 //! The Platform reads the definitions offline; the core matches them to
 //! Listening Ports and knows where System Settings turns each one off.
+//!
+//! The match is a likely guess, not a fact from the kernel: a job can also
+//! be loaded from a definition outside the folders the Platform reads.
 
 use crate::Protocol;
+
+/// What the Platform found in launchd's service definitions.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LaunchdDefinitions {
+    /// Every port a definition asks launchd to listen on.
+    pub services: Vec<LaunchdService>,
+    /// How many definitions, or folders of them, the Platform could not
+    /// read (unreadable, too big, damaged). Any one of them could ask for
+    /// the same port as a definition that was read.
+    pub skipped: usize,
+}
+
+impl LaunchdDefinitions {
+    /// Whether the Platform read every definition in the folders it reads.
+    pub fn is_complete(&self) -> bool {
+        self.skipped == 0
+    }
+}
 
 /// A port that one of launchd's service definitions asks launchd to listen
 /// on for its service.
@@ -112,10 +133,10 @@ impl LaunchdService {
         self.known().map_or(&self.label, |(_, name, _)| name)
     }
 
-    /// Who holds the port, as the Ports page shows it: "launchd, for File
-    /// Sharing (port 445)".
+    /// Who holds the port, as the Ports page shows it: "launchd, likely for
+    /// File Sharing (port 445)". "Likely", because the match is a guess.
     pub fn owner_text(&self) -> String {
-        format!("launchd, for {} (port {})", self.name(), self.port)
+        format!("launchd, likely for {} (port {})", self.name(), self.port)
     }
 
     /// How the user closes the port: through the System Settings pane that
@@ -124,7 +145,8 @@ impl LaunchdService {
         if let Some((_, name, pane)) = self.known() {
             return NextStep {
                 text: format!(
-                    "To close this port, turn off {name} in System Settings > {}.",
+                    "This port is likely for {name}. To close it, turn off {name} in System \
+                     Settings > {}.",
                     pane.place
                 ),
                 settings_pane: Some(*pane),
@@ -133,7 +155,8 @@ impl LaunchdService {
         if self.ships_with_macos {
             return NextStep {
                 text: format!(
-                    "{} is part of macOS, and System Settings has no switch for it.",
+                    "This port is likely for {}, which is part of macOS. System Settings has \
+                     no switch for it.",
                     self.label
                 ),
                 settings_pane: None,
@@ -141,8 +164,8 @@ impl LaunchdService {
         }
         NextStep {
             text: format!(
-                "Another App added {}. To close this port, turn that App off under Allow in \
-                 the Background in System Settings > {}.",
+                "This port is likely for {}, which another App added. To close it, turn that \
+                 App off under Allow in the Background in System Settings > {}.",
                 self.label, LOGIN_ITEMS.place
             ),
             settings_pane: Some(LOGIN_ITEMS),
@@ -187,7 +210,7 @@ pub(crate) fn owner_text(services: &[LaunchdService]) -> Option<String> {
         [] => None,
         [service] => Some(service.owner_text()),
         [first, ..] => Some(format!(
-            "launchd, for one of: {} (port {})",
+            "launchd, likely for one of: {} (port {})",
             labels(services),
             first.port
         )),
@@ -212,10 +235,10 @@ pub(crate) fn next_step(services: &[LaunchdService]) -> Option<NextStep> {
     }
 }
 
-/// Whether a port that launchd holds for `services` is known to serve
-/// macOS itself: exactly one definition asks for it, and it ships with
-/// macOS. Another App's service, an unclear one or none is not.
-pub(crate) fn serves_macos(services: &[LaunchdService]) -> bool {
+/// Whether only a definition that ships with macOS asks for a port that
+/// launchd holds for `services`: exactly one does, and it ships with macOS.
+/// Another App's service, an unclear one or none is not.
+pub(crate) fn only_macos_asks(services: &[LaunchdService]) -> bool {
     matches!(services, [service] if service.ships_with_macos)
 }
 

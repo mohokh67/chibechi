@@ -6,10 +6,10 @@ use std::net::IpAddr;
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
-use crate::ports::remote_addresses;
+use crate::ports::{launchd_listening_ports, remote_addresses};
 use crate::{
-    ActionError, LaunchdService, Platform, Ports, Process, ProcessAction, Sample, Socket, Subject,
-    Timestamp, Unavailable, Value,
+    ActionError, LaunchdDefinitions, Platform, Ports, Process, ProcessAction, Protocol, Sample,
+    Socket, Subject, Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -77,9 +77,11 @@ pub struct Monitor<P> {
     sockets: Value<Vec<Socket>>,
     /// Whether Samples read the socket list.
     watching_ports: bool,
-    /// The ports launchd's service definitions ask for, read when Ports
-    /// started to show.
-    launchd_services: Vec<LaunchdService>,
+    /// launchd's service definitions, as the newest read found them.
+    launchd_definitions: LaunchdDefinitions,
+    /// The Listening Ports launchd held in the newest watched Sample, to
+    /// see a new one appear.
+    launchd_ports: HashSet<(u16, Protocol)>,
     /// Whether the user turned host-name lookup (reverse DNS) on.
     looks_up_host_names: bool,
     /// The host names of the newest Sample's remote addresses that the
@@ -97,7 +99,8 @@ impl<P: Platform> Monitor<P> {
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             sockets: Value::Unavailable(Unavailable::NeedsEarlierSample),
             watching_ports: false,
-            launchd_services: Vec::new(),
+            launchd_definitions: LaunchdDefinitions::default(),
+            launchd_ports: HashSet::new(),
             looks_up_host_names: false,
             host_names: HashMap::new(),
             last_action: None,
@@ -109,15 +112,9 @@ impl<P: Platform> Monitor<P> {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
         self.sockets = std::mem::take(&mut newest.sockets);
-        self.host_names.clear();
-        let ask = self.looks_up_host_names && self.watching_ports;
-        if let (true, Value::Available(sockets)) = (ask, &self.sockets) {
-            let addresses: HashSet<IpAddr> = remote_addresses(sockets).collect();
-            for address in addresses {
-                if let Some(name) = self.platform.host_name(address) {
-                    self.host_names.insert(address, name);
-                }
-            }
+        if self.watching_ports {
+            self.follow_launchd_ports();
+            self.find_host_names();
         }
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
@@ -128,6 +125,37 @@ impl<P: Platform> Monitor<P> {
             (&mut self.last_action, &self.processes)
         {
             report.follow(processes, now);
+        }
+    }
+
+    /// Asks the Platform to read launchd's service definitions again when
+    /// launchd holds a Listening Port it did not hold in the last watched
+    /// Sample: a definition may have come since the last read. Takes the
+    /// definitions of a read that ended.
+    fn follow_launchd_ports(&mut self) {
+        if let Value::Available(sockets) = &self.sockets {
+            let held: HashSet<(u16, Protocol)> = launchd_listening_ports(sockets).collect();
+            if !held.is_subset(&self.launchd_ports) {
+                self.platform.read_launchd_definitions();
+            }
+            self.launchd_ports = held;
+        }
+        if let Some(definitions) = self.platform.new_launchd_definitions() {
+            self.launchd_definitions = definitions;
+        }
+    }
+
+    /// The host names of the newest Sample's remote addresses, while the
+    /// user has host names on.
+    fn find_host_names(&mut self) {
+        self.host_names.clear();
+        if let (true, Value::Available(sockets)) = (self.looks_up_host_names, &self.sockets) {
+            let addresses: HashSet<IpAddr> = remote_addresses(sockets).collect();
+            for address in addresses {
+                if let Some(name) = self.platform.host_name(address) {
+                    self.host_names.insert(address, name);
+                }
+            }
         }
     }
 
@@ -158,7 +186,7 @@ impl<P: Platform> Monitor<P> {
                 Ok(Ports::of(
                     sockets,
                     processes,
-                    &self.launchd_services,
+                    &self.launchd_definitions,
                     &self.host_names,
                 ))
             }
@@ -168,17 +196,16 @@ impl<P: Platform> Monitor<P> {
 
     /// Whether the next Samples read the socket list for [`Monitor::ports`].
     /// The UI turns it on only while it shows Ports, because reading the
-    /// list costs CPU time. Turning it on (from off) also reads launchd's
-    /// service definitions again, once. Turning it off forgets the list at
-    /// once, so Ports never shows sockets from before the user came back.
+    /// list costs CPU time. Turning it off forgets the list, launchd's
+    /// service definitions and host names at once, so Ports never shows
+    /// anything from before the user came back.
     pub fn watch_ports(&mut self, watch: bool) {
         self.platform.watch_sockets(watch);
-        if watch && !self.watching_ports {
-            self.launchd_services = self.platform.launchd_services();
-        }
         self.watching_ports = watch;
         if !watch {
             self.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
+            self.launchd_ports.clear();
+            self.launchd_definitions = LaunchdDefinitions::default();
             self.host_names.clear();
         }
     }

@@ -10,7 +10,7 @@ use std::net::IpAddr;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, Cpu, LaunchdService, Platform, ProcessAction, Sample, Timestamp,
+    ActionError, ActionTarget, Cpu, LaunchdDefinitions, Platform, ProcessAction, Sample, Timestamp,
     Unavailable, Value,
 };
 use mach2::kern_return::KERN_SUCCESS;
@@ -20,6 +20,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::host_names::HostNames;
+use self::launchd::DefinitionReads;
 use self::processes::ProcessReader;
 use self::sockets::SocketReader;
 
@@ -30,6 +31,7 @@ pub struct MacPlatform {
     previous_ticks: Option<CpuTicks>,
     processes: ProcessReader,
     sockets: SocketReader,
+    launchd_definitions: DefinitionReads,
     host_names: HostNames,
 }
 
@@ -41,6 +43,7 @@ impl MacPlatform {
             previous_ticks: None,
             processes: ProcessReader::new(),
             sockets: SocketReader::new(),
+            launchd_definitions: DefinitionReads::default(),
             host_names: HostNames::new(),
         }
     }
@@ -101,8 +104,12 @@ impl Platform for MacPlatform {
         self.sockets.watch(watch);
     }
 
-    fn launchd_services(&mut self) -> Vec<LaunchdService> {
-        launchd::read_services()
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definitions.start();
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        self.launchd_definitions.take_finished()
     }
 
     fn look_up_host_names(&mut self, on: bool) {
