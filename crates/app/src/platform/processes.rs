@@ -1,5 +1,5 @@
-//! Reads every running Process from macOS with libproc, and its GPU use from
-//! the IORegistry.
+//! Reads every running Process from macOS with libproc, its GPU use from the
+//! IORegistry and its network use from NetworkStatistics.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version, the
@@ -30,6 +30,7 @@ use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
 use super::gpu::GpuTimeReader;
+use super::network::TrafficReader;
 
 /// Reads every running Process. Between Samples it remembers what it learned
 /// about each Process (its program, user, CPU time, memory and disk totals),
@@ -47,6 +48,8 @@ pub(super) struct ProcessReader {
     known: HashMap<u32, Known>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// What each Process moves over the network.
+    traffic: TrafficReader,
 }
 
 /// What one Sample learned about one Process.
@@ -114,6 +117,7 @@ impl ProcessReader {
             previous_read: None,
             known: HashMap::new(),
             users: HashMap::new(),
+            traffic: TrafficReader::new(),
         }
     }
 
@@ -128,6 +132,7 @@ impl ProcessReader {
         };
         let now = Instant::now();
         let gpu_times = self.gpu_times.read();
+        let traffic = self.traffic.read();
         let mut known = HashMap::with_capacity(pids.len());
         let mut processes = Vec::with_capacity(pids.len());
         for pid in pids {
@@ -213,6 +218,7 @@ impl ProcessReader {
             // Process with it.
             let pid_version = same_version(version_before, pid_version(pid));
             program.pid_version = pid_version.available().copied();
+            let (download, upload) = traffic.speeds(pid, brief.uid);
             processes.push(Process {
                 pid,
                 pid_version,
@@ -229,6 +235,8 @@ impl ProcessReader {
                 disk_read_bytes_per_second: disk_read,
                 disk_write_bytes_per_second: disk_write,
                 threads,
+                download_bytes_per_second: download,
+                upload_bytes_per_second: upload,
             });
             known.insert(
                 pid,

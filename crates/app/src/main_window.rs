@@ -14,7 +14,8 @@ use crate::diagnosis_page::DiagnosisPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{
-    cpu_page, disk_page, gpu_page, memory_page, sampler, settings, version_check, windows,
+    cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, settings, version_check,
+    windows,
 };
 
 /// A page of the main window, in sidebar order.
@@ -25,16 +26,18 @@ enum Page {
     Memory,
     Gpu,
     Disk,
+    Network,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
         Page::Diagnosis,
         Page::Cpu,
         Page::Memory,
         Page::Gpu,
         Page::Disk,
+        Page::Network,
         Page::Processes,
     ];
 
@@ -45,6 +48,7 @@ impl Page {
             Page::Memory => "Memory",
             Page::Gpu => "GPU",
             Page::Disk => "Disk",
+            Page::Network => "Network",
             Page::Processes => "Processes",
         }
     }
@@ -125,7 +129,7 @@ impl MainWindow {
         match self.page {
             Page::Diagnosis => self.show_diagnosis(cx),
             Page::Processes => self.show_processes(cx),
-            Page::Cpu | Page::Memory | Page::Gpu | Page::Disk => {}
+            Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network => {}
         }
         cx.notify();
     }
@@ -175,22 +179,24 @@ impl Render for MainWindow {
                 }))
         }));
         let interval = settings::get(cx).update_rate.interval();
-        let body = match self.page {
-            Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
-            Page::Cpu => {
-                cpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
-            }
-            Page::Memory => {
-                memory_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
-            }
-            Page::Gpu => {
-                gpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
-            }
-            Page::Disk => {
-                disk_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
-            }
-            Page::Processes => self.processes_page.clone().into_any_element(),
-        };
+        let body =
+            match self.page {
+                Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
+                Page::Cpu => {
+                    cpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
+                }
+                Page::Memory => memory_page::render(&sampler::monitor(cx).lock(), interval, cx)
+                    .into_any_element(),
+                Page::Gpu => {
+                    gpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
+                }
+                Page::Disk => {
+                    disk_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
+                }
+                Page::Network => network_page::render(&sampler::monitor(cx).lock(), interval, cx)
+                    .into_any_element(),
+                Page::Processes => self.processes_page.clone().into_any_element(),
+            };
 
         h_flex()
             .size_full()

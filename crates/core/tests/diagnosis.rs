@@ -92,6 +92,8 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         disk_read_bytes_per_second: Value::Available(0.0),
         disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(8.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 

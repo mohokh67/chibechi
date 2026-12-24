@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
 use crate::diagnosis::Recent;
+use crate::network::NetworkTotals;
 use crate::{
     ActionError, History, HistoryError, Platform, Process, ProcessAction, Sample, Subject,
     Timestamp, Unavailable, Value,
@@ -80,6 +81,8 @@ pub struct Monitor<P> {
     recent: Recent,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
+    /// What the network moved since the first Sample.
+    pub(crate) network_totals: NetworkTotals,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -93,6 +96,7 @@ impl<P: Platform> Monitor<P> {
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             recent: Recent::default(),
             last_action: None,
+            network_totals: NetworkTotals::default(),
         }
     }
 
@@ -112,6 +116,7 @@ impl<P: Platform> Monitor<P> {
         }
         self.recent.record(&newest);
         self.processes = std::mem::take(&mut newest.processes);
+        self.network_totals.add(&newest.network);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live

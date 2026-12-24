@@ -213,6 +213,8 @@ impl History {
                     disk_read_bytes_per_second: Value::default(),
                     disk_write_bytes_per_second: Value::default(),
                     threads: read_number(row.get_ref(6)?),
+                    download_bytes_per_second: Value::default(),
+                    upload_bytes_per_second: Value::default(),
                 })
             })?
             .collect::<Result<_, _>>()?;

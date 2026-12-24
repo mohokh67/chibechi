@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, Memory, Monitor, Point, Process,
-    Sample, Timestamp, Unavailable, Value,
+    Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, Memory, Monitor, Network, Point,
+    Process, Sample, Timestamp, Unavailable, Value,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -67,6 +67,7 @@ fn sample(seconds: u64, total_cpu: Value<f64>, processes: Vec<Process>) -> Sampl
         disk: Disk::default(),
         processes: Value::Available(processes),
         memory: Memory::default(),
+        network: Network::default(),
     }
 }
 
@@ -96,6 +97,8 @@ fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
         disk_read_bytes_per_second: Value::default(),
         disk_write_bytes_per_second: Value::default(),
         threads: Value::Available(4.0),
+        download_bytes_per_second: Value::default(),
+        upload_bytes_per_second: Value::default(),
     }
 }
 
@@ -119,6 +122,8 @@ fn protected_process(pid: u32) -> Process {
         disk_read_bytes_per_second: Value::default(),
         disk_write_bytes_per_second: Value::default(),
         threads: hidden(),
+        download_bytes_per_second: Value::default(),
+        upload_bytes_per_second: Value::default(),
     }
 }
 

@@ -5,6 +5,7 @@ mod cpu;
 mod disk;
 mod gpu;
 mod memory;
+mod network;
 mod processes;
 
 use std::time::SystemTime;
@@ -19,6 +20,7 @@ use self::cpu::CpuReader;
 use self::disk::DiskReader;
 use self::gpu::GpuReader;
 use self::memory::MemoryReader;
+use self::network::NetworkReader;
 use self::processes::ProcessReader;
 
 /// The Platform that reads this Mac.
@@ -29,6 +31,7 @@ pub struct MacPlatform {
     disk: DiskReader,
     processes: ProcessReader,
     memory: MemoryReader,
+    network: NetworkReader,
 }
 
 impl MacPlatform {
@@ -41,6 +44,7 @@ impl MacPlatform {
             disk: DiskReader::new(),
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
+            network: NetworkReader::new(),
         }
     }
 }
@@ -67,6 +71,7 @@ impl Platform for MacPlatform {
             disk: self.disk.read(),
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
+            network: self.network.read(),
         }
     }
 

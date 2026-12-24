@@ -119,6 +119,30 @@ pub const PROCESS_THREADS: Metric = Metric {
     levels: None,
 };
 
+/// How fast one Process receives data from the network.
+pub const PROCESS_DOWNLOAD: Metric = Metric {
+    name: "Download",
+    summary: "How fast this Process receives data from the network, in bytes each second.",
+    explanation: "This is how much data arrived over the network for this Process since the \
+        last Sample, counted each second. Data that Processes send each other inside this Mac \
+        is not counted, because it never leaves the Mac. macOS gives ChiBeChi this number for \
+        your own Processes only, so it is unavailable for Protected Processes.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
+/// How fast one Process sends data to the network.
+pub const PROCESS_UPLOAD: Metric = Metric {
+    name: "Upload",
+    summary: "How fast this Process sends data to the network, in bytes each second.",
+    explanation: "This is how much data this Process sent over the network since the last \
+        Sample, counted each second. Data that Processes send each other inside this Mac is not \
+        counted, because it never leaves the Mac. macOS gives ChiBeChi this number for your own \
+        Processes only, so it is unavailable for Protected Processes.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
 impl Metric {
     /// A value as the user reads it, or why it is unavailable. Never "0" for
     /// an unavailable value.

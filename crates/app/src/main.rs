@@ -5,6 +5,7 @@ mod gpu_page;
 mod main_window;
 mod memory_page;
 mod metric_view;
+mod network_page;
 mod open_at_login;
 mod palette;
 mod process_actions;

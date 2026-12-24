@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuCluster, Disk, Gpu, LoadAverage, Memory};
+use crate::{CpuCluster, Disk, Gpu, LoadAverage, Memory, Network};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -33,6 +33,9 @@ pub struct Sample {
     /// System-wide memory metrics.
     #[serde(default)]
     pub memory: Memory,
+    /// The traffic of each Network Interface.
+    #[serde(default)]
+    pub network: Network,
 }
 
 /// System-wide CPU metrics.
@@ -119,6 +122,15 @@ pub struct Process {
     /// How many threads the Process runs.
     #[serde(default)]
     pub threads: Value<f64>,
+    /// Bytes per second the Process received from the network since the
+    /// previous Sample. Data between Processes inside this Mac (loopback) is
+    /// not counted.
+    #[serde(default)]
+    pub download_bytes_per_second: Value<f64>,
+    /// Bytes per second the Process sent to the network since the previous
+    /// Sample, loopback not counted.
+    #[serde(default)]
+    pub upload_bytes_per_second: Value<f64>,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.
