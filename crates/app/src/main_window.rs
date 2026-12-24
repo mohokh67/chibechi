@@ -14,8 +14,8 @@ use crate::diagnosis_page::DiagnosisPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{
-    cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, settings, version_check,
-    windows,
+    cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, sensors_page, settings,
+    version_check, windows,
 };
 
 /// A page of the main window, in sidebar order.
@@ -27,17 +27,19 @@ enum Page {
     Gpu,
     Disk,
     Network,
+    Sensors,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
         Page::Diagnosis,
         Page::Cpu,
         Page::Memory,
         Page::Gpu,
         Page::Disk,
         Page::Network,
+        Page::Sensors,
         Page::Processes,
     ];
 
@@ -49,6 +51,7 @@ impl Page {
             Page::Gpu => "GPU",
             Page::Disk => "Disk",
             Page::Network => "Network",
+            Page::Sensors => "Sensors",
             Page::Processes => "Processes",
         }
     }
@@ -129,7 +132,7 @@ impl MainWindow {
         match self.page {
             Page::Diagnosis => self.show_diagnosis(cx),
             Page::Processes => self.show_processes(cx),
-            Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network => {}
+            Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => {}
         }
         cx.notify();
     }
@@ -194,6 +197,8 @@ impl Render for MainWindow {
                     disk_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
                 }
                 Page::Network => network_page::render(&sampler::monitor(cx).lock(), interval, cx)
+                    .into_any_element(),
+                Page::Sensors => sensors_page::render(&sampler::monitor(cx).lock(), interval, cx)
                     .into_any_element(),
                 Page::Processes => self.processes_page.clone().into_any_element(),
             };

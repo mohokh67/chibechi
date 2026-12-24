@@ -1,16 +1,23 @@
 //! The real Platform: reads metrics from macOS and runs Process Actions.
 
 mod actions;
+mod battery;
 mod cpu;
 mod disk;
 mod gpu;
+mod iokit;
+mod ioreport;
 mod memory;
 mod network;
 mod processes;
+mod sensors;
+mod smc;
 
 use std::time::SystemTime;
 
-use chibechi_core::{ActionError, ActionTarget, Platform, ProcessAction, Sample, Timestamp};
+use chibechi_core::{
+    ActionError, ActionTarget, Platform, ProcessAction, Sample, Sensors, Timestamp,
+};
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
@@ -22,6 +29,7 @@ use self::gpu::GpuReader;
 use self::memory::MemoryReader;
 use self::network::NetworkReader;
 use self::processes::ProcessReader;
+use self::sensors::SensorReader;
 
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
@@ -32,6 +40,7 @@ pub struct MacPlatform {
     processes: ProcessReader,
     memory: MemoryReader,
     network: NetworkReader,
+    sensors: SensorReader,
 }
 
 impl MacPlatform {
@@ -45,6 +54,7 @@ impl MacPlatform {
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
             network: NetworkReader::new(),
+            sensors: SensorReader::new(),
         }
     }
 }
@@ -64,14 +74,26 @@ impl Drop for MacPlatform {
 
 impl Platform for MacPlatform {
     fn sample(&mut self) -> Sample {
+        let timestamp = Timestamp::from(SystemTime::now());
+        let cpu = self.cpu.read(self.host);
+        let gpu = self.gpu.read();
+        // The CPU and GPU readers already subscribe to those energy
+        // counters, so the Sensors reuse their power.
+        let sensors = Sensors {
+            cpu_power: cpu.power_watts.clone(),
+            gpu_power: gpu.power_watts.clone(),
+            ..self.sensors.read()
+        };
         Sample {
-            timestamp: Timestamp::from(SystemTime::now()),
-            cpu: self.cpu.read(self.host),
-            gpu: self.gpu.read(),
+            timestamp,
+            cpu,
+            gpu,
             disk: self.disk.read(),
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
             network: self.network.read(),
+            sensors,
+            battery: battery::read(),
         }
     }
 

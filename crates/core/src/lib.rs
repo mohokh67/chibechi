@@ -17,6 +17,7 @@ mod platform;
 mod process;
 mod process_view;
 mod sample;
+mod sensor;
 mod settings;
 mod version_check;
 
@@ -49,6 +50,7 @@ pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };
+pub use sensor::{Battery, BatteryDetail, Sensor, Sensors};
 pub use settings::{Settings, UpdateRate, read_settings_file, write_settings_file};
 pub use version_check::{
     LATEST_RELEASE_URL, Release, ReleaseResponse, VERSION_CHECK_INTERVAL, VersionCheck,

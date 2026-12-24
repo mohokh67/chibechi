@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use chibechi_core::{LIVE_SPAN, Level, Levels, Metric, Point, Timestamp, Unit, Value};
+use chibechi_core::{LIVE_SPAN, Level, Metric, Point, Timestamp, Unit, Value};
 use gpui::{
     AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
@@ -352,17 +352,9 @@ fn chart(
 /// of its Level, or `None` for a metric with no Levels or no fixed top.
 fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
     let top = metric.unit.full_scale()?;
-    let Levels {
-        yellow_from,
-        red_from,
-        ..
-    } = metric.levels?;
+    let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
     // Each band's highest and lowest value, top band first.
-    let bands = [
-        (Level::Red, top, red_from),
-        (Level::Yellow, red_from, yellow_from),
-        (Level::Green, yellow_from, 0.),
-    ];
+    let bands = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
 
     let bands = div()
         .absolute()

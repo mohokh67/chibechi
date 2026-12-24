@@ -32,6 +32,9 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - Tooltips use `metric_view::plain_words_tooltip`. A table cell shows an unavailable value as "Unavailable" with `Unavailable::text()` ("Unavailable: needs the Helper") on hover, because the full text does not fit a narrow column.
 - A page of related metrics follows the Network page: an enum per group (`NetworkSpeed`, `NetworkTotal`) with `ALL` and `metric()`, and a `Monitor` query per group built on `Monitor::series` (`crates/core/src/network.rs`). A value without a chart uses `metric_view::value_card`.
 - Network totals since ChiBeChi started come from interface byte counters, kept in `NetworkTotals` inside the `Monitor` because they reach past the Live range. The Mac's speed and totals leave VPN interfaces out, because their data also crosses the Wi-Fi or Ethernet interface that carries them.
+- `Levels` with `red_from` below `yellow_from` means a lower value is worse (battery charge, health, charger power, time left). Each Level covers its start value up to the next start, not included. Use `Levels::bands()` instead of comparing boundaries by hand.
+- Sensors live in `crates/core/src/sensor.rs`: the `Sensors` and `Battery` Sample sections, the `Sensor` and `BatteryDetail` enums (each has `metric()`), their Metric consts (kept out of `metric.rs`), and the Monitor queries `sensor`, `fan_count` and `battery`. `Sample.battery` is `Value<Battery>`, `NoBattery` on a Mac without one.
+- Slow-changing values (battery details) use `metric_view::value_card` instead of a chart.
 - Level colors come only from `palette::level_color` (app). Its test simulates protanopia, deuteranopia and tritanopia on the light and dark backgrounds, so keep it passing when you change a color.
 - Settings: `Settings` and `UpdateRate` live in core (`settings.rs`, read and written as JSON). The app's `settings.rs` holds them in a gpui global with `get`, `update` and `observe`, and saves them to `~/Library/Application Support/ChiBeChi/settings.json` after each change. A damaged file falls back to the defaults as a whole. Add a new setting as a field of `Settings`: the struct-level `#[serde(default)]` keeps old files valid.
 - Files kept between launches go through `support_folder::load` and `support_folder::save` (app), which handle the `~/Library/Application Support/ChiBeChi` path, missing and damaged files. Use them for any new file, or `support_folder::prepare` for one opened by its path (such as History's database).
@@ -82,6 +85,15 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - A socket's report carries its PID only after `NStatSourceQueryDescription`, and its description can be out of date (read before the socket connected). So Process bytes are the Wi-Fi + wired + cellular counters, which leave loopback out; `rxBytes`/`txBytes` include loopback. A VPN socket counts as the interface that carries it.
 - Interface byte counters come from the `NET_RT_IFLIST2` sysctl (64-bit; `getifaddrs` gives 32-bit ones that wrap at 4 GB) and names from SystemConfiguration. "Connected" means up, not loopback, with IPv4 or non-link-local IPv6, which leaves out idle `utun`, `awdl0` and `llw0` interfaces.
 
+## Sensor gotchas
+
+- Sensors read without root. `platform/smc.rs` sends only the SMC read commands, never a write, so ChiBeChi never changes a fan or other hardware setting. Keep it that way.
+- Apple does not document SMC keys. `platform/sensors.rs` uses the families macmon and Stats use: `Tp` performance cores, `Te` efficiency cores, `Tg` GPU, `TH0` SSD, `F<n>Ac` fans, `PSTR` whole Mac. This matches M4 and later; M1 and M2 put both CPU clusters under `Tp`, and M3 uses `Tf`, so some cards can read "this Mac does not report it" there.
+- Each SMC value read is a round trip to the SMC firmware, about 100 µs. A Sample reads about 60 keys, about 7 ms on the sampling thread (CPU time is small).
+- IOReport's "Energy Model" group on this Mac mini (M6, macOS 27.3) gives only GPU energy to normal apps, so CPU and memory power read `NotReported` here. Older Macs also give `CPU Energy` and `DRAM` channels, which the same code adds up.
+- Each IOReport energy counter has one subscription: the Sensors' CPU and GPU power are the CPU and GPU readers' values (set in `MacPlatform::sample`), and `platform/ioreport.rs` subscribes only to `DRAM` channels, so a Mac without them pays nothing. The IOReport and IOKit `extern` blocks are still repeated in `cpu/ioreport.rs`, `gpu.rs`, `ioreport.rs` and `iokit.rs`; keep their signatures the same.
+- A Mac mini has an `AppleSmartBattery` IORegistry entry with `BatteryInstalled = No` and zeros. Decide "has a battery" from the power-source list (`IOPSCopyPowerSourcesList`), never from that entry. This Mac has no battery, so battery reading is only tested with fake Samples.
+
 ## Build gotchas
 
 - gpui comes from `zed-industries/gpui` and gpui-component from `longbridge/gpui-kit` (the renamed gpui-component repo; the crate is still `gpui-component`), each pinned to one `rev` in the root `Cargo.toml` (ADR 0003).
@@ -112,3 +124,5 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - The GPU fixture (`gpu.jsonl`) is recorded, then stripped with `scripts/strip-gpu-samples.py` to the System Processes of other users that used the GPU (WindowServer) plus launchd. Strip any recording that keeps Processes the same way.
 - A live test must accept `Unavailable::NotReported` for GPU values: a virtual Mac, such as a CI runner, may have no GPU counters.
 - The disk fixture (`fixtures/disk.jsonl`) is recorded, then stripped with `python3 -I scripts/strip-disk-samples.py raw.jsonl crates/core/tests/fixtures/disk.jsonl <name>`: it keeps launchd and the one named Process and replaces the account name and home folder with "alice". Record it while a script of yours writes with `fsync` and reads with `F_NOCACHE`; `dd` ends too fast to span Samples.
+- CI runners are virtual Macs with no Sensors and no battery, so live Sensor tests accept "unavailable with a reason" as well as a value.
+- `crates/core/tests/fixtures/sensors.jsonl` is a Mac mini (one fan, no battery). Battery tests build fake Samples from `{"timestamp":...}` lines and set `sample.battery`, so they keep compiling when Sample gains fields.

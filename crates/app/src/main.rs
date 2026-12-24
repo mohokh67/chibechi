@@ -12,6 +12,7 @@ mod process_actions;
 mod processes_page;
 mod recorder;
 mod sampler;
+mod sensors_page;
 mod settings;
 mod settings_window;
 mod support_folder;

@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuCluster, Disk, Gpu, LoadAverage, Memory, Network};
+use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, Sensors};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -36,6 +36,13 @@ pub struct Sample {
     /// The traffic of each Network Interface.
     #[serde(default)]
     pub network: Network,
+    /// Temperatures, fan speeds and power draw.
+    #[serde(default)]
+    pub sensors: Sensors,
+    /// Battery details, or why there are none (for example, this Mac has no
+    /// battery).
+    #[serde(default)]
+    pub battery: Value<Battery>,
 }
 
 /// System-wide CPU metrics.
@@ -204,6 +211,14 @@ pub enum Unavailable {
     /// The value is a clock speed, and the cores rested the whole time since
     /// the previous Sample, so they had no speed to measure.
     Resting,
+    /// The value is a battery detail, and this Mac has no battery.
+    NoBattery,
+    /// The value is about a charger, and none is connected.
+    NoCharger,
+    /// The value is the battery time left, and the Mac runs on its charger.
+    OnCharger,
+    /// macOS has not finished estimating the value yet.
+    Estimating,
 }
 
 impl fmt::Display for Unavailable {
@@ -217,6 +232,10 @@ impl fmt::Display for Unavailable {
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
             Unavailable::NotReported => f.write_str("this Mac does not report it"),
             Unavailable::Resting => f.write_str("the cores rested the whole time"),
+            Unavailable::NoBattery => f.write_str("this Mac has no battery"),
+            Unavailable::NoCharger => f.write_str("no charger is connected"),
+            Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
+            Unavailable::Estimating => f.write_str("macOS is still estimating it"),
         }
     }
 }

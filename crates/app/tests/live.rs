@@ -10,10 +10,10 @@ use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, App, ClusterKind, CpuDetail, DiskMetric, GpuMetric,
-    MemoryMetric, Monitor, NetworkSpeed, NetworkTotal, Process, ProcessAction, ProcessColumn,
-    ProcessSort, ProcessView, Signal, SortOrder, Subject, TableRow, TimeRange, Unavailable, Value,
-    apps, check_action, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, App, BatteryDetail, ClusterKind, CpuDetail, DiskMetric,
+    GpuMetric, MemoryMetric, Monitor, NetworkSpeed, NetworkTotal, Point, Process, ProcessAction,
+    ProcessColumn, ProcessSort, ProcessView, Sensor, Signal, SortOrder, Subject, TableRow,
+    TimeRange, Unavailable, Value, apps, check_action, check_app_action, process_table,
 };
 
 #[test]
@@ -42,6 +42,57 @@ fn total_cpu_is_measured_from_the_second_sample() {
         (0.0..=100.0).contains(&percent),
         "{percent}% is out of range"
     );
+}
+
+#[test]
+fn every_sensor_is_measured_without_root_or_says_why() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+    let newest = |points: Vec<Point>| points.last().unwrap().value.clone();
+
+    let fans = match monitor.fan_count() {
+        Value::Available(fans) => fans,
+        Value::Unavailable(reason) => {
+            assert_ne!(reason, Unavailable::NotRecorded);
+            0
+        }
+    };
+    let sensors = Sensor::TEMPERATURES
+        .into_iter()
+        .chain(Sensor::POWER)
+        .chain((0..fans).map(Sensor::FanSpeed));
+    for sensor in sensors {
+        match newest(monitor.sensor(sensor, TimeRange::Live).unwrap()) {
+            Value::Available(value) => assert!(
+                value >= 0.0
+                    && sensor
+                        .metric()
+                        .unit
+                        .full_scale()
+                        .is_none_or(|top| value < 2.0 * top),
+                "{sensor:?} reads {value}"
+            ),
+            Value::Unavailable(reason) => assert!(
+                !matches!(
+                    reason,
+                    Unavailable::NotRecorded | Unavailable::NeedsEarlierSample
+                ),
+                "{sensor:?}: {reason}"
+            ),
+        }
+    }
+
+    // A Mac mini or a CI runner has no battery; a laptop has a charge.
+    match newest(
+        monitor
+            .battery(BatteryDetail::Charge, TimeRange::Live)
+            .unwrap(),
+    ) {
+        Value::Available(percent) => assert!((0.0..=100.0).contains(&percent), "{percent}%"),
+        Value::Unavailable(reason) => assert_eq!(reason, Unavailable::NoBattery),
+    }
 }
 
 #[test]

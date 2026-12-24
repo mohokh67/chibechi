@@ -161,6 +161,8 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         processes: Value::Available(processes),
         memory: Memory::default(),
         network: Network::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 

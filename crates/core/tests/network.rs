@@ -77,6 +77,8 @@ fn sample(seconds: u64, interfaces: Value<Vec<NetworkInterface>>) -> Sample {
         processes: Value::Available(Vec::new()),
         memory: Default::default(),
         network: Network { interfaces },
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 
