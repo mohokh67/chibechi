@@ -41,5 +41,6 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
+      # --include-ignored also runs the slow live tests, such as the CPU budget.
       - name: Tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked -- --include-ignored

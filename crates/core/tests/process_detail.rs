@@ -9,8 +9,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use chibechi_core::{
     ActionTarget, Cpu, DetailFields, Environment, FakePlatform, Monitor, OpenFile, OpenFileKind,
     PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS,
-    PROCESS_RESIDENT_MEMORY, Process, ProcessColumn, ProcessDetail, ProcessMemory, Sample,
-    THREAD_CPU, TableRow, Thread, Timestamp, Unavailable, Value,
+    PROCESS_RESIDENT_MEMORY, Process, ProcessColumn, ProcessDetail, ProcessMemory, ProgramVolume,
+    Sample, THREAD_CPU, TableRow, Thread, Timestamp, Unavailable, Value,
 };
 
 /// A Process of the current user, started by the Process with PID `parent`.
@@ -20,6 +20,8 @@ fn process(pid: u32, name: &str, parent: u32) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: name.into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(format!("/usr/local/bin/{name}")),
         suspended: Value::Available(false),
         parent_pid: Value::Available(parent),
@@ -29,7 +31,12 @@ fn process(pid: u32, name: &str, parent: u32) -> Process {
         )),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(3.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -42,6 +49,7 @@ fn hidden<T>() -> Value<T> {
 fn protected(process: Process) -> Process {
     Process {
         user: "root".into(),
+        protected: Value::Available(true),
         responsible_pid: hidden(),
         started_at: hidden(),
         cpu_percent: hidden(),
@@ -85,7 +93,13 @@ fn sample_at(seconds: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(processes),
+        memory: Default::default(),
+        network: Default::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 

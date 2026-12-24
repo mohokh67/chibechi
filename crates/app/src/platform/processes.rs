@@ -1,46 +1,121 @@
-//! Reads every running Process from macOS with libproc.
+//! Reads every running Process from macOS with libproc, its GPU use from the
+//! IORegistry and its network use from NetworkStatistics.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
-//! short BSD info (name, user, parent, run state), the PID version and the
-//! executable path for every Process; resource usage, task info (CPU time,
-//! memory, threads), the responsible Process and the start time only for the
-//! user's own Processes. For a Process of another user those calls fail with EPERM,
-//! which ChiBeChi reports as "needs the Helper" (ADR 0002).
+//! short BSD info (name, user, parent, run state), the PID version, the
+//! executable path and GPU use for every Process; resource usage, task info
+//! (CPU time, memory, disk I/O, threads), the responsible Process and the
+//! start time only for the user's own Processes. For a Process of another
+//! user those calls fail with EPERM, so ChiBeChi asks the Helper, which reads
+//! usage as root. A value the Helper does not give (such as disk I/O, the
+//! responsible Process or the start time) stays "needs the Helper" (Limited
+//! Mode, ADR 0002).
+//!
+//! Each call costs kernel time, so the reader makes as few as it can. For
+//! each of the user's own Processes it makes one task-and-BSD info call (name,
+//! user, parent, run state, start time, CPU time, threads), plus a resource
+//! usage call for the memory footprint and disk totals only if the Process
+//! ran since the previous Sample. For every other Process it reads only the
+//! short BSD info, and asks the Helper for all of them in one request. The
+//! PID version is read twice for every Process, on every Sample.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int};
-use std::io;
+use std::ffi::{CString, c_char, c_int};
 use std::mem::{self, size_of};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::ptr;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chibechi_core::{Process, Timestamp, Unavailable, Value};
+use chibechi_core::{Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable, Value};
+use chibechi_helper::Client;
+use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
-/// Reads every running Process. Between Samples it keeps each Process's CPU
-/// time, to measure CPU use since then, and the program names and user names
-/// it already looked up.
+use super::gpu::GpuTimeReader;
+use super::network::TrafficReader;
+
+/// Reads every running Process. Between Samples it remembers what it learned
+/// about each Process (its program, user, CPU time, memory and disk totals),
+/// to measure CPU and disk use since then and to skip calls whose answer
+/// cannot have changed.
 pub(super) struct ProcessReader {
+    /// Each Process's GPU time, to measure GPU use since the previous Sample.
+    gpu_times: GpuTimeReader,
     /// Nanoseconds per tick of the Mach clock, the unit of CPU times (125/3
     /// on Apple Silicon, so ticks are not nanoseconds).
     nanos_per_tick: Result<f64, Unavailable>,
-    /// When the previous Sample was read, and the CPU time of each Process
-    /// measured then.
-    previous: Option<(Instant, HashMap<Started, u64>)>,
-    /// The program of each Process in the previous Sample, by PID.
-    programs: HashMap<u32, Program>,
+    /// When the previous Sample was read.
+    previous_read: Option<Instant>,
+    /// What the previous Sample learned about each Process, by PID.
+    known: HashMap<u32, Known>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// The user ID ChiBeChi runs as. A Process of any other user is a
+    /// Protected Process.
+    own_uid: libc::uid_t,
+    /// Asks the Helper for the usage of Protected Processes.
+    helper: Client,
+    /// What each Process moves over the network.
+    traffic: TrafficReader,
 }
 
-/// One Process: its PID and when it started, in Mach ticks. A PID alone can
-/// be given to a new Process once the old one ends.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct Started {
+/// What one Sample learned about one Process.
+struct Known {
+    program: Program,
+    uid: libc::uid_t,
+    user: String,
+    /// What the Process had used, or why neither macOS nor the Helper said.
+    usage: Result<Used, Unavailable>,
+    /// Whether macOS refused this app the Process's task info, so only the
+    /// Helper can read its usage.
+    refused: bool,
+}
+
+/// What a Process had used by one Sample.
+struct Used {
+    /// When the Process started: in microseconds since the Unix epoch when
+    /// this app read it, in Mach ticks since boot when the Helper did. A PID
+    /// alone can be given to a new Process once the old one ends.
+    started_at: u64,
+    cpu_ticks: u64,
+    /// Its resource usage at the newest read, or `None` when macOS refused
+    /// it or the Helper read the usage.
+    rusage: Option<Rusage>,
+}
+
+/// A running Process, with what this app read about it, before the Helper
+/// fills in what macOS refused.
+struct Found {
     pid: u32,
-    at: u64,
+    pid_version: Value<u32>,
+    brief: Brief,
+    program: Program,
+    user: String,
+    /// Its task info, or why macOS refused it.
+    task: Result<Task, Unavailable>,
+    /// What it had used by the previous Sample, if that was read.
+    earlier: Option<Used>,
+}
+
+impl Found {
+    /// Whether macOS refused its task info to this app, so the Helper may
+    /// read its usage.
+    fn refused(&self) -> bool {
+        matches!(self.task, Err(Unavailable::NeedsHelper))
+    }
+}
+
+/// A Process's memory footprint and the bytes it has read from and written
+/// to disk since it started, from one `proc_pid_rusage` call.
+#[derive(Clone, Copy)]
+struct Rusage {
+    footprint_bytes: u64,
+    disk_read_bytes: u64,
+    disk_write_bytes: u64,
+    /// When it was read.
+    read_at: Instant,
 }
 
 /// What a Process runs. It stays the same until the Process runs another
@@ -53,6 +128,7 @@ struct Program {
     pid_version: Option<u32>,
     name: String,
     path: Value<String>,
+    volume: Value<ProgramVolume>,
     /// macOS sets it when the Process starts, so it is read once too.
     responsible_pid: Value<u32>,
     /// The same for the whole life of the Process, so it is read once too.
@@ -72,10 +148,15 @@ impl ProcessReader {
             )))
         };
         Self {
+            gpu_times: GpuTimeReader::new(),
             nanos_per_tick,
-            previous: None,
-            programs: HashMap::new(),
+            previous_read: None,
+            known: HashMap::new(),
             users: HashMap::new(),
+            // SAFETY: no preconditions; geteuid always succeeds.
+            own_uid: unsafe { libc::geteuid() },
+            helper: Client::new(),
+            traffic: TrafficReader::new(),
         }
     }
 
@@ -84,94 +165,211 @@ impl ProcessReader {
         let pids = match all_pids() {
             Ok(pids) => pids,
             Err(reason) => {
-                self.previous = None;
+                self.previous_read = None;
                 return Value::Unavailable(reason);
             }
         };
         let now = Instant::now();
-        let mut cpu_times = HashMap::with_capacity(pids.len());
-        let mut programs = HashMap::with_capacity(pids.len());
-        let mut processes = Vec::with_capacity(pids.len());
+        let gpu_times = self.gpu_times.read();
+        let traffic = self.traffic.read();
+        let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
             // Read before and after the other details. If the PID went to a
             // new Process, or the Process ran another program, in between,
             // the two reads differ.
             let version_before = pid_version(pid);
-            // A Process with no short info has ended since the list was made.
-            let Some(info) = short_info(pid) else {
+            let earlier = self.known.remove(&pid);
+            // A Process with no info has ended since the list was made.
+            let Some((brief, task)) = read_info(pid, earlier.as_ref()) else {
                 continue;
             };
-            let mut program = match self.programs.remove(&pid) {
-                Some(program)
-                    if version_before
-                        .available()
-                        .is_some_and(|&version| program.pid_version == Some(version)) =>
-                {
-                    program
-                }
-                _ => Program::look_up(pid, info.pbsi_comm),
-            };
-            let (cpu_percent, memory_bytes, threads) = match Usage::read(pid) {
-                Ok(usage) => {
-                    let started = Started {
-                        pid,
-                        at: usage.started_at,
-                    };
-                    cpu_times.insert(started, usage.cpu_ticks);
-                    (
-                        self.cpu_percent(started, usage.cpu_ticks, now),
-                        Value::Available(usage.footprint_bytes as f64),
-                        usage.threads,
-                    )
-                }
-                Err(reason) => (
-                    Value::Unavailable(reason.clone()),
-                    Value::Unavailable(reason.clone()),
-                    Value::Unavailable(reason),
+            let (program, user, earlier_used) = match earlier {
+                Some(earlier) => (
+                    Some(earlier.program).filter(|program| {
+                        version_before
+                            .available()
+                            .is_some_and(|&version| program.pid_version == Some(version))
+                    }),
+                    (earlier.uid == brief.uid).then_some(earlier.user),
+                    earlier.usage.ok(),
                 ),
+                None => (None, None, None),
             };
+            let mut program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
+            let user = user.unwrap_or_else(|| self.user_name(brief.uid));
             // Read on every Sample, never cached: a Process Action names its
             // Process with it.
             let pid_version = same_version(version_before, pid_version(pid));
             program.pid_version = pid_version.available().copied();
+            found.push(Found {
+                pid,
+                pid_version,
+                brief,
+                program,
+                user,
+                task,
+                earlier: earlier_used,
+            });
+        }
+        let mut helper_usages = self.ask_helper(&found);
+
+        let mut known = HashMap::with_capacity(found.len());
+        let mut processes = Vec::with_capacity(found.len());
+        for found in found {
+            let refused = found.refused();
+            let Found {
+                pid,
+                pid_version,
+                brief,
+                program,
+                user,
+                task,
+                earlier: earlier_used,
+            } = found;
+            let (cpu_percent, memory_bytes, disk_read, disk_write, threads, usage) = match task {
+                Ok(task) => {
+                    let earlier = earlier_used.filter(|used| used.started_at == task.started_at);
+                    let cpu_percent = self.cpu_percent(earlier.as_ref(), task.cpu_ticks, now);
+                    let earlier_rusage = earlier.as_ref().and_then(|used| used.rusage);
+                    let (rusage, disk_read, disk_write) = match (&earlier, earlier_rusage) {
+                        // A Process's own memory and disk use change only
+                        // while it runs, so one that used no CPU since the
+                        // previous Sample keeps its footprint and moved no
+                        // data, without a new call. (Checked on macOS 27.3:
+                        // over one second, none of ~630 Processes that used no
+                        // CPU changed footprint.)
+                        (Some(earlier), Some(rusage)) if earlier.cpu_ticks == task.cpu_ticks => {
+                            (Ok(rusage), Value::Available(0.0), Value::Available(0.0))
+                        }
+                        _ => match Rusage::read(pid, now) {
+                            Ok(rusage) => (
+                                Ok(rusage),
+                                rusage.per_second(earlier_rusage, |r| r.disk_read_bytes),
+                                rusage.per_second(earlier_rusage, |r| r.disk_write_bytes),
+                            ),
+                            Err(reason) => (
+                                Err(reason.clone()),
+                                Value::Unavailable(reason.clone()),
+                                Value::Unavailable(reason),
+                            ),
+                        },
+                    };
+                    let memory_bytes = match &rusage {
+                        Ok(rusage) => Value::Available(rusage.footprint_bytes as f64),
+                        Err(reason) => Value::Unavailable(reason.clone()),
+                    };
+                    let used = Used {
+                        started_at: task.started_at,
+                        cpu_ticks: task.cpu_ticks,
+                        rusage: rusage.ok(),
+                    };
+                    (
+                        cpu_percent,
+                        memory_bytes,
+                        disk_read,
+                        disk_write,
+                        Value::Available(task.threads),
+                        Ok(used),
+                    )
+                }
+                Err(reason) => match helper_usages.remove(&pid).unwrap_or(Err(reason)) {
+                    Ok(usage) => {
+                        let earlier =
+                            earlier_used.filter(|used| used.started_at == usage.started_at);
+                        let cpu_percent = self.cpu_percent(earlier.as_ref(), usage.cpu_ticks, now);
+                        let used = Used {
+                            started_at: usage.started_at,
+                            cpu_ticks: usage.cpu_ticks,
+                            rusage: None,
+                        };
+                        (
+                            cpu_percent,
+                            Value::Available(usage.footprint_bytes as f64),
+                            // The Helper's reply has no disk totals.
+                            Value::Unavailable(Unavailable::NeedsHelper),
+                            Value::Unavailable(Unavailable::NeedsHelper),
+                            usage.threads,
+                            Ok(used),
+                        )
+                    }
+                    Err(reason) => (
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Err(reason),
+                    ),
+                },
+            };
+            let (download, upload) = traffic.speeds(pid, brief.uid);
             processes.push(Process {
                 pid,
                 pid_version,
                 name: program.name.clone(),
-                user: self.user_name(info.pbsi_uid),
+                user: user.clone(),
+                protected: Value::Available(brief.uid != self.own_uid),
+                volume: program.volume.clone(),
                 path: program.path.clone(),
-                suspended: Value::Available(info.pbsi_status == libc::SSTOP),
-                parent_pid: Value::Available(info.pbsi_ppid),
+                suspended: Value::Available(brief.suspended),
+                parent_pid: Value::Available(brief.parent_pid),
                 responsible_pid: program.responsible_pid.clone(),
                 started_at: program.started_at.clone(),
                 cpu_percent,
                 memory_bytes,
+                gpu_percent: gpu_times.percent(pid),
+                disk_read_bytes_per_second: disk_read,
+                disk_write_bytes_per_second: disk_write,
                 threads,
+                download_bytes_per_second: download,
+                upload_bytes_per_second: upload,
             });
-            programs.insert(pid, program);
+            known.insert(
+                pid,
+                Known {
+                    program,
+                    uid: brief.uid,
+                    user,
+                    usage,
+                    refused,
+                },
+            );
         }
-        self.programs = programs;
-        self.previous = Some((now, cpu_times));
+        self.known = known;
+        self.previous_read = Some(now);
         Value::Available(processes)
     }
 
+    /// Asks the Helper for the usage that macOS refused this app, for each
+    /// Process in `found` that needs it. Empty when the Helper does not
+    /// answer, so that usage stays "needs the Helper" (Limited Mode).
+    fn ask_helper(&mut self, found: &[Found]) -> HashMap<u32, Result<Usage, Unavailable>> {
+        let protected: Vec<u32> = found
+            .iter()
+            .filter(|found| found.refused())
+            .map(|found| found.pid)
+            .collect();
+        if protected.is_empty() {
+            return HashMap::new();
+        }
+        self.helper.read_usage(&protected).unwrap_or_default()
+    }
+
     /// CPU use since the previous Sample, where 100 is one core busy.
-    fn cpu_percent(&self, started: Started, cpu_ticks: u64, now: Instant) -> Value<f64> {
+    fn cpu_percent(&self, earlier: Option<&Used>, cpu_ticks: u64, now: Instant) -> Value<f64> {
         let nanos_per_tick = match &self.nanos_per_tick {
             Ok(nanos_per_tick) => *nanos_per_tick,
             Err(reason) => return Value::Unavailable(reason.clone()),
         };
-        let Some((then, cpu_times)) = &self.previous else {
+        let (Some(then), Some(earlier)) = (self.previous_read, earlier) else {
             return Value::Unavailable(Unavailable::NeedsEarlierSample);
         };
-        let elapsed_nanos = now.duration_since(*then).as_nanos() as f64;
-        match cpu_times.get(&started) {
-            Some(&earlier) if cpu_ticks >= earlier && elapsed_nanos > 0.0 => {
-                let busy_nanos = (cpu_ticks - earlier) as f64 * nanos_per_tick;
-                Value::Available(busy_nanos / elapsed_nanos * 100.0)
-            }
-            _ => Value::Unavailable(Unavailable::NeedsEarlierSample),
+        let elapsed_nanos = now.duration_since(then).as_nanos() as f64;
+        if cpu_ticks < earlier.cpu_ticks || elapsed_nanos <= 0.0 {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
+        let busy_nanos = (cpu_ticks - earlier.cpu_ticks) as f64 * nanos_per_tick;
+        Value::Available(busy_nanos / elapsed_nanos * 100.0)
     }
 
     fn user_name(&mut self, uid: libc::uid_t) -> String {
@@ -179,6 +377,41 @@ impl ProcessReader {
             .entry(uid)
             .or_insert_with(|| look_up_user(uid))
             .clone()
+    }
+}
+
+/// The short name and user of the Process `pid`, and its task info or why
+/// macOS refused it, or `None` when the Process has ended.
+///
+/// macOS refuses task info by user. So when it refused this Process in the
+/// previous Sample (`earlier`) and the Process still runs as the same user,
+/// ChiBeChi does not ask again.
+fn read_info(pid: u32, earlier: Option<&Known>) -> Option<(Brief, Result<Task, Unavailable>)> {
+    if let Some(earlier) = earlier
+        && earlier.refused
+    {
+        let brief = Brief::read(pid)?;
+        if brief.uid == earlier.uid {
+            return Some((brief, Err(Unavailable::NeedsHelper)));
+        }
+    }
+    // SAFETY: all zeros is a valid `proc_taskallinfo`.
+    let mut info: libc::proc_taskallinfo = unsafe { mem::zeroed() };
+    match pid_info(pid, libc::PROC_PIDTASKALLINFO, &mut info) {
+        Ok(()) => Some((
+            Brief {
+                short_name: info.pbsd.pbi_comm,
+                uid: info.pbsd.pbi_uid,
+                parent_pid: info.pbsd.pbi_ppid,
+                suspended: info.pbsd.pbi_status == libc::SSTOP,
+            },
+            Ok(Task {
+                started_at: info.pbsd.pbi_start_tvsec * 1_000_000 + info.pbsd.pbi_start_tvusec,
+                cpu_ticks: info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
+                threads: f64::from(info.ptinfo.pti_threadnum),
+            }),
+        )),
+        Err(reason) => Some((Brief::read(pid)?, Err(reason))),
     }
 }
 
@@ -193,50 +426,85 @@ impl Program {
             Value::Unavailable(_) => None,
         }
         .unwrap_or_else(|| c_string(&short_name));
+        let volume = match &path {
+            Value::Available(path) => program_volume(path),
+            Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
+        };
         Self {
             pid_version: None,
             name,
             path,
+            volume,
             responsible_pid: responsible_pid(pid),
             started_at: start_time(pid),
         }
     }
 }
 
-/// What a Process uses, which macOS gives only for the user's own Processes.
-struct Usage {
-    started_at: u64,
-    cpu_ticks: u64,
-    footprint_bytes: u64,
-    threads: Value<f64>,
+/// The short name of a Process, the user it runs as, its parent and whether
+/// it is Suspended, which macOS gives for every Process.
+struct Brief {
+    short_name: [c_char; libc::MAXCOMLEN],
+    uid: libc::uid_t,
+    parent_pid: u32,
+    suspended: bool,
 }
 
-impl Usage {
-    fn read(pid: u32) -> Result<Self, Unavailable> {
-        // SAFETY: all zeros is a valid `rusage_info_v0`.
-        let mut usage: libc::rusage_info_v0 = unsafe { mem::zeroed() };
-        // SAFETY: `usage` is a `rusage_info_v0`, as RUSAGE_INFO_V0 expects.
+impl Brief {
+    /// Reads the short BSD info, or `None` when the Process has ended.
+    fn read(pid: u32) -> Option<Self> {
+        short_info(pid).map(|info| Self {
+            short_name: info.pbsi_comm,
+            uid: info.pbsi_uid,
+            parent_pid: info.pbsi_ppid,
+            suspended: info.pbsi_status == libc::SSTOP,
+        })
+    }
+}
+
+/// What the task info of a Process says, which macOS gives only for the
+/// user's own Processes.
+struct Task {
+    /// When the Process started, in microseconds since the Unix epoch.
+    started_at: u64,
+    cpu_ticks: u64,
+    threads: f64,
+}
+
+impl Rusage {
+    /// Reads the resource usage of `pid` at `now`: its memory footprint (the
+    /// memory only this Process uses, compressed memory included, as in
+    /// Activity Monitor's Memory column) and its disk totals.
+    fn read(pid: u32, now: Instant) -> Result<Self, Unavailable> {
+        // SAFETY: all zeros is a valid `rusage_info_v2`.
+        let mut usage: libc::rusage_info_v2 = unsafe { mem::zeroed() };
+        // SAFETY: `usage` is a `rusage_info_v2`, as RUSAGE_INFO_V2 expects.
         let result = unsafe {
-            libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V0, (&raw mut usage).cast())
+            libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V2, (&raw mut usage).cast())
         };
         if result != 0 {
             return Err(os_error("proc_pid_rusage"));
         }
         Ok(Self {
-            started_at: usage.ri_proc_start_abstime,
-            cpu_ticks: usage.ri_user_time + usage.ri_system_time,
             footprint_bytes: usage.ri_phys_footprint,
-            threads: thread_count(pid),
+            disk_read_bytes: usage.ri_diskio_bytesread,
+            disk_write_bytes: usage.ri_diskio_byteswritten,
+            read_at: now,
         })
     }
-}
 
-fn thread_count(pid: u32) -> Value<f64> {
-    // SAFETY: all zeros is a valid `proc_taskinfo`.
-    let mut info: libc::proc_taskinfo = unsafe { mem::zeroed() };
-    match pid_info(pid, libc::PROC_PIDTASKINFO, &mut info) {
-        Ok(()) => Value::Available(f64::from(info.pti_threadnum)),
-        Err(reason) => Value::Unavailable(reason),
+    /// How much the total that `count` picks grew each second since the
+    /// `earlier` read of the same Process.
+    fn per_second(self, earlier: Option<Rusage>, count: impl Fn(&Rusage) -> u64) -> Value<f64> {
+        let Some(earlier) = earlier else {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
+        };
+        let seconds = self.read_at.duration_since(earlier.read_at).as_secs_f64();
+        let (current, then) = (count(&self), count(&earlier));
+        if current < then || seconds <= 0.0 {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        Value::Available((current - then) as f64 / seconds)
     }
 }
 
@@ -317,31 +585,9 @@ fn start_time(pid: u32) -> Value<Timestamp> {
     }
 }
 
-pub(super) fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
-    // SAFETY: all zeros is a valid `proc_bsdshortinfo`.
-    let mut info: libc::proc_bsdshortinfo = unsafe { mem::zeroed() };
-    pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, &mut info)
-        .ok()
-        .map(|()| info)
-}
-
-/// Fills `info` with the `flavor` of `proc_pidinfo`. `T` must be the struct
-/// that `flavor` fills.
-pub(super) fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
-    let size = size_of::<T>() as c_int;
-    // SAFETY: `info` points to `size` writable bytes, and the caller picks
-    // the `T` that `flavor` fills.
-    let written =
-        unsafe { libc::proc_pidinfo(pid as c_int, flavor, 0, (info as *mut T).cast(), size) };
-    match written {
-        written if written == size => Ok(()),
-        written if written <= 0 => Err(os_error("proc_pidinfo")),
-        written => Err(Unavailable::MacOsError(format!(
-            "proc_pidinfo gave {written} of {size} bytes"
-        ))),
-    }
-}
-
+/// The path of the program file that `pid` runs, from the file itself, not
+/// from how the program was started: macOS has already followed symlinks,
+/// `..`, letter case and firmlinks (checked on macOS 27.3).
 fn executable_path(pid: u32) -> Value<String> {
     let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buffer` has `buffer.len()` writable bytes.
@@ -357,6 +603,65 @@ fn executable_path(pid: u32) -> Value<String> {
     }
     buffer.truncate(length as usize);
     Value::Available(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// Where macOS mounts the Preboot volume. Its cryptexes are grafted into it,
+/// so `fstatfs` reports this volume for them.
+const PREBOOT: &str = "/System/Volumes/Preboot";
+
+/// The only cryptexes that ship with macOS. Their folder,
+/// `/System/Volumes/Preboot/Cryptexes`, is writable by every user, but
+/// these two are root's and cannot be removed or renamed.
+const CRYPTEXES: [&str; 2] = [
+    "/System/Volumes/Preboot/Cryptexes/OS/",
+    "/System/Volumes/Preboot/Cryptexes/App/",
+];
+
+/// The kind of volume that holds the program file at `path`, as
+/// [`executable_path`] gives it. The sealed system volume is the read-only
+/// one mounted on `/`; firmlinked folders such as `/usr/local` are on the
+/// data volume (checked on macOS 27.3).
+fn program_volume(path: &str) -> Value<ProgramVolume> {
+    // Not opening files elsewhere also keeps a slow network volume from
+    // holding up the Sample.
+    if !SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+        return Value::Available(ProgramVolume::Other);
+    }
+    let Ok(c_path) = CString::new(path) else {
+        return Value::Unavailable(Unavailable::MacOsError("the path holds a NUL byte".into()));
+    };
+    // The file is opened, failing on a symlink anywhere in the path, and its
+    // volume read from the open file. So a symlink to /sbin swapped in after
+    // proc_pidpath cannot lend another file the system volume. O_NONBLOCK
+    // keeps a named pipe swapped in from blocking the open.
+    // SAFETY: `c_path` is a C string.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Value::Unavailable(os_error("open"));
+    }
+    // SAFETY: `fd` was just opened here and nothing else owns it, so the
+    // `OwnedFd` closes it once.
+    let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: all zeros is a valid `statfs` to fill in.
+    let mut info: libc::statfs = unsafe { mem::zeroed() };
+    // SAFETY: `file` is an open descriptor and `info` a `statfs` to fill in.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut info) } != 0 {
+        return Value::Unavailable(os_error("fstatfs"));
+    }
+    let mounted_on = c_string(&info.f_mntonname);
+    let read_only = info.f_flags & libc::MNT_RDONLY as u32 != 0;
+    Value::Available(if mounted_on == "/" && read_only {
+        ProgramVolume::System
+    } else if mounted_on == PREBOOT && CRYPTEXES.iter().any(|cryptex| path.starts_with(cryptex)) {
+        ProgramVolume::Cryptex
+    } else {
+        ProgramVolume::Other
+    })
 }
 
 /// The PID of every running Process.
@@ -414,13 +719,22 @@ pub(super) fn c_string(chars: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Why the libproc call `call` just failed. EPERM means macOS gives the value
-/// only to root.
-pub(super) fn os_error(call: &str) -> Unavailable {
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EPERM) {
-        Unavailable::NeedsHelper
-    } else {
-        Unavailable::MacOsError(format!("{call}: {error}"))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A test cannot put a symlink under /usr, and macOS resolves the path of
+    // a running Process, so the live suite never reaches this guard. vi is a
+    // symlink to vim that ships with macOS.
+    #[test]
+    fn a_symlink_on_the_system_volume_has_no_volume_not_the_target_volume() {
+        assert_eq!(
+            program_volume("/usr/bin/vim"),
+            Value::Available(ProgramVolume::System)
+        );
+        assert!(matches!(
+            program_volume("/usr/bin/vi"),
+            Value::Unavailable(Unavailable::MacOsError(_))
+        ));
     }
 }

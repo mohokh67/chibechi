@@ -22,6 +22,7 @@ use chibechi_core::{
     ActionTarget, DetailFields, Environment, OpenFile, OpenFileKind, ProcessMemory, Thread,
     Unavailable, Value,
 };
+use chibechi_helper::libproc::{os_error, pid_info, short_info};
 use mach2::kern_return::{KERN_SUCCESS, kern_return_t};
 use mach2::mach_port::mach_port_deallocate;
 use mach2::message::mach_msg_type_number_t;
@@ -31,7 +32,7 @@ use mach2::task_info::{TASK_VM_INFO, task_vm_info};
 use mach2::traps::mach_task_self;
 use mach2::vm_types::natural_t;
 
-use super::processes::{c_string, os_error, pid_info, pid_version, short_info};
+use super::processes::{c_string, pid_version};
 
 /// Reads Process Detail. Between two reads of the same Process it keeps the
 /// CPU time of each thread, to measure CPU use since then.
