@@ -336,7 +336,7 @@ fn smart_log(drive: &IoObject) -> Result<SmartLog, Unavailable> {
     }
 }
 
-/// How many times to try a SMART plug-in that another app holds.
+/// How many times to try a SMART plug-in that another Process holds.
 const SMART_TRIES: u32 = 5;
 
 /// The wait between those tries. ChiBeChi holds the plug-in for well under
@@ -344,11 +344,11 @@ const SMART_TRIES: u32 = 5;
 const SMART_RETRY_AFTER: Duration = Duration::from_millis(2);
 
 /// `kIOReturnNoResources`: what opening a SMART plug-in returns while
-/// another app holds it. Only one app at a time can.
+/// another Process holds it. Only one Process at a time can.
 const IO_RETURN_NO_RESOURCES: kern_return_t = 0xe000_02be_u32 as kern_return_t;
 
 /// Opens the NVMeSMARTLib plug-in of `drive`, trying again a few times if
-/// another app holds it.
+/// another Process holds it.
 fn smart_plugin(drive: &IoObject) -> Result<PlugIn, Unavailable> {
     let mut tries = 1;
     loop {

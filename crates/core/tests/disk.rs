@@ -2,7 +2,7 @@
 //! a FakePlatform that replays Samples recorded on an Apple Silicon Mac
 //! without the Helper (10 Samples, one per second). While it recorded, one
 //! Process of the user (python3.13) read and wrote about 16 MB each second.
-//! The recording keeps that Process and launchd, a Protected Process.
+//! The file keeps only that Process and launchd, a Protected Process.
 
 use std::fs::File;
 use std::io::BufReader;
