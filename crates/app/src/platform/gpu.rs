@@ -98,7 +98,7 @@ impl Counters {
         unsafe {
             for more in found {
                 IOReportMergeChannels(
-                    all.as_concrete_TypeRef(),
+                    all.as_concrete_TypeRef().cast_mut(),
                     more.as_concrete_TypeRef(),
                     null(),
                 );
@@ -745,8 +745,13 @@ unsafe extern "C" {
         b: u64,
         c: u64,
     ) -> CFDictionaryRef;
-    /// Adds the channels of `more` to `channels`.
-    fn IOReportMergeChannels(channels: CFDictionaryRef, more: CFDictionaryRef, options: CFTypeRef);
+    /// Adds the channels of `more` to `channels`. Declared the same as in
+    /// `cpu/ioreport.rs`, so the two extern blocks agree.
+    fn IOReportMergeChannels(
+        channels: CFMutableDictionaryRef,
+        more: CFDictionaryRef,
+        options: CFTypeRef,
+    );
     fn IOReportCreateSubscription(
         allocator: *const c_void,
         desired: CFMutableDictionaryRef,

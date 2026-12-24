@@ -148,12 +148,12 @@ fn recorded_protected_processes_have_gpu_use_without_the_helper() {
 }
 
 #[test]
-fn gpu_clock_speed_reads_in_whole_megahertz() {
+fn gpu_clock_speed_reads_like_cpu_clock_speed() {
     for (mhz, text) in [
         (0.0, "0 MHz"),
         (502.0, "502 MHz"),
-        (1_398.4, "1,398 MHz"),
-        (1_735.0, "1,735 MHz"),
+        (1_398.4, "1.40 GHz"),
+        (1_800.0, "1.80 GHz"),
     ] {
         assert_eq!(
             GpuMetric::ClockSpeed
@@ -193,8 +193,8 @@ fn each_gpu_legend_names_its_levels_and_their_ranges() {
             ],
             [
                 (Level::Green, String::from("Saving energy: under 750 MHz")),
-                (Level::Yellow, String::from("Working: 750 MHz to 1,250 MHz")),
-                (Level::Red, String::from("Working hard: 1,250 MHz or more")),
+                (Level::Yellow, String::from("Working: 750 MHz to 1.3 GHz")),
+                (Level::Red, String::from("Working hard: 1.3 GHz or more")),
             ],
             [
                 (Level::Green, String::from("Light: under 15 W")),
@@ -213,7 +213,8 @@ fn gpu_levels_turn_at_their_boundaries() {
         (GpuMetric::Load, 90.0, Level::Red),
         (GpuMetric::ClockSpeed, 0.0, Level::Green),
         (GpuMetric::ClockSpeed, 750.0, Level::Yellow),
-        (GpuMetric::ClockSpeed, 1_250.0, Level::Red),
+        (GpuMetric::ClockSpeed, 1_299.0, Level::Yellow),
+        (GpuMetric::ClockSpeed, 1_300.0, Level::Red),
         (GpuMetric::Power, 14.9, Level::Green),
         (GpuMetric::Power, 15.0, Level::Yellow),
         (GpuMetric::Power, 30.0, Level::Red),
@@ -240,7 +241,7 @@ fn gpu_charts_have_a_fixed_top() {
         scales,
         [
             (Some(100.0), String::from("100%")),
-            (Some(2_000.0), String::from("2,000 MHz")),
+            (Some(2_000.0), String::from("2 GHz")),
             (Some(40.0), String::from("40 W")),
         ]
     );

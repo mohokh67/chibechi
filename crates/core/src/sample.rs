@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::Gpu;
+use crate::{Battery, CpuCluster, Gpu, LoadAverage, Memory, Sensors};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -24,9 +24,19 @@ pub struct Sample {
     /// GPU load, clock speed and power.
     #[serde(default)]
     pub gpu: Gpu,
+    /// Temperatures, fan speeds and power draw.
+    #[serde(default)]
+    pub sensors: Sensors,
+    /// Battery details, or why there are none (for example, this Mac has no
+    /// battery).
+    #[serde(default)]
+    pub battery: Value<Battery>,
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
+    /// System-wide memory metrics.
+    #[serde(default)]
+    pub memory: Memory,
 }
 
 /// System-wide CPU metrics.
@@ -35,6 +45,18 @@ pub struct Sample {
 pub struct Cpu {
     /// How busy all cores are together, from 0 (idle) to 100 (every core busy).
     pub total_load_percent: Value<f64>,
+    /// The part of the total load spent running the code of Processes
+    /// ("user" time in Terminal tools), from 0 to 100.
+    pub user_load_percent: Value<f64>,
+    /// The part of the total load macOS itself spent working for Processes
+    /// ("system" time in Terminal tools), from 0 to 100.
+    pub system_load_percent: Value<f64>,
+    /// How many threads were running or waiting for a core, on average.
+    pub load_average: Value<LoadAverage>,
+    /// The power all CPU cores drew since the previous Sample, in watts.
+    pub power_watts: Value<f64>,
+    /// The CPU's clusters of cores, performance clusters first.
+    pub clusters: Value<Vec<CpuCluster>>,
 }
 
 /// One running Process at the moment of a Sample.
@@ -46,6 +68,12 @@ pub struct Cpu {
 pub struct Process {
     /// The Process ID: unique among the Processes running at one moment.
     pub pid: u32,
+    /// Tells this Process apart from every other Process that had the same
+    /// PID. macOS changes it when it gives the PID to a new Process, and when
+    /// the Process starts running another program. A Process Action names
+    /// the PID and this number, so it never reaches another Process.
+    #[serde(default)]
+    pub pid_version: Value<u32>,
     /// The name of the program, such as "Safari" or "kernel_task".
     pub name: String,
     /// The user account the Process runs as, such as "root".
@@ -53,6 +81,9 @@ pub struct Process {
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,
+    /// Whether the Process is Suspended: frozen in place until it is Resumed.
+    #[serde(default)]
+    pub suspended: Value<bool>,
     /// CPU use since the previous Sample, where 100 is one core busy all the
     /// time. A Process that uses several cores at once goes above 100.
     #[serde(default)]
@@ -130,6 +161,17 @@ pub enum Unavailable {
     NotRecorded,
     /// This Mac does not report the value, for example a Sensor it lacks.
     NotReported,
+    /// The value is a clock speed, and the cores rested the whole time since
+    /// the previous Sample, so they had no speed to measure.
+    Resting,
+    /// The value is a battery detail, and this Mac has no battery.
+    NoBattery,
+    /// The value is about a charger, and none is connected.
+    NoCharger,
+    /// The value is the battery time left, and the Mac runs on its charger.
+    OnCharger,
+    /// macOS has not finished estimating the value yet.
+    Estimating,
 }
 
 impl fmt::Display for Unavailable {
@@ -142,6 +184,11 @@ impl fmt::Display for Unavailable {
             Unavailable::NeedsHelper => f.write_str("needs the Helper"),
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
             Unavailable::NotReported => f.write_str("this Mac does not report it"),
+            Unavailable::Resting => f.write_str("the cores rested the whole time"),
+            Unavailable::NoBattery => f.write_str("this Mac has no battery"),
+            Unavailable::NoCharger => f.write_str("no charger is connected"),
+            Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
+            Unavailable::Estimating => f.write_str("macOS is still estimating it"),
         }
     }
 }

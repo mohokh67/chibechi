@@ -82,20 +82,22 @@ const GPU_CLOCK_SPEED: Metric = Metric {
     explanation: "The GPU speeds up when it has a lot to draw or compute, and slows down to save \
         energy when it has little. This is its average speed while it worked in the last \
         moment. When it rests the whole time, it switches off and reads 0 MHz. Its top speed \
-        depends on the Mac's chip, from about 1,300 to 1,800 MHz on Apple Silicon. A GPU that \
+        depends on the Mac's chip, from about 1.3 to 1.8 GHz on Apple Silicon. A GPU that \
         stays near its top speed is working as hard as it can.",
     unit: Unit::Megahertz { full_scale: 2000 },
+    // Level boundaries from 1 GHz are whole tenths of a GHz, so the legend
+    // writes them exactly.
     levels: Some(Levels {
         yellow_from: 750.0,
-        red_from: 1250.0,
+        red_from: 1300.0,
         green_name: "Saving energy",
         yellow_name: "Working",
         red_name: "Working hard",
     }),
 };
 
-/// Power the GPU draws.
-const GPU_POWER: Metric = Metric {
+/// Power the GPU draws. The Sensors page shows it too.
+pub(crate) const GPU_POWER: Metric = Metric {
     name: "GPU power",
     summary: "How much electrical power the GPU uses right now, in watts.",
     explanation: "The GPU uses more power when it draws games, edits video or runs machine \
