@@ -73,6 +73,7 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
         disk: Disk::default(),
         processes: Value::Available(processes),
         memory: Memory::default(),
+        thermal_state: Value::default(),
     }
 }
 

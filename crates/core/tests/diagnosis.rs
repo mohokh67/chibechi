@@ -5,22 +5,32 @@
 //! - `diagnosis_calm.jsonl`: 70 Samples of the Mac at rest.
 //! - `diagnosis_cpu_at_limit.jsonl`: 70 Samples. From Sample 16, a busy loop
 //!   runs on every core; the CPU is at 100% from Sample 17.
+//! - `diagnosis_rest.jsonl`: 70 Samples of the Mac at rest, with the GPU, the
+//!   disk and the thermal state too. The GPU load stays below 50%, the
+//!   startup volume is 78% used and macOS says the thermal state is nominal.
+//! - `diagnosis_heavy.jsonl`: 70 Samples. From Sample 15,
+//!   `scripts/heavy-work.swift` runs a busy loop on every core and keeps the
+//!   GPU busy; both are at their limit from Sample 16. The performance cluster
+//!   runs at its top speed at first, then slower as the chip warms: below 90%
+//!   of its top speed from Sample 31, 78% at the end. macOS says the thermal
+//!   state is nominal all the time.
 //!
 //! macOS reports yellow or red memory pressure, and swap grows, only while
-//! the Mac is really short of memory, which cannot be recorded on demand. So
-//! those tests change the recorded memory values to what macOS reports then.
-//! The Processes are built here, so no private data from the Mac is in the
-//! fixtures.
+//! the Mac is really short of memory, and it reports a serious or critical
+//! thermal state only after long heavy work in a warm place. Neither can be
+//! recorded on demand, so those tests change the recorded values to what
+//! macOS reports then. The Processes are built here, so no private data from
+//! the Mac is in the fixtures.
 
 use std::fs::File;
 use std::io::BufReader;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, ActionTarget, Check, Evidence, FakePlatform, Finding, Level, MemoryMetric,
-    MemoryPressure, Monitor, NextStep, Process, ProcessAction, Sample, Subject, TOTAL_CPU,
-    Timestamp, Unavailable, Value, check_action, check_app_action, read_sample_file,
-    write_sample_line,
+    ActionCheck, ActionTarget, Check, DiskMetric, Evidence, FakePlatform, Finding, GpuMetric,
+    Level, MemoryMetric, MemoryPressure, Monitor, NextStep, Process, ProcessAction, SPACE_USED,
+    Sample, SettingsPane, Subject, THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp, Unavailable,
+    Value, check_action, check_app_action, read_sample_file, write_sample_line,
 };
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -34,12 +44,31 @@ const WEB_CONTENT: &str = "/System/Library/Frameworks/WebKit.framework/Versions/
                            com.apple.WebKit.WebContent";
 const MDS: &str = "/System/Library/Frameworks/CoreServices.framework/Frameworks/\
                    Metadata.framework/Support/mds";
+const WINDOW_SERVER: &str =
+    "/System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer";
+const GAME: &str = "/Applications/Game.app/Contents/MacOS/Game";
+const RSYNC: &str = "/opt/homebrew/bin/rsync";
+/// Where Spotlight's programs are on macOS 27.3.
+const SPOTLIGHT: &str = "/System/Library/Frameworks/CoreServices.framework/Versions/A/\
+                         Frameworks/Metadata.framework/Versions/A/Support";
+const BACKUPD: &str = "/System/Library/CoreServices/TimeMachine/backupd";
+const SOFTWAREUPDATED: &str = "/System/Library/PrivateFrameworks/\
+                               MobileSoftwareUpdate.framework/Support/softwareupdated";
+const PHOTOANALYSISD: &str = "/System/Library/PrivateFrameworks/PhotoAnalysis.framework/\
+                              Versions/A/Support/photoanalysisd";
 
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 const MB: f64 = 1024.0 * 1024.0;
 
 /// The first Sample of `diagnosis_cpu_at_limit.jsonl` at 100% CPU.
 const FIRST_AT_LIMIT: usize = 17;
+
+/// The first Sample of `diagnosis_heavy.jsonl` with the GPU at its limit.
+const FIRST_GPU_AT_LIMIT: usize = 16;
+
+/// The first Sample of `diagnosis_heavy.jsonl` with the performance cluster
+/// below 90% of its top speed.
+const FIRST_HELD_BACK: usize = 31;
 
 fn recorded(name: &str) -> Vec<Sample> {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -52,6 +81,14 @@ fn calm() -> Vec<Sample> {
 
 fn cpu_at_limit() -> Vec<Sample> {
     recorded("diagnosis_cpu_at_limit.jsonl")
+}
+
+fn rest() -> Vec<Sample> {
+    recorded("diagnosis_rest.jsonl")
+}
+
+fn heavy() -> Vec<Sample> {
+    recorded("diagnosis_heavy.jsonl")
 }
 
 /// A Monitor that has taken every one of `samples`.
@@ -69,6 +106,26 @@ fn only_finding(monitor: &Monitor<FakePlatform>) -> Finding {
     let mut findings = monitor.diagnosis();
     assert_eq!(findings.len(), 1, "{findings:#?}");
     findings.remove(0)
+}
+
+/// The only Finding of `check` in `monitor`'s Diagnosis.
+fn finding_of(monitor: &Monitor<FakePlatform>, check: Check) -> Finding {
+    let mut findings: Vec<Finding> = monitor
+        .diagnosis()
+        .into_iter()
+        .filter(|finding| finding.check == check)
+        .collect();
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    findings.remove(0)
+}
+
+/// The check of each Finding in `monitor`'s Diagnosis, in rank order.
+fn checks(monitor: &Monitor<FakePlatform>) -> Vec<Check> {
+    monitor
+        .diagnosis()
+        .iter()
+        .map(|finding| finding.check)
+        .collect()
 }
 
 /// A Process of the current user that macOS holds responsible for itself,
@@ -126,6 +183,39 @@ fn set_cpu_load(samples: &mut [Sample], range: std::ops::Range<usize>, load: f64
     }
 }
 
+fn set_thermal_state(samples: &mut [Sample], from: usize, state: Value<ThermalState>) {
+    for sample in &mut samples[from..] {
+        sample.thermal_state = state.clone();
+    }
+}
+
+/// Makes `free` of each volume free, from 0 to 1.
+fn set_free_space(samples: &mut [Sample], free: f64) {
+    for sample in samples {
+        let Value::Available(volumes) = &mut sample.disk.volumes else {
+            panic!("the fixture has its volumes");
+        };
+        for volume in volumes {
+            volume.free_bytes = volume.total_bytes * free;
+        }
+    }
+}
+
+/// A Process that reads `read` and writes `write` bytes each second, with a
+/// little CPU.
+fn disk_user(pid: u32, path: &str, read: f64, write: f64) -> Process {
+    Process {
+        disk_read_bytes_per_second: Value::Available(read),
+        disk_write_bytes_per_second: Value::Available(write),
+        ..process(pid, path, 5.0, 100.0 * MB)
+    }
+}
+
+/// A Process of Spotlight's `program`, using `cpu` percent.
+fn spotlight(pid: u32, program: &str, cpu: f64) -> Process {
+    process(pid, &format!("{SPOTLIGHT}/{program}"), cpu, 100.0 * MB)
+}
+
 fn evidence(label: &str, value: &str) -> Evidence {
     Evidence {
         label: label.into(),
@@ -141,6 +231,7 @@ fn next_step(finding: &Finding) -> (&Subject, ProcessAction) {
         .expect("the Finding has a next step")
     {
         NextStep::ProcessAction { subject, action } => (subject, *action),
+        other => panic!("the next step is a Process Action: {other:?}"),
     }
 }
 
@@ -660,6 +751,431 @@ fn a_next_step_on_a_critical_process_is_blocked_like_anywhere_else() {
         check_action(process, action),
         ActionCheck::Blocked(_)
     ));
+}
+
+// The GPU check.
+
+#[test]
+fn the_gpu_check_fires_when_the_gpu_stays_at_its_limit_and_names_an_app_to_quit() {
+    let mut samples = heavy();
+    let window_server = Process {
+        user: "_windowserver".into(),
+        gpu_percent: Value::Available(70.0),
+        ..process(150, WINDOW_SERVER, 20.0, GB)
+    };
+    let game = Process {
+        gpu_percent: Value::Available(25.0),
+        ..process(800, GAME, 90.0, 2.0 * GB)
+    };
+    run(&mut samples, 0, &[window_server, game]);
+    let monitor = monitor_with(samples.clone());
+
+    let finding = finding_of(&monitor, Check::Gpu);
+
+    assert_eq!(finding.level, Level::Red);
+    assert_eq!(finding.title, "The GPU is at its limit");
+    assert_eq!(finding.since, samples[FIRST_GPU_AT_LIMIT].timestamp);
+    assert_eq!(
+        finding.evidence,
+        [
+            evidence("GPU load", "95.5% (At its limit)"),
+            evidence("Game's GPU use", "25.0%"),
+        ]
+    );
+    assert_eq!(
+        finding.top_users,
+        [evidence("WindowServer", "70.0%"), evidence("Game", "25.0%"),]
+    );
+    assert_eq!(finding.chart.metric, GpuMetric::Load.metric());
+    // WindowServer draws the screen for every App: quitting it would log
+    // the user out, so the next step names the busiest App instead.
+    assert_eq!(finding.next_step.as_ref().unwrap().label(), "Quit Game");
+}
+
+#[test]
+fn a_short_gpu_peak_is_not_a_finding() {
+    let mut samples = heavy();
+    samples.truncate(FIRST_GPU_AT_LIMIT + 25);
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+// The disk check.
+
+#[test]
+fn the_disk_check_fires_when_the_startup_volume_is_almost_full() {
+    let mut samples = rest();
+    set_free_space(&mut samples, 0.05);
+    let monitor = monitor_with(samples.clone());
+
+    let finding = only_finding(&monitor);
+
+    assert_eq!(finding.check, Check::Disk);
+    assert_eq!(finding.level, Level::Red);
+    assert_eq!(finding.title, "Macintosh HD is almost full");
+    assert_eq!(finding.since, samples[0].timestamp);
+    assert_eq!(
+        finding.evidence,
+        [
+            evidence("Space used", "95% (Almost full)"),
+            evidence("Macintosh HD", "469.62 GB used of 494.33 GB, 24.72 GB free"),
+        ]
+    );
+    assert_eq!(finding.chart.metric, &SPACE_USED);
+    let next_step = finding.next_step.unwrap();
+    assert_eq!(next_step, NextStep::OpenSettings(SettingsPane::Storage));
+    assert_eq!(next_step.label(), "Open Storage settings");
+}
+
+#[test]
+fn the_disk_check_stays_quiet_while_more_than_10_percent_is_free() {
+    // As recorded, 78% used; then 89% used, which is yellow.
+    for free in [None, Some(0.11)] {
+        let mut samples = rest();
+        if let Some(free) = free {
+            set_free_space(&mut samples, free);
+        }
+        let monitor = monitor_with(samples);
+
+        assert_eq!(monitor.diagnosis(), [], "free: {free:?}");
+    }
+}
+
+#[test]
+fn the_disk_check_fires_when_one_process_keeps_the_disk_busy() {
+    let mut samples = rest();
+    let rsync = |write| disk_user(700, RSYNC, 2.0 * MB, write);
+    let tar = disk_user(701, "/usr/bin/tar", 3.0 * MB, 0.0);
+    run(&mut samples, 0, &[rsync(MB), tar.clone()]);
+    run(&mut samples, 20, &[rsync(150.0 * MB), tar]);
+    let monitor = monitor_with(samples.clone());
+
+    let finding = only_finding(&monitor);
+
+    assert_eq!(finding.check, Check::Disk);
+    assert_eq!(finding.level, Level::Yellow);
+    assert_eq!(finding.title, "rsync uses the disk heavily");
+    assert_eq!(finding.since, samples[20].timestamp);
+    assert_eq!(
+        finding.evidence[..2],
+        [
+            evidence("rsync reads", "2.1 MB/s"),
+            evidence("rsync writes", "157.3 MB/s"),
+        ]
+    );
+    assert_eq!(finding.evidence[2].label, "Disk read speed");
+    assert_eq!(finding.evidence[3].label, "Disk write speed");
+    assert_eq!(
+        finding.top_users,
+        [evidence("rsync", "159.4 MB/s"), evidence("tar", "3.1 MB/s"),]
+    );
+    assert_eq!(finding.chart.metric, DiskMetric::WriteSpeed.metric());
+    assert_eq!(
+        next_step(&finding),
+        (&Subject::Process(rsync(150.0 * MB)), ProcessAction::Quit)
+    );
+}
+
+#[test]
+fn very_heavy_disk_use_is_a_red_finding() {
+    let mut samples = rest();
+    run(&mut samples, 0, &[disk_user(700, RSYNC, 1.2 * GB, 0.0)]);
+    let monitor = monitor_with(samples);
+
+    let finding = only_finding(&monitor);
+
+    assert_eq!(finding.level, Level::Red);
+    assert_eq!(finding.chart.metric, DiskMetric::ReadSpeed.metric());
+}
+
+#[test]
+fn the_disk_check_stays_quiet_when_processes_use_the_disk_lightly() {
+    let mut samples = rest();
+    let hidden = Process {
+        user: "root".into(),
+        disk_read_bytes_per_second: Value::Unavailable(Unavailable::NeedsHelper),
+        disk_write_bytes_per_second: Value::Unavailable(Unavailable::NeedsHelper),
+        ..process(90, "/usr/libexec/hidden", 1.0, MB)
+    };
+    run(
+        &mut samples,
+        0,
+        &[disk_user(700, RSYNC, 20.0 * MB, 30.0 * MB), hidden],
+    );
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+// The thermal check.
+
+#[test]
+fn the_heat_check_fires_when_macos_says_the_mac_is_hot_and_holds_the_clock_back() {
+    let mut samples = heavy();
+    set_thermal_state(&mut samples, 20, Value::Available(ThermalState::Serious));
+    run(
+        &mut samples,
+        0,
+        &[process(500, "/opt/homebrew/bin/ffmpeg", 1000.0, GB)],
+    );
+    let monitor = monitor_with(samples.clone());
+
+    let finding = finding_of(&monitor, Check::Heat);
+
+    assert_eq!(finding.level, Level::Yellow);
+    assert_eq!(finding.title, "The Mac is hot and slows down");
+    // Hot from Sample 20, but held back below its top speed only later.
+    assert_eq!(finding.since, samples[FIRST_HELD_BACK].timestamp);
+    assert_eq!(
+        finding.evidence,
+        [
+            evidence("Thermal state", "Hot"),
+            evidence(
+                "Performance cluster clock speed",
+                "3.75 GHz (top speed 4.79 GHz)"
+            ),
+            evidence("Total CPU load", "100.0% (At its limit)"),
+        ]
+    );
+    assert!(
+        finding.explanation.contains("ffmpeg uses the most CPU now"),
+        "{}",
+        finding.explanation
+    );
+    assert_eq!(finding.top_users, [evidence("ffmpeg", "1000.0%")]);
+    assert_eq!(finding.chart.metric, &THERMAL_STATE);
+    assert_eq!(finding.next_step.as_ref().unwrap().label(), "Quit ffmpeg");
+}
+
+#[test]
+fn the_heat_check_is_red_when_macos_says_the_mac_is_too_hot() {
+    let mut samples = heavy();
+    set_thermal_state(&mut samples, 20, Value::Available(ThermalState::Serious));
+    set_thermal_state(&mut samples, 50, Value::Available(ThermalState::Critical));
+    let monitor = monitor_with(samples.clone());
+
+    let finding = finding_of(&monitor, Check::Heat);
+
+    assert_eq!(finding.level, Level::Red);
+    assert_eq!(finding.title, "The Mac is too hot and slows down a lot");
+    assert_eq!(finding.since, samples[FIRST_HELD_BACK].timestamp);
+    assert_eq!(finding.evidence[0], evidence("Thermal state", "Too hot"));
+}
+
+#[test]
+fn the_heat_check_never_fires_on_a_slower_clock_alone() {
+    // As recorded, the clock speed drops to 78% of the top speed under heavy
+    // work while macOS says the thermal state is nominal.
+    for thermal_state in [
+        None,
+        Some(Value::Available(ThermalState::Fair)),
+        Some(Value::Unavailable(Unavailable::NotRecorded)),
+    ] {
+        let mut samples = heavy();
+        if let Some(thermal_state) = &thermal_state {
+            set_thermal_state(&mut samples, 0, thermal_state.clone());
+        }
+        let monitor = monitor_with(samples);
+
+        assert_eq!(
+            checks(&monitor),
+            [Check::Cpu, Check::Gpu],
+            "thermal state: {thermal_state:?}"
+        );
+    }
+}
+
+#[test]
+fn the_heat_check_stays_quiet_when_the_mac_is_hot_but_rests() {
+    // At rest, the cores run slowly because they have little to do.
+    let mut samples = rest();
+    set_thermal_state(&mut samples, 0, Value::Available(ThermalState::Critical));
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+// The background-job check.
+
+#[test]
+fn the_background_job_check_names_spotlight_and_says_the_slowness_is_temporary() {
+    let mut samples = rest();
+    run(
+        &mut samples,
+        0,
+        &[
+            spotlight(300, "mds", 2.0),
+            spotlight(301, "mds_stores", 3.0),
+        ],
+    );
+    let indexing = [
+        spotlight(300, "mds", 10.0),
+        spotlight(301, "mds_stores", 150.0),
+        Process {
+            disk_write_bytes_per_second: Value::Available(5.0 * MB),
+            ..spotlight(302, "mdworker_shared", 30.0)
+        },
+    ];
+    run(&mut samples, 20, &indexing);
+    let monitor = monitor_with(samples.clone());
+
+    // mds_stores uses most of the CPU, but the CPU check leaves it to this
+    // check: it needs no quitting.
+    let finding = only_finding(&monitor);
+
+    assert_eq!(finding.check, Check::BackgroundJob);
+    assert_eq!(finding.level, Level::Yellow);
+    assert_eq!(finding.title, "Spotlight is indexing files");
+    assert_eq!(finding.since, samples[20].timestamp);
+    assert!(
+        finding.explanation.contains("the slowness is temporary"),
+        "{}",
+        finding.explanation
+    );
+    assert_eq!(
+        finding.evidence[..2],
+        [
+            evidence("Spotlight's CPU use", "190.0%"),
+            evidence("Spotlight's disk use", "5.2 MB/s"),
+        ]
+    );
+    assert_eq!(finding.evidence[2].label, "Total CPU load");
+    assert_eq!(finding.chart.metric, &TOTAL_CPU);
+    assert_eq!(
+        finding.next_step,
+        Some(NextStep::OpenSettings(SettingsPane::Spotlight))
+    );
+}
+
+#[test]
+fn the_background_job_check_names_each_busy_job() {
+    let mut samples = rest();
+    run(
+        &mut samples,
+        0,
+        &[
+            process(400, BACKUPD, 70.0, 100.0 * MB),
+            disk_user(401, SOFTWAREUPDATED, 40.0 * MB, 0.0),
+            process(402, PHOTOANALYSISD, 80.0, 500.0 * MB),
+        ],
+    );
+    let monitor = monitor_with(samples);
+
+    let findings = monitor.diagnosis();
+
+    let jobs: Vec<(&str, Option<NextStep>)> = findings
+        .iter()
+        .map(|finding| (finding.title.as_str(), finding.next_step.clone()))
+        .collect();
+    assert_eq!(
+        jobs,
+        [
+            (
+                "Time Machine is backing up",
+                Some(NextStep::OpenSettings(SettingsPane::TimeMachine))
+            ),
+            (
+                "macOS is preparing a software update",
+                Some(NextStep::OpenSettings(SettingsPane::SoftwareUpdate))
+            ),
+            ("macOS is analyzing photos and videos", None),
+        ]
+    );
+    for finding in &findings {
+        assert_eq!(finding.check, Check::BackgroundJob);
+        assert!(finding.explanation.contains("temporary"), "{finding:#?}");
+    }
+}
+
+#[test]
+fn a_program_is_a_background_job_only_on_the_system_volume() {
+    // Any program can take a job's name. Only macOS puts programs on the
+    // sealed system volume; /usr/local and /System/Volumes/Data are not on it.
+    let mut samples = rest();
+    run(
+        &mut samples,
+        0,
+        &[
+            process(500, "/usr/local/bin/mds", 80.0, MB),
+            process(501, "/Users/alice/bin/backupd", 80.0, MB),
+            process(502, "/System/Volumes/Data/tmp/mdworker", 80.0, MB),
+            process(503, "/opt/homebrew/bin/softwareupdated", 80.0, MB),
+            process(504, "photoanalysisd", 80.0, MB),
+        ],
+    );
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+#[test]
+fn the_background_job_check_stays_quiet_while_the_jobs_rest() {
+    let mut samples = rest();
+    let hidden = |pid, path| Process {
+        user: "root".into(),
+        cpu_percent: Value::Unavailable(Unavailable::NeedsHelper),
+        disk_read_bytes_per_second: Value::Unavailable(Unavailable::NeedsHelper),
+        disk_write_bytes_per_second: Value::Unavailable(Unavailable::NeedsHelper),
+        ..process(pid, path, 0.0, MB)
+    };
+    run(
+        &mut samples,
+        0,
+        &[
+            spotlight(300, "mds", 5.0),
+            spotlight(301, "mds_stores", 20.0),
+            Process {
+                disk_write_bytes_per_second: Value::Available(2.0 * MB),
+                ..spotlight(302, "mdworker_shared", 10.0)
+            },
+            hidden(400, BACKUPD),
+            hidden(401, SOFTWAREUPDATED),
+        ],
+    );
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+#[test]
+fn a_background_job_that_keeps_the_disk_busy_is_not_a_disk_hog() {
+    let mut samples = rest();
+    run(
+        &mut samples,
+        0,
+        &[Process {
+            disk_write_bytes_per_second: Value::Available(200.0 * MB),
+            ..spotlight(301, "mds_stores", 10.0)
+        }],
+    );
+    let monitor = monitor_with(samples);
+
+    assert_eq!(checks(&monitor), [Check::BackgroundJob]);
+}
+
+#[test]
+fn every_settings_pane_opens_a_fixed_system_settings_url() {
+    for (pane, url) in [
+        (
+            SettingsPane::Storage,
+            "x-apple.systempreferences:com.apple.settings.Storage",
+        ),
+        (
+            SettingsPane::Spotlight,
+            "x-apple.systempreferences:com.apple.Spotlight-Settings.extension",
+        ),
+        (
+            SettingsPane::TimeMachine,
+            "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension",
+        ),
+        (
+            SettingsPane::SoftwareUpdate,
+            "x-apple.systempreferences:com.apple.Software-Update-Settings.extension",
+        ),
+    ] {
+        assert_eq!(pane.url(), url);
+    }
 }
 
 // Record mode.

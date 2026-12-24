@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuCluster, Disk, Gpu, LoadAverage, Memory};
+use crate::{CpuCluster, Disk, Gpu, LoadAverage, Memory, ThermalState};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -33,6 +33,9 @@ pub struct Sample {
     /// System-wide memory metrics.
     #[serde(default)]
     pub memory: Memory,
+    /// How hot macOS says the Mac is.
+    #[serde(default)]
+    pub thermal_state: Value<ThermalState>,
 }
 
 /// System-wide CPU metrics.

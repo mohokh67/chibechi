@@ -6,6 +6,7 @@ mod disk;
 mod gpu;
 mod memory;
 mod processes;
+mod thermal;
 
 use std::time::SystemTime;
 
@@ -67,6 +68,7 @@ impl Platform for MacPlatform {
             disk: self.disk.read(),
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
+            thermal_state: thermal::read(),
         }
     }
 

@@ -18,6 +18,7 @@ libc = "0.2"
 mach2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSProcessInfo"] }
 # For the version check only. native-tls uses macOS's own TLS and trusted
 # certificates, so the build needs no extra crypto library.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }

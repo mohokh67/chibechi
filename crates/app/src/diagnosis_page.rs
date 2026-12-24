@@ -7,10 +7,10 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionReport, Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, Level, NextStep,
-    Timestamp, Unit, Value,
+    ProcessAction, Subject, Timestamp, Unit, Value,
 };
 use gpui::{
-    App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
+    AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::{
@@ -162,8 +162,10 @@ fn finding_card(
 ) -> impl IntoElement {
     let top_users = (!finding.top_users.is_empty()).then(|| {
         let title = match finding.check {
-            Check::Cpu => "Top CPU users",
+            Check::Cpu | Check::Heat | Check::BackgroundJob => "Top CPU users",
             Check::Memory => "Top memory users",
+            Check::Gpu => "Top GPU users",
+            Check::Disk => "Top disk users",
         };
         v_flex()
             .flex_1()
@@ -360,21 +362,49 @@ fn small_chart(chart: &Chart, cx: &App) -> impl IntoElement {
         )
 }
 
-/// The next step's button. It asks for the Process Action the way the
-/// Processes page does: it is off and says why when the action is blocked,
-/// and a Force Kill would ask for confirmation first.
+/// The next step's button. Nothing happens until the user clicks it.
 fn next_step_button(
     index: usize,
     step: &NextStep,
     page: &WeakEntity<DiagnosisPage>,
     cx: &App,
+) -> AnyElement {
+    match step {
+        NextStep::ProcessAction { subject, action } => {
+            process_action_button(index, step, subject, *action, page, cx).into_any_element()
+        }
+        NextStep::OpenSettings(pane) => {
+            // The URL comes only from the fixed list of panes in the core.
+            let url = pane.url();
+            Button::new(("next-step", index))
+                .label(step.label())
+                .small()
+                .tooltip(format!(
+                    "Opens {} in System Settings. Nothing changes until you change it there.",
+                    pane.name()
+                ))
+                .on_click(move |_, _, cx| cx.open_url(url))
+                .into_any_element()
+        }
+    }
+}
+
+/// A next step that is a Process Action. It asks for the action the way the
+/// Processes page does: it is off and says why when the action is blocked,
+/// and a Force Kill would ask for confirmation first.
+fn process_action_button(
+    index: usize,
+    step: &NextStep,
+    subject: &Subject,
+    action: ProcessAction,
+    page: &WeakEntity<DiagnosisPage>,
+    cx: &App,
 ) -> impl IntoElement {
-    let NextStep::ProcessAction { subject, action } = step;
-    let blocked = match process_actions::check(subject, *action) {
+    let blocked = match process_actions::check(subject, action) {
         ActionCheck::Blocked(reason) => Some(reason),
         _ => None,
     };
-    let (subject, action, page) = (subject.clone(), *action, page.clone());
+    let (subject, page) = (subject.clone(), page.clone());
     h_flex()
         .gap_3()
         .child(

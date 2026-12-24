@@ -17,6 +17,7 @@ mod process;
 mod process_view;
 mod sample;
 mod settings;
+mod thermal;
 mod version_check;
 
 pub use action::{
@@ -27,7 +28,7 @@ pub use app::{App, Subject, apps};
 pub use cpu::{
     CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
-pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep};
+pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep, SettingsPane};
 pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
@@ -46,6 +47,7 @@ pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };
 pub use settings::{Settings, UpdateRate, read_settings_file, write_settings_file};
+pub use thermal::{THERMAL_STATE, ThermalState};
 pub use version_check::{
     LATEST_RELEASE_URL, Release, ReleaseResponse, VERSION_CHECK_INTERVAL, VersionCheck,
     VersionCheckError, read_version_check_file, write_version_check_file,
