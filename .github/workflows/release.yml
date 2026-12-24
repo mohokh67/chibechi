@@ -74,7 +74,6 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
 
       - name: Check that the tag is the version
-        id: version
         run: |
           version=$(cargo pkgid -p chibechi | sed 's/.*[#@]//')
           if [ "$TAG" != "v$version" ]; then
@@ -88,10 +87,10 @@ jobs:
             prerelease=true
           fi
           {
-            echo "version=$version"
-            echo "dmg=target/release/ChiBeChi-$version.dmg"
-            echo "prerelease=$prerelease"
-          } >> "$GITHUB_OUTPUT"
+            echo "VERSION=$version"
+            echo "DMG=target/release/ChiBeChi-$version.dmg"
+            echo "PRERELEASE=$prerelease"
+          } >> "$GITHUB_ENV"
 
       # A keychain that lives only for this job, with the Developer ID
       # certificate and its private key, usable only by codesign.
@@ -141,23 +140,17 @@ jobs:
         run: scripts/notarize.sh target/release/ChiBeChi.app
 
       - name: Build and sign the disk image
-        env:
-          DMG: ${{ steps.version.outputs.dmg }}
         run: scripts/make-dmg.sh target/release/ChiBeChi.app "$DMG"
 
       - name: Notarize and staple the disk image
         env:
           CHIBECHI_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
           CHIBECHI_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
-          DMG: ${{ steps.version.outputs.dmg }}
         run: scripts/notarize.sh "$DMG"
 
       - name: Upload the disk image to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          DMG: ${{ steps.version.outputs.dmg }}
-          VERSION: ${{ steps.version.outputs.version }}
-          PRERELEASE: ${{ steps.version.outputs.prerelease }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --clobber
@@ -167,11 +160,9 @@ jobs:
           fi
 
       - name: Update the Homebrew cask
-        if: steps.version.outputs.prerelease == 'false'
+        if: env.PRERELEASE == 'false'
         env:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-          DMG: ${{ steps.version.outputs.dmg }}
-          VERSION: ${{ steps.version.outputs.version }}
         run: scripts/update-tap.sh "$VERSION" "$DMG"
 
       - name: Remove the keychain and the API key
