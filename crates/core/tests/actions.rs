@@ -41,6 +41,8 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 
