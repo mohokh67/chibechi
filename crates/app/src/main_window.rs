@@ -14,7 +14,9 @@ use gpui_component::{
 
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
-use crate::{cpu_page, disk_page, gpu_page, memory_page, sensors_page, settings, version_check};
+use crate::{
+    cpu_page, disk_page, gpu_page, memory_page, network_page, sensors_page, settings, version_check,
+};
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,16 +25,18 @@ enum Page {
     Memory,
     Gpu,
     Disk,
+    Network,
     Sensors,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
         Page::Cpu,
         Page::Memory,
         Page::Gpu,
         Page::Disk,
+        Page::Network,
         Page::Sensors,
         Page::Processes,
     ];
@@ -43,6 +47,7 @@ impl Page {
             Page::Memory => "Memory",
             Page::Gpu => "GPU",
             Page::Disk => "Disk",
+            Page::Network => "Network",
             Page::Sensors => "Sensors",
             Page::Processes => "Processes",
         }
@@ -145,6 +150,8 @@ impl Render for MainWindow {
             Page::Disk => {
                 disk_page::render(&self.monitor, self.update_rate.interval(), cx).into_any_element()
             }
+            Page::Network => network_page::render(&self.monitor, self.update_rate.interval(), cx)
+                .into_any_element(),
             Page::Sensors => sensors_page::render(&self.monitor, self.update_rate.interval(), cx)
                 .into_any_element(),
             Page::Processes => self.processes_page.clone().into_any_element(),

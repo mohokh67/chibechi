@@ -2,7 +2,7 @@
 
 A free and open-source activity monitor for Apple Silicon Macs, written in Rust. It aims to show everything the Mac is doing (CPU, GPU, memory, disk, network, Sensors and every Process) in one window, and to explain it in plain words.
 
-ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a CPU page, a Memory page, a GPU page, a Disk page, a Sensors page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
+ChiBeChi is at an early stage. Today the app opens a window with a sidebar, a CPU page, a Memory page, a GPU page, a Disk page, a Network page, a Sensors page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance.
 
 The Memory page shows memory pressure for the last 60 seconds as a strip of green, yellow and red cells (Normal, High, Very high), the same Level macOS itself reports and Activity Monitor shows. Below it are the memory categories Activity Monitor uses (physical memory, memory used, App memory, wired memory, compressed memory and cached files), written the same way ("32.00 GB"), then live charts of swap used and swap activity, and the 5 Processes that use the most memory. Each category has a hover tooltip and a "?" that explains it in plain words, for example what wired memory is.
 
@@ -35,6 +35,8 @@ The Sensors page shows the temperature of the chip, its CPU cores, its GPU and t
 The GPU page shows GPU load, clock speed and power on live charts, each with its own Levels, and lists the 5 Processes that use the most GPU. The Processes page has a GPU column too. macOS gives GPU use for every Process, so the GPU column is filled for Protected Processes as well.
 
 The Disk page charts disk read and write speed, shows the used and free space of each volume, and shows SSD health (wear level and total data written) when the Mac's SSD reports it, which needs no admin password. It lists the 5 Processes that read the most and the 5 that write the most. The Helper does not read disk use, so Protected Processes show it as "Unavailable".
+
+The Network page shows download and upload speed on live charts, how much the Mac downloaded and uploaded since ChiBeChi started, each connected Network Interface (such as Wi-Fi or a VPN) with its speed and totals, and the 5 Processes that download and upload the most. A VPN's data also crosses the Wi-Fi or Ethernet it runs over, so the Mac's speed and totals count it once. The Processes page has Download and Upload columns too. macOS gives normal apps the network use of the user's own Processes only, so for Protected Processes these show "Unavailable" (see `docs/adr/0005-per-process-network-own-processes-only.md`).
 
 ## Requirements
 

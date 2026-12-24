@@ -4,8 +4,8 @@
 use std::cmp::Ordering;
 
 use crate::{
-    Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_GPU, PROCESS_MEMORY,
-    PROCESS_THREADS, Process, Value,
+    Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD, PROCESS_GPU,
+    PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, Process, Value,
 };
 
 /// A column of the Process table.
@@ -17,6 +17,8 @@ pub enum ProcessColumn {
     Gpu,
     DiskRead,
     DiskWrite,
+    Download,
+    Upload,
     Threads,
     User,
     Pid,
@@ -25,13 +27,15 @@ pub enum ProcessColumn {
 
 impl ProcessColumn {
     /// Every column, in the order the table shows them.
-    pub const ALL: [ProcessColumn; 10] = [
+    pub const ALL: [ProcessColumn; 12] = [
         ProcessColumn::Name,
         ProcessColumn::Cpu,
         ProcessColumn::Memory,
         ProcessColumn::Gpu,
         ProcessColumn::DiskRead,
         ProcessColumn::DiskWrite,
+        ProcessColumn::Download,
+        ProcessColumn::Upload,
         ProcessColumn::Threads,
         ProcessColumn::User,
         ProcessColumn::Pid,
@@ -47,6 +51,8 @@ impl ProcessColumn {
             ProcessColumn::Gpu => PROCESS_GPU.name,
             ProcessColumn::DiskRead => PROCESS_DISK_READ.name,
             ProcessColumn::DiskWrite => PROCESS_DISK_WRITE.name,
+            ProcessColumn::Download => PROCESS_DOWNLOAD.name,
+            ProcessColumn::Upload => PROCESS_UPLOAD.name,
             ProcessColumn::Threads => PROCESS_THREADS.name,
             ProcessColumn::User => "User",
             ProcessColumn::Pid => "PID",
@@ -64,6 +70,8 @@ impl ProcessColumn {
             ProcessColumn::Gpu => PROCESS_GPU.summary,
             ProcessColumn::DiskRead => PROCESS_DISK_READ.summary,
             ProcessColumn::DiskWrite => PROCESS_DISK_WRITE.summary,
+            ProcessColumn::Download => PROCESS_DOWNLOAD.summary,
+            ProcessColumn::Upload => PROCESS_UPLOAD.summary,
             ProcessColumn::Threads => PROCESS_THREADS.summary,
             ProcessColumn::User => {
                 "The user account this Process runs as, such as yours, or root for parts of macOS."
@@ -90,6 +98,10 @@ impl ProcessColumn {
             ProcessColumn::DiskWrite => {
                 metric_text(&PROCESS_DISK_WRITE, &process.disk_write_bytes_per_second)
             }
+            ProcessColumn::Download => {
+                metric_text(&PROCESS_DOWNLOAD, &process.download_bytes_per_second)
+            }
+            ProcessColumn::Upload => metric_text(&PROCESS_UPLOAD, &process.upload_bytes_per_second),
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &process.threads),
             ProcessColumn::User => Value::Available(process.user.clone()),
             ProcessColumn::Pid => Value::Available(process.pid.to_string()),
@@ -108,6 +120,8 @@ impl ProcessColumn {
             ProcessColumn::Gpu => number(&process.gpu_percent),
             ProcessColumn::DiskRead => number(&process.disk_read_bytes_per_second),
             ProcessColumn::DiskWrite => number(&process.disk_write_bytes_per_second),
+            ProcessColumn::Download => number(&process.download_bytes_per_second),
+            ProcessColumn::Upload => number(&process.upload_bytes_per_second),
             ProcessColumn::Threads => number(&process.threads),
             ProcessColumn::User => Some(SortKey::Text(&process.user)),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(process.pid))),
@@ -210,6 +224,8 @@ pub enum Resource {
     Gpu,
     DiskRead,
     DiskWrite,
+    Download,
+    Upload,
 }
 
 impl Resource {
@@ -221,6 +237,8 @@ impl Resource {
             Resource::Gpu => &PROCESS_GPU,
             Resource::DiskRead => &PROCESS_DISK_READ,
             Resource::DiskWrite => &PROCESS_DISK_WRITE,
+            Resource::Download => &PROCESS_DOWNLOAD,
+            Resource::Upload => &PROCESS_UPLOAD,
         }
     }
 
@@ -232,6 +250,8 @@ impl Resource {
             Resource::Gpu => &process.gpu_percent,
             Resource::DiskRead => &process.disk_read_bytes_per_second,
             Resource::DiskWrite => &process.disk_write_bytes_per_second,
+            Resource::Download => &process.download_bytes_per_second,
+            Resource::Upload => &process.upload_bytes_per_second,
         }
     }
 
@@ -242,6 +262,8 @@ impl Resource {
             Resource::Gpu => ProcessColumn::Gpu,
             Resource::DiskRead => ProcessColumn::DiskRead,
             Resource::DiskWrite => ProcessColumn::DiskWrite,
+            Resource::Download => ProcessColumn::Download,
+            Resource::Upload => ProcessColumn::Upload,
         }
     }
 }

@@ -5,9 +5,10 @@ use std::fs::File;
 use std::io::BufReader;
 
 use chibechi_core::{
-    DiskMetric, FakePlatform, GpuMetric, Level, Metric, Monitor, PROCESS_CPU, PROCESS_DISK_READ,
-    PROCESS_DISK_WRITE, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, SPACE_USED, SsdMetric,
-    TOTAL_CPU, TimeRange, Unavailable, Unit, Value, read_sample_file,
+    DiskMetric, FakePlatform, GpuMetric, Level, Metric, Monitor, NetworkSpeed, NetworkTotal,
+    PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD, PROCESS_GPU,
+    PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, SPACE_USED, SsdMetric, TOTAL_CPU, TimeRange,
+    Unavailable, Unit, Value, read_sample_file,
 };
 
 #[test]
@@ -108,19 +109,26 @@ fn every_metric_has_a_one_sentence_summary_and_a_longer_explanation() {
     let gpu = GpuMetric::ALL.map(|metric| *metric.metric());
     let disk = DiskMetric::ALL.map(|metric| *metric.metric());
     let ssd = SsdMetric::ALL.map(|metric| *metric.metric());
+    let network = NetworkSpeed::ALL
+        .map(|speed| *speed.metric())
+        .into_iter()
+        .chain(NetworkTotal::ALL.map(|total| *total.metric()));
     let process = [
         PROCESS_CPU,
         PROCESS_MEMORY,
         PROCESS_GPU,
         PROCESS_DISK_READ,
         PROCESS_DISK_WRITE,
+        PROCESS_DOWNLOAD,
+        PROCESS_UPLOAD,
         PROCESS_THREADS,
     ];
     let metrics = [TOTAL_CPU, SPACE_USED]
         .into_iter()
         .chain(gpu)
         .chain(disk)
-        .chain(ssd);
+        .chain(ssd)
+        .chain(network);
     for metric in metrics.chain(process) {
         let summary = metric.summary;
         assert!(summary.ends_with('.'), "{summary}");
@@ -254,12 +262,14 @@ fn load_averages_read_with_two_decimals_like_terminal_tools() {
 
 #[test]
 fn a_metric_with_no_levels_has_no_level_and_no_legend() {
-    let metrics: [Metric; 7] = [
+    let metrics: [Metric; 9] = [
         PROCESS_CPU,
         PROCESS_MEMORY,
         PROCESS_GPU,
         PROCESS_DISK_READ,
         PROCESS_DISK_WRITE,
+        PROCESS_DOWNLOAD,
+        PROCESS_UPLOAD,
         PROCESS_THREADS,
         *SsdMetric::DataWritten.metric(),
     ];
@@ -282,6 +292,8 @@ fn an_unavailable_process_metric_reads_as_unavailable_with_its_reason_not_zero()
         PROCESS_GPU,
         PROCESS_DISK_READ,
         PROCESS_DISK_WRITE,
+        PROCESS_DOWNLOAD,
+        PROCESS_UPLOAD,
         PROCESS_THREADS,
     ] {
         assert_eq!(

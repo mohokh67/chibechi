@@ -5,6 +5,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget};
+use crate::network::NetworkTotals;
 use crate::{ActionError, Platform, Process, ProcessAction, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
@@ -69,6 +70,8 @@ pub struct Monitor<P> {
     processes: Value<Vec<Process>>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
+    /// What the network moved since the first Sample.
+    pub(crate) network_totals: NetworkTotals,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -78,6 +81,7 @@ impl<P: Platform> Monitor<P> {
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             last_action: None,
+            network_totals: NetworkTotals::default(),
         }
     }
 
@@ -85,6 +89,7 @@ impl<P: Platform> Monitor<P> {
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
+        self.network_totals.add(&newest.network);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live

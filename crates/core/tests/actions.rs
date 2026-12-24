@@ -24,6 +24,8 @@ fn process(pid: u32, pid_version: u32, name: &str) -> Process {
         disk_read_bytes_per_second: Value::Available(0.0),
         disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(1.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -49,6 +51,7 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         sensors: Default::default(),
         battery: Default::default(),
         memory: Default::default(),
+        network: Default::default(),
     }
 }
 

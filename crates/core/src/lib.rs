@@ -9,6 +9,7 @@ mod gpu;
 mod memory;
 mod metric;
 mod monitor;
+mod network;
 mod platform;
 mod process;
 mod sample;
@@ -27,10 +28,13 @@ pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
-    Level, Levels, Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_GPU,
-    PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
+    Level, Levels, Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD,
+    PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, TOTAL_CPU, Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
+pub use network::{
+    InterfaceKind, InterfaceTraffic, Network, NetworkInterface, NetworkSpeed, NetworkTotal,
+};
 pub use platform::{FakePlatform, Platform};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,

@@ -9,6 +9,7 @@ pub mod helper;
 mod iokit;
 mod ioreport;
 mod memory;
+mod network;
 mod processes;
 mod sensors;
 mod smc;
@@ -25,6 +26,7 @@ use self::cpu::CpuReader;
 use self::disk::DiskReader;
 use self::gpu::GpuReader;
 use self::memory::MemoryReader;
+use self::network::NetworkReader;
 use self::processes::ProcessReader;
 use self::sensors::SensorReader;
 
@@ -37,6 +39,7 @@ pub struct MacPlatform {
     sensors: SensorReader,
     processes: ProcessReader,
     memory: MemoryReader,
+    network: NetworkReader,
 }
 
 impl MacPlatform {
@@ -50,6 +53,7 @@ impl MacPlatform {
             sensors: SensorReader::new(),
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
+            network: NetworkReader::new(),
         }
     }
 }
@@ -78,6 +82,7 @@ impl Platform for MacPlatform {
             battery: battery::read(),
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
+            network: self.network.read(),
         }
     }
 

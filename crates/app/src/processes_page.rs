@@ -227,6 +227,7 @@ impl TableDelegate for ProcessTable {
             | ProcessColumn::Pid => 80.,
             ProcessColumn::Memory => 100.,
             ProcessColumn::DiskRead | ProcessColumn::DiskWrite => 110.,
+            ProcessColumn::Download | ProcessColumn::Upload => 100.,
             ProcessColumn::User => 130.,
             ProcessColumn::Path => 480.,
         };
@@ -237,6 +238,8 @@ impl TableDelegate for ProcessTable {
                 | ProcessColumn::Gpu
                 | ProcessColumn::DiskRead
                 | ProcessColumn::DiskWrite
+                | ProcessColumn::Download
+                | ProcessColumn::Upload
                 | ProcessColumn::Threads
                 | ProcessColumn::Pid
         );

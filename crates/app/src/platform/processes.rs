@@ -1,5 +1,5 @@
-//! Reads every running Process from macOS with libproc, and its GPU use from
-//! the IORegistry.
+//! Reads every running Process from macOS with libproc, its GPU use from the
+//! IORegistry and its network use from NetworkStatistics.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version, the
@@ -26,6 +26,7 @@ use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
 use super::gpu::GpuTimeReader;
+use super::network::TrafficReader;
 
 /// Reads every running Process. Between Samples it keeps each Process's CPU
 /// time and disk bytes, to measure their use since then, and the program
@@ -45,6 +46,8 @@ pub(super) struct ProcessReader {
     users: HashMap<libc::uid_t, String>,
     /// Asks the Helper for the usage of Protected Processes.
     helper: Client,
+    /// What each Process moves over the network.
+    traffic: TrafficReader,
 }
 
 /// One Process: its PID and when it started, in Mach ticks. A PID alone can
@@ -108,6 +111,7 @@ impl ProcessReader {
             programs: HashMap::new(),
             users: HashMap::new(),
             helper: Client::new(),
+            traffic: TrafficReader::new(),
         }
     }
 
@@ -122,6 +126,7 @@ impl ProcessReader {
         };
         let now = Instant::now();
         let gpu_times = self.gpu_times.read();
+        let traffic = self.traffic.read();
         let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
             // Read before and after the other details. If the PID went to a
@@ -214,6 +219,7 @@ impl ProcessReader {
                     (hidden(), hidden(), hidden(), hidden(), hidden())
                 }
             };
+            let (download, upload) = traffic.speeds(pid, info.pbsi_uid);
             processes.push(Process {
                 pid,
                 pid_version,
@@ -227,6 +233,8 @@ impl ProcessReader {
                 disk_read_bytes_per_second: disk_read,
                 disk_write_bytes_per_second: disk_write,
                 threads,
+                download_bytes_per_second: download,
+                upload_bytes_per_second: upload,
             });
             programs.insert(pid, program);
         }
