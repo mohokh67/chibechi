@@ -1,0 +1,357 @@
+//! Ports: the Listening Ports and Connections in the socket list the
+//! Platform reads, and who can reach each Listening Port.
+//!
+//! Ports data is live only: a Sample file never holds the socket list, and
+//! the Monitor keeps it only for the newest Sample.
+
+use std::collections::HashMap;
+use std::net::{IpAddr, SocketAddr};
+
+use crate::{App, Process, Timestamp, Value, apps};
+
+/// One TCP or UDP socket of the kernel's socket list, over IPv4 or IPv6.
+/// The Ports queries make it a Listening Port, a Connection, or neither (a
+/// socket that has no port yet, or that neither listens nor connects).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Socket {
+    /// Tells this socket apart from the other sockets of the same Sample,
+    /// and stays the same from Sample to Sample while it is open.
+    pub id: u64,
+    /// TCP, with its state, or UDP.
+    pub protocol: Protocol,
+    /// The address and port on this Mac. The unspecified address (0.0.0.0
+    /// or ::) stands for every address of the Mac.
+    pub local: SocketAddr,
+    /// The address and port at the other end, or `None` when the socket is
+    /// not connected to one.
+    pub remote: Option<SocketAddr>,
+    /// The PID of the Process that used the socket last, which holds it.
+    pub owner_pid: u32,
+    /// How many bytes came in through the socket since it opened.
+    pub bytes_in: Value<f64>,
+    /// How many bytes went out through the socket since it opened.
+    pub bytes_out: Value<f64>,
+    /// When the socket opened.
+    pub opened_at: Value<Timestamp>,
+}
+
+/// How a socket sends data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Protocol {
+    /// TCP, which sets up a connection before it sends data, in this state.
+    Tcp(TcpState),
+    /// UDP, which sends each message on its own, with no connection state.
+    Udp,
+}
+
+impl Protocol {
+    /// "TCP" or "UDP".
+    pub fn name(self) -> &'static str {
+        match self {
+            Protocol::Tcp(_) => "TCP",
+            Protocol::Udp => "UDP",
+        }
+    }
+}
+
+/// The state of a TCP connection, as the kernel names it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TcpState {
+    Closed,
+    Listen,
+    SynSent,
+    SynReceived,
+    Established,
+    CloseWait,
+    FinWait1,
+    Closing,
+    LastAck,
+    FinWait2,
+    TimeWait,
+}
+
+impl TcpState {
+    /// The state's name, close to how `netstat` writes it, such as
+    /// "Established".
+    pub fn name(self) -> &'static str {
+        match self {
+            TcpState::Closed => "Closed",
+            TcpState::Listen => "Listening",
+            TcpState::SynSent => "SYN sent",
+            TcpState::SynReceived => "SYN received",
+            TcpState::Established => "Established",
+            TcpState::CloseWait => "Close wait",
+            TcpState::FinWait1 => "FIN wait 1",
+            TcpState::Closing => "Closing",
+            TcpState::LastAck => "Last ACK",
+            TcpState::FinWait2 => "FIN wait 2",
+            TcpState::TimeWait => "Time wait",
+        }
+    }
+
+    /// What the state means, in plain words.
+    pub fn summary(self) -> &'static str {
+        match self {
+            TcpState::Closed => "The connection is closed.",
+            TcpState::Listen => "Waits for other programs or devices to connect.",
+            TcpState::SynSent => "This Mac asked the other end to connect and waits for an answer.",
+            TcpState::SynReceived => {
+                "The other end asked to connect, and this Mac answered. It waits for the last step."
+            }
+            TcpState::Established => "Connected: both ends can send data.",
+            TcpState::CloseWait => {
+                "The other end closed its side. The Process on this Mac has not closed its side \
+                 yet."
+            }
+            TcpState::FinWait1 => "This Mac closed its side and waits for the other end to agree.",
+            TcpState::Closing => "Both ends close at the same time.",
+            TcpState::LastAck => "Both ends closed. This Mac waits for the last answer.",
+            TcpState::FinWait2 => "This Mac closed its side and waits for the other end to close.",
+            TcpState::TimeWait => {
+                "Closed. macOS keeps the port for a short time, so late data cannot reach a new \
+                 connection."
+            }
+        }
+    }
+}
+
+/// Who can reach a Listening Port.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Exposure {
+    /// Other devices can connect to it.
+    OpenToNetwork,
+    /// Only Processes on this Mac can connect to it.
+    ThisMacOnly,
+}
+
+impl Exposure {
+    /// Who can reach a Listening Port that listens on `address`: only this
+    /// Mac when it is a loopback address, which never leaves the Mac. Every
+    /// other address, the unspecified one (every address) included, is open
+    /// to the network.
+    fn of(address: IpAddr) -> Self {
+        if address.to_canonical().is_loopback() {
+            Exposure::ThisMacOnly
+        } else {
+            Exposure::OpenToNetwork
+        }
+    }
+
+    /// "Open to network" or "This Mac only".
+    pub fn name(self) -> &'static str {
+        match self {
+            Exposure::OpenToNetwork => "Open to network",
+            Exposure::ThisMacOnly => "This Mac only",
+        }
+    }
+
+    /// What it means, in plain words.
+    pub fn summary(self) -> &'static str {
+        match self {
+            Exposure::OpenToNetwork => {
+                "Other devices on your network, and maybe the internet, can connect to this port."
+            }
+            Exposure::ThisMacOnly => {
+                "Only Apps and Processes on this Mac can connect to this port. It listens on a \
+                 loopback address, which never leaves the Mac."
+            }
+        }
+    }
+}
+
+/// The Process that holds a socket, and its App.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Owner {
+    /// The PID the kernel names as the holder.
+    pub pid: u32,
+    /// The Process with that PID in the same Sample, or `None` when no
+    /// running Process has it (it ended since).
+    pub process: Option<Process>,
+    /// The App of the Process, or `None` when it belongs to no App.
+    pub app: Option<App>,
+}
+
+/// A port on this Mac where a Process waits for incoming connections.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListeningPort {
+    /// The socket's id, the same in every Sample while it stays open.
+    pub id: u64,
+    pub port: u16,
+    pub protocol: Protocol,
+    /// The address on this Mac it listens on. The unspecified address
+    /// (0.0.0.0 or ::) stands for every address of the Mac.
+    pub address: IpAddr,
+    pub exposure: Exposure,
+    pub owner: Owner,
+}
+
+impl ListeningPort {
+    /// The state the user reads: "Listening".
+    pub fn state(&self) -> &'static str {
+        TcpState::Listen.name()
+    }
+
+    /// Whether the Listening Port matches what the user typed in the search
+    /// box: the search is its port number, or its owner's Process or App
+    /// name contains it (ignoring case). An empty search matches every one.
+    pub fn matches(&self, search: &str) -> bool {
+        Search::new(search).matches(&[self.port], &self.owner)
+    }
+}
+
+/// One open network link between a local port of a Process and a remote
+/// address.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Connection {
+    /// The socket's id, the same in every Sample while it stays open.
+    pub id: u64,
+    pub local_port: u16,
+    pub protocol: Protocol,
+    /// The address and port at the other end.
+    pub remote: SocketAddr,
+    /// How many bytes came in since it opened.
+    pub bytes_in: Value<f64>,
+    /// How many bytes went out since it opened.
+    pub bytes_out: Value<f64>,
+    /// When it opened.
+    pub open_since: Value<Timestamp>,
+    pub owner: Owner,
+}
+
+impl Connection {
+    /// The state the user reads: the TCP state, such as "Established", or
+    /// "Connected" for UDP.
+    pub fn state(&self) -> &'static str {
+        match self.protocol {
+            Protocol::Tcp(state) => state.name(),
+            Protocol::Udp => "Connected",
+        }
+    }
+
+    /// Whether the Connection matches what the user typed in the search
+    /// box: the search is its local or remote port number, or its owner's
+    /// Process or App name contains it (ignoring case). An empty search
+    /// matches every one.
+    pub fn matches(&self, search: &str) -> bool {
+        Search::new(search).matches(&[self.local_port, self.remote.port()], &self.owner)
+    }
+}
+
+/// The Listening Ports and Connections of one Sample.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Ports {
+    /// Every Listening Port, by port number.
+    pub listening_ports: Vec<ListeningPort>,
+    /// Every Connection, grouped by owner.
+    pub connections: Vec<Connection>,
+}
+
+impl Ports {
+    /// The Listening Ports and Connections of `sockets`, each with the
+    /// owner it has among `processes`.
+    pub(crate) fn of(sockets: &[Socket], processes: &[Process]) -> Self {
+        let apps = apps(processes);
+        let app_by_pid: HashMap<u32, &App> = apps
+            .iter()
+            .flat_map(|app| app.processes.iter().map(move |process| (process.pid, app)))
+            .collect();
+        // PIDs are unique within one Sample.
+        let process_by_pid: HashMap<u32, &Process> = processes
+            .iter()
+            .map(|process| (process.pid, process))
+            .collect();
+        let owner = |socket: &Socket| Owner {
+            pid: socket.owner_pid,
+            process: process_by_pid
+                .get(&socket.owner_pid)
+                .map(|&process| process.clone()),
+            app: app_by_pid.get(&socket.owner_pid).map(|&app| app.clone()),
+        };
+
+        let mut ports = Ports::default();
+        for socket in sockets {
+            // A socket with no port yet takes no part.
+            if socket.local.port() == 0 {
+                continue;
+            }
+            match (socket.protocol, socket.remote) {
+                (Protocol::Tcp(TcpState::Listen), _) | (Protocol::Udp, None) => {
+                    ports.listening_ports.push(ListeningPort {
+                        id: socket.id,
+                        port: socket.local.port(),
+                        protocol: socket.protocol,
+                        address: socket.local.ip(),
+                        exposure: Exposure::of(socket.local.ip()),
+                        owner: owner(socket),
+                    });
+                }
+                (_, Some(remote)) => ports.connections.push(Connection {
+                    id: socket.id,
+                    local_port: socket.local.port(),
+                    protocol: socket.protocol,
+                    remote,
+                    bytes_in: socket.bytes_in.clone(),
+                    bytes_out: socket.bytes_out.clone(),
+                    open_since: socket.opened_at.clone(),
+                    owner: owner(socket),
+                }),
+                // A TCP socket on a port that neither listens nor connects.
+                (Protocol::Tcp(_), None) => {}
+            }
+        }
+        // Each order is the same from Sample to Sample, so rows stay put.
+        ports.listening_ports.sort_by(|a, b| {
+            (a.port, a.protocol.name(), a.address, a.id).cmp(&(
+                b.port,
+                b.protocol.name(),
+                b.address,
+                b.id,
+            ))
+        });
+        ports.connections.sort_by_cached_key(|connection| {
+            (
+                owner_name(&connection.owner).to_lowercase(),
+                connection.owner.pid,
+                connection.remote,
+                connection.local_port,
+                connection.id,
+            )
+        });
+        ports
+    }
+}
+
+/// The name the owner sorts by: its App's, else its Process's.
+fn owner_name(owner: &Owner) -> &str {
+    match (&owner.app, &owner.process) {
+        (Some(app), _) => &app.name,
+        (None, Some(process)) => &process.name,
+        (None, None) => "",
+    }
+}
+
+/// What the user typed in the Ports search box.
+struct Search {
+    text: String,
+    port: Option<u16>,
+}
+
+impl Search {
+    fn new(search: &str) -> Self {
+        let search = search.trim();
+        Self {
+            text: search.to_lowercase(),
+            port: search.parse().ok(),
+        }
+    }
+
+    /// Whether the search is one of `ports`, or the owner's Process or App
+    /// name contains it.
+    fn matches(&self, ports: &[u16], owner: &Owner) -> bool {
+        let contains = |name: &str| name.to_lowercase().contains(&self.text);
+        self.text.is_empty()
+            || self.port.is_some_and(|port| ports.contains(&port))
+            || owner.process.as_ref().is_some_and(|p| contains(&p.name))
+            || owner.app.as_ref().is_some_and(|app| contains(&app.name))
+    }
+}

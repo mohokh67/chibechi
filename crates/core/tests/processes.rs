@@ -54,6 +54,7 @@ fn sample(seconds: u64, processes: Vec<Process>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
         processes: Value::Available(processes),
+        sockets: Value::default(),
     }
 }
 

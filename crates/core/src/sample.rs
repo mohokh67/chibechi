@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Socket;
+
 /// One snapshot of every metric at one moment.
 ///
 /// A Sample file holds Samples as JSON Lines (one Sample per line). Every
@@ -22,6 +24,11 @@ pub struct Sample {
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
+    /// The TCP and UDP sockets over IPv4 and IPv6 that the Platform can
+    /// read. Ports data is live only, so a Sample file never holds it: no log
+    /// of what the Mac connected to stays on disk.
+    #[serde(skip)]
+    pub sockets: Value<Vec<Socket>>,
 }
 
 /// System-wide CPU metrics.
@@ -102,6 +109,12 @@ impl From<SystemTime> for Timestamp {
     fn from(time: SystemTime) -> Self {
         let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+impl From<Timestamp> for SystemTime {
+    fn from(timestamp: Timestamp) -> Self {
+        UNIX_EPOCH + Duration::from_millis(timestamp.0)
     }
 }
 

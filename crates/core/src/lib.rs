@@ -7,6 +7,7 @@ mod app;
 mod metric;
 mod monitor;
 mod platform;
+mod ports;
 mod process;
 mod process_view;
 mod sample;
@@ -17,10 +18,12 @@ pub use action::{
 };
 pub use app::{App, Subject, apps};
 pub use metric::{
-    Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
+    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY,
+    PROCESS_THREADS, TOTAL_CPU, Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};
+pub use ports::{Connection, Exposure, ListeningPort, Owner, Ports, Protocol, Socket, TcpState};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
 };

@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
 use crate::{
-    ActionError, Platform, Process, ProcessAction, Sample, Subject, Timestamp, Unavailable, Value,
+    ActionError, Platform, Ports, Process, ProcessAction, Sample, Socket, Subject, Timestamp,
+    Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -64,11 +65,14 @@ pub struct Point {
 pub struct Monitor<P> {
     platform: P,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
-    /// their Processes.
+    /// their Processes and sockets.
     live: VecDeque<Sample>,
     /// The Processes of the newest Sample. Older Samples drop theirs: no
     /// query reads them, and a minute of every Process would take megabytes.
     processes: Value<Vec<Process>>,
+    /// The socket list of the newest Sample. Ports data is live only, so
+    /// older Samples drop theirs.
+    sockets: Value<Vec<Socket>>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
 }
@@ -79,6 +83,7 @@ impl<P: Platform> Monitor<P> {
             platform,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            sockets: Value::Unavailable(Unavailable::NeedsEarlierSample),
             last_action: None,
         }
     }
@@ -87,6 +92,7 @@ impl<P: Platform> Monitor<P> {
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
+        self.sockets = std::mem::take(&mut newest.sockets);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -109,6 +115,20 @@ impl<P: Platform> Monitor<P> {
     pub fn processes(&self) -> Result<&[Process], Unavailable> {
         match &self.processes {
             Value::Available(processes) => Ok(processes),
+            Value::Unavailable(reason) => Err(reason.clone()),
+        }
+    }
+
+    /// The Listening Ports and Connections of the newest Sample, each with
+    /// its owner Process and App, or why the socket list is unavailable. A
+    /// Process Action on an owner names it by PID and PID version, like one
+    /// from the Process table.
+    pub fn ports(&self) -> Result<Ports, Unavailable> {
+        match &self.sockets {
+            Value::Available(sockets) => {
+                let processes = self.processes().unwrap_or_default();
+                Ok(Ports::of(sockets, processes))
+            }
             Value::Unavailable(reason) => Err(reason.clone()),
         }
     }
