@@ -1,13 +1,13 @@
 //! The System Process and Protected Process labels and the "Hide System
-//! Processes" toggle, through the core API with a FakePlatform. The paths
-//! and users are the ones the real Platform reads on macOS 27.3, for a Mac
-//! where ChiBeChi runs as "alice".
+//! Processes" toggle, through the core API with a FakePlatform. The paths,
+//! users and volumes are the ones the real Platform reads on macOS 27.3,
+//! for a Mac where ChiBeChi runs as "alice".
 
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     Cpu, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, Sample, SortOrder, Timestamp,
-    Unavailable, Value, process_rows, read_sample_file, without_system_processes,
+    Unavailable, Value, Volume, process_rows, read_sample_file, without_system_processes,
 };
 
 const AIRPLAY_RECEIVER: &str =
@@ -17,10 +17,13 @@ const VPN_NETWORK_EXTENSION: &str = "/Library/SystemExtensions/\
     io.tailscale.ipn.macsys.network-extension.systemextension/Contents/MacOS/\
     io.tailscale.ipn.macsys.network-extension";
 const KDC: &str = "/System/Library/PrivateFrameworks/Heimdal.framework/Helpers/kdc";
+const SAFARI: &str =
+    "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari";
 
-/// A Process that runs the program at `path` as `user`. macOS measures only
-/// alice's own Processes; those of every other user are Protected Processes.
-fn process(pid: u32, user: &str, path: &str) -> Process {
+/// A Process that runs the program at `path`, on `volume`, as `user`. macOS
+/// measures only alice's own Processes; those of every other user are
+/// Protected Processes.
+fn process(pid: u32, user: &str, path: &str, volume: Volume) -> Process {
     let own = user == "alice";
     let usage = |value: f64| {
         if own {
@@ -34,6 +37,7 @@ fn process(pid: u32, user: &str, path: &str) -> Process {
         name: path.rsplit('/').next().unwrap_or(path).into(),
         user: user.into(),
         protected: Value::Available(!own),
+        volume: Value::Available(volume),
         path: Value::Available(path.into()),
         cpu_percent: usage(1.5),
         memory_bytes: usage(20_000_000.0),
@@ -43,12 +47,12 @@ fn process(pid: u32, user: &str, path: &str) -> Process {
 
 /// kernel_task: macOS gives no path for it, because it has no program file.
 fn kernel_task() -> Process {
+    let no_path = Unavailable::MacOsError("proc_pidpath: No such process (os error 3)".into());
     Process {
-        path: Value::Unavailable(Unavailable::MacOsError(
-            "proc_pidpath: No such process (os error 3)".into(),
-        )),
         name: "kernel_task".into(),
-        ..process(0, "root", "")
+        path: Value::Unavailable(no_path.clone()),
+        volume: Value::Unavailable(no_path),
+        ..process(0, "root", "", Volume::Other)
     }
 }
 
@@ -56,18 +60,19 @@ fn kernel_task() -> Process {
 fn mixed_processes() -> Vec<Process> {
     vec![
         kernel_task(),
-        process(1, "root", "/sbin/launchd"),
-        process(120, "root", KDC),
-        process(410, "root", VPN_NETWORK_EXTENSION),
-        process(701, "alice", AIRPLAY_RECEIVER),
-        process(702, "alice", "/usr/libexec/rapportd"),
+        process(1, "root", "/sbin/launchd", Volume::System),
+        process(120, "root", KDC, Volume::System),
+        process(410, "root", VPN_NETWORK_EXTENSION, Volume::Other),
+        process(701, "alice", AIRPLAY_RECEIVER, Volume::System),
+        process(702, "alice", "/usr/libexec/rapportd", Volume::System),
         process(
             900,
             "alice",
             "/Applications/Firefox.app/Contents/MacOS/firefox",
+            Volume::Other,
         ),
-        process(950, "alice", "/usr/local/bin/node"),
-        process(960, "alice", "/bin/zsh"),
+        process(950, "alice", "/usr/local/bin/node", Volume::Other),
+        process(960, "alice", "/bin/zsh", Volume::System),
     ]
 }
 
@@ -101,9 +106,26 @@ fn labels(monitor: &Monitor<FakePlatform>, pid: u32) -> [Value<String>; 2] {
     ]
 }
 
-/// The labels of a lone Process at `path`, run by alice.
-fn labels_of_path(path: &str) -> [Value<String>; 2] {
-    labels(&monitor_with(vec![process(5000, "alice", path)]), 5000)
+/// The labels of a lone Process of alice's.
+fn labels_of(process: Process) -> [Value<String>; 2] {
+    let pid = process.pid;
+    labels(&monitor_with(vec![process]), pid)
+}
+
+/// The labels of a lone Process of alice's that runs the program at `path`
+/// on `volume`.
+fn labels_of_path(path: &str, volume: Volume) -> [Value<String>; 2] {
+    labels_of(process(5000, "alice", path, volume))
+}
+
+/// A Process of alice's whose volume macOS did not give.
+fn without_volume(path: &str) -> Process {
+    Process {
+        volume: Value::Unavailable(Unavailable::MacOsError(
+            "statfs: Permission denied (os error 13)".into(),
+        )),
+        ..process(5000, "alice", path, Volume::Other)
+    }
 }
 
 fn yes() -> Value<String> {
@@ -161,65 +183,70 @@ fn an_app_in_applications_is_neither() {
 fn a_program_in_usr_local_is_not_a_system_process() {
     let monitor = monitor_with(mixed_processes());
 
-    // /usr/local is on the writable data volume, unlike the rest of /usr.
+    // macOS links /usr/local to the writable data volume.
     assert_eq!(labels(&monitor, 950), [no(), no()]);
 }
 
 #[test]
 fn programs_in_bin_and_sbin_are_system_processes() {
-    assert_eq!(labels_of_path("/bin/zsh"), [yes(), no()]);
-    assert_eq!(labels_of_path("/sbin/mount"), [yes(), no()]);
+    assert_eq!(labels_of_path("/bin/zsh", Volume::System), [yes(), no()]);
+    assert_eq!(labels_of_path("/sbin/mount", Volume::System), [yes(), no()]);
 }
 
 #[test]
 fn programs_macos_ships_in_a_cryptex_are_system_processes() {
     // Safari and WebKit come with macOS in read-only cryptexes, which macOS
     // shows under /System/Volumes/Preboot.
-    assert_eq!(
-        labels_of_path(
-            "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app/Contents/MacOS/Safari"
-        ),
-        [yes(), no()]
-    );
+    assert_eq!(labels_of_path(SAFARI, Volume::Cryptex), [yes(), no()]);
 }
 
 #[test]
-fn the_data_volume_under_system_volumes_is_not_a_system_process() {
+fn a_program_in_a_folder_linked_to_the_data_volume_is_not_a_system_process() {
+    // These folders sit under /System and /usr, but macOS links them to the
+    // writable data volume, where any program could hide.
+    for path in [
+        "/usr/libexec/cups/backend/tool",
+        "/usr/share/snmp/tool",
+        "/System/Library/Caches/tool",
+        "/System/Library/AssetsV2/tool",
+        "/System/Volumes/Data/tools/tool",
+    ] {
+        assert_eq!(labels_of_path(path, Volume::Other), [no(), no()], "{path}");
+    }
+}
+
+#[test]
+fn a_path_with_dot_dot_follows_the_volume_of_the_real_file() {
+    // The Platform reads the volume of the file itself, which is not the
+    // system volume, so ".." in a path cannot fake a System Process.
     assert_eq!(
-        labels_of_path("/System/Volumes/Data/tools/bin/tool"),
+        labels_of_path("/usr/bin/../../Users/alice/tool", Volume::Other),
         [no(), no()]
     );
 }
 
 #[test]
-fn a_folder_that_only_starts_like_a_system_folder_is_not_one() {
-    assert_eq!(labels_of_path("/Systemwide/bin/tool"), [no(), no()]);
-    assert_eq!(labels_of_path("/binaries/tool"), [no(), no()]);
+fn a_program_outside_the_system_folders_needs_no_volume_to_be_labeled() {
+    for path in [
+        "/Applications/Firefox.app/Contents/MacOS/firefox",
+        "/Systemwide/bin/tool",
+        "/binaries/tool",
+    ] {
+        assert_eq!(labels_of(without_volume(path)), [no(), no()], "{path}");
+    }
 }
 
 #[test]
-fn a_path_that_is_not_resolved_never_counts_as_a_system_process() {
-    // macOS gives the real place of a program file. A path with ".." or "."
-    // left in it, or one that does not start at "/", could point anywhere,
-    // so it gives no System Process label, not a guess.
-    for path in [
-        "/usr/bin/../../Users/alice/tool",
-        "/usr/./local/bin/node",
-        "/usr//local/bin/node",
-        "usr/bin/tool",
-        "",
-    ] {
-        let [system, protected] = labels_of_path(path);
-        let Value::Unavailable(reason) = system else {
-            panic!("{path:?} is labeled {system:?}");
-        };
-        assert_eq!(
-            reason.text(),
-            "Unavailable: macOS did not give this value (the program path is not resolved)",
-            "{path:?}"
-        );
-        assert_eq!(protected, no(), "{path:?}");
-    }
+fn without_its_volume_a_program_in_a_system_folder_has_no_label_not_a_guess() {
+    assert_eq!(
+        labels_of(without_volume("/usr/bin/tool")),
+        [
+            Value::Unavailable(Unavailable::MacOsError(
+                "statfs: Permission denied (os error 13)".into()
+            )),
+            no(),
+        ]
+    );
 }
 
 #[test]
@@ -238,16 +265,15 @@ fn without_a_path_the_system_process_label_is_unavailable_not_a_guess() {
 }
 
 #[test]
-fn a_sample_saved_before_the_protected_label_shows_it_as_not_recorded() {
-    let line = br#"{"timestamp":1,"processes":{"available":[{"pid":1,"name":"launchd","user":"root","path":{"available":"/sbin/launchd"}}]}}"#;
+fn a_sample_saved_before_the_labels_shows_them_as_not_recorded() {
+    let line = br#"{"timestamp":1,"processes":{"available":[{"pid":1,"name":"launchd","user":"root","path":{"available":"/sbin/launchd"}},{"pid":900,"name":"firefox","user":"alice","path":{"available":"/Applications/Firefox.app/Contents/MacOS/firefox"}}]}}"#;
     let samples = read_sample_file(&line[..]).unwrap();
     let mut monitor = Monitor::new(FakePlatform::new(samples));
     monitor.take_sample();
 
-    assert_eq!(
-        labels(&monitor, 1),
-        [yes(), Value::Unavailable(Unavailable::NotRecorded)]
-    );
+    let not_recorded = || Value::Unavailable(Unavailable::NotRecorded);
+    assert_eq!(labels(&monitor, 1), [not_recorded(), not_recorded()]);
+    assert_eq!(labels(&monitor, 900), [no(), not_recorded()]);
 }
 
 #[test]

@@ -7,14 +7,14 @@
 //! fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR 0002).
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int};
+use std::ffi::{CString, c_char, c_int};
 use std::io;
 use std::mem::{self, size_of};
 use std::path::Path;
 use std::ptr;
 use std::time::Instant;
 
-use chibechi_core::{Process, Unavailable, Value};
+use chibechi_core::{Process, Unavailable, Value, Volume};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -52,6 +52,7 @@ struct Program {
     short_name: [c_char; libc::MAXCOMLEN],
     name: String,
     path: Value<String>,
+    volume: Value<Volume>,
 }
 
 impl ProcessReader {
@@ -122,6 +123,7 @@ impl ProcessReader {
                 name: program.name.clone(),
                 user: self.user_name(info.pbsi_uid),
                 protected: Value::Available(info.pbsi_uid != self.own_uid),
+                volume: program.volume.clone(),
                 path: program.path.clone(),
                 cpu_percent,
                 memory_bytes,
@@ -172,10 +174,15 @@ impl Program {
             Value::Unavailable(_) => None,
         }
         .unwrap_or_else(|| c_string(&short_name));
+        let volume = match &path {
+            Value::Available(path) => program_volume(path),
+            Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
+        };
         Self {
             short_name,
             name,
             path,
+            volume,
         }
     }
 }
@@ -244,8 +251,7 @@ fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable>
 
 /// The path of the program file that `pid` runs, from the file itself, not
 /// from how the program was started: macOS has already followed symlinks,
-/// `..`, letter case and firmlinks (checked on macOS 27.3). The System
-/// Process label relies on that.
+/// `..`, letter case and firmlinks (checked on macOS 27.3).
 fn executable_path(pid: u32) -> Value<String> {
     let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buffer` has `buffer.len()` writable bytes.
@@ -261,6 +267,43 @@ fn executable_path(pid: u32) -> Value<String> {
     }
     buffer.truncate(length as usize);
     Value::Available(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// Where macOS mounts the Preboot volume. Its cryptexes are grafted into it,
+/// so `statfs` reports this volume for them.
+const PREBOOT: &str = "/System/Volumes/Preboot";
+
+/// The only cryptexes that ship with macOS. Their folder,
+/// `/System/Volumes/Preboot/Cryptexes`, is writable by every user, but
+/// these two are root's and cannot be removed or renamed.
+const CRYPTEXES: [&str; 2] = [
+    "/System/Volumes/Preboot/Cryptexes/OS/",
+    "/System/Volumes/Preboot/Cryptexes/App/",
+];
+
+/// The kind of volume that holds the program file at `path`, which must be
+/// resolved, as [`executable_path`] gives it. The sealed system volume is
+/// the read-only one mounted on `/`; firmlinked folders such as
+/// `/usr/local` are on the data volume (checked on macOS 27.3).
+fn program_volume(path: &str) -> Value<Volume> {
+    let Ok(c_path) = CString::new(path) else {
+        return Value::Unavailable(Unavailable::MacOsError("the path holds a NUL byte".into()));
+    };
+    // SAFETY: all zeros is a valid `statfs` to fill in.
+    let mut info: libc::statfs = unsafe { mem::zeroed() };
+    // SAFETY: `c_path` is a C string and `info` a `statfs` to fill in.
+    if unsafe { libc::statfs(c_path.as_ptr(), &mut info) } != 0 {
+        return Value::Unavailable(os_error("statfs"));
+    }
+    let mounted_on = c_string(&info.f_mntonname);
+    let read_only = info.f_flags & libc::MNT_RDONLY as u32 != 0;
+    Value::Available(if mounted_on == "/" && read_only {
+        Volume::System
+    } else if mounted_on == PREBOOT && CRYPTEXES.iter().any(|cryptex| path.starts_with(cryptex)) {
+        Volume::Cryptex
+    } else {
+        Volume::Other
+    })
 }
 
 /// The PID of every running Process.

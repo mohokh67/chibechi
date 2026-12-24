@@ -11,7 +11,7 @@ mod sample;
 mod settings;
 mod version_check;
 
-pub use labels::without_system_processes;
+pub use labels::{Volume, without_system_processes};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
 };

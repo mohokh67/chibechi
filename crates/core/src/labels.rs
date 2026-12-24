@@ -1,46 +1,53 @@
 //! The System Process label, and the "Hide System Processes" filter. The
 //! Protected Process label comes from the Platform, in `Process::protected`.
 
-use crate::{Process, Unavailable, Value};
+use serde::{Deserialize, Serialize};
 
-/// The folders of the read-only system volume, where the programs that ship
-/// with macOS live.
+use crate::{Process, Value};
+
+/// The kind of volume that holds a program file, as the Platform finds it
+/// from the file system, not from the path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Volume {
+    /// The sealed, read-only system volume that macOS starts from.
+    System,
+    /// A cryptex of macOS: a sealed, read-only part that macOS updates on
+    /// its own, such as Safari and WebKit.
+    Cryptex,
+    /// Any other volume, such as the writable data volume with the user's
+    /// files and Apps. macOS links a few folders under `/System` and `/usr`
+    /// to it, such as `/usr/local` and `/usr/libexec/cups`.
+    Other,
+}
+
+/// The folders where the programs that ship with macOS live.
 const SYSTEM_FOLDERS: [&str; 4] = ["/System/", "/usr/", "/bin/", "/sbin/"];
 
-/// Folders inside [`SYSTEM_FOLDERS`] that are on the writable data volume:
-/// other programs install into `/usr/local`, and `/System/Volumes/Data` is
-/// the data volume itself.
-const DATA_FOLDERS: [&str; 2] = ["/usr/local/", "/System/Volumes/Data/"];
-
 impl Process {
-    /// Whether this is a System Process: its program lives on the read-only
-    /// system volume, under `/System`, `/usr` (but not `/usr/local`), `/bin`
-    /// or `/sbin`. Unavailable when the path is, never a guess.
+    /// Whether this is a System Process: its program lives under `/System`,
+    /// `/usr`, `/bin` or `/sbin`, on the read-only system volume or in a
+    /// cryptex of macOS. The volume decides, because some folders under
+    /// `/System` and `/usr`, such as `/usr/local`, are on the writable data
+    /// volume, where any program could hide.
     ///
-    /// The path must be resolved, as macOS gives it for a running program:
-    /// symlinks, `..` and letter case already followed to the real file. So
-    /// a program started as `/usr/bin/../../Users/alice/tool` is not a System
-    /// Process, and a path with `..` left in it gives no label at all.
+    /// Unavailable when the path is, or when the program is under those
+    /// folders and its volume is unavailable: never a guess.
     pub fn is_system_process(&self) -> Value<bool> {
         let path = match &self.path {
             Value::Available(path) => path,
             Value::Unavailable(reason) => return Value::Unavailable(reason.clone()),
         };
-        if !is_resolved(path) {
-            return Value::Unavailable(Unavailable::MacOsError(
-                "the program path is not resolved".into(),
-            ));
+        if !SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+            return Value::Available(false);
         }
-        let under = |folder: &&str| path.starts_with(folder);
-        Value::Available(SYSTEM_FOLDERS.iter().any(under) && !DATA_FOLDERS.iter().any(under))
+        match &self.volume {
+            Value::Available(volume) => {
+                Value::Available(matches!(volume, Volume::System | Volume::Cryptex))
+            }
+            Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
+        }
     }
-}
-
-/// Whether `path` starts at `/` and has no empty, `.` or `..` parts, as a
-/// resolved path has.
-fn is_resolved(path: &str) -> bool {
-    path.strip_prefix('/')
-        .is_some_and(|rest| rest.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
 /// The Processes that stay shown while "Hide System Processes" is on: every

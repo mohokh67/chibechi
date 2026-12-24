@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Volume;
+
 /// One snapshot of every metric at one moment.
 ///
 /// A Sample file holds Samples as JSON Lines (one Sample per line). Every
@@ -49,6 +51,9 @@ pub struct Process {
     /// one ChiBeChi runs as.
     #[serde(default)]
     pub protected: Value<bool>,
+    /// The kind of volume that holds the program file.
+    #[serde(default)]
+    pub volume: Value<Volume>,
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,
