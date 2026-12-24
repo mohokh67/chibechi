@@ -85,12 +85,11 @@ fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
     h_flex()
         .justify_between()
         .gap_4()
-        .child(
-            h_flex()
-                .gap_1()
-                .child(div().id("name").child(metric.name).tooltip(tooltip.clone()))
-                .child(help(metric)),
-        )
+        .child(explained_name(
+            metric.name,
+            metric.summary,
+            metric.explanation,
+        ))
         .child(
             h_flex()
                 .id("value")
@@ -109,21 +108,39 @@ pub fn plain_words_tooltip(
     move |window, cx| Tooltip::new(text.clone()).max_w(px(320.)).build(window, cx)
 }
 
+/// A metric's or field's `name`, which shows the one-sentence `summary` on
+/// hover, and the "?" button that opens the longer `explanation`.
+pub fn explained_name(
+    name: &'static str,
+    summary: &'static str,
+    explanation: &'static str,
+) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .id("name")
+                .child(name)
+                .tooltip(plain_words_tooltip(summary)),
+        )
+        .child(help(name, explanation))
+}
+
 /// The "?" button, which opens the long plain-words explanation.
-fn help(metric: &Metric) -> impl IntoElement {
+fn help(name: &'static str, explanation: &'static str) -> impl IntoElement {
     Popover::new("help")
         .trigger(
             Button::new("help-button")
                 .ghost()
                 .xsmall()
                 .label("?")
-                .accessibility_label(format!("What {} means", metric.name)),
+                .accessibility_label(format!("What {name} means")),
         )
         .w(px(360.))
         .gap_2()
         .text_sm()
-        .child(div().font_semibold().child(metric.name))
-        .child(metric.explanation)
+        .child(div().font_semibold().child(name))
+        .child(explanation)
 }
 
 fn level_chip(name: &'static str, level: Level) -> impl IntoElement {

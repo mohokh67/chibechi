@@ -5,6 +5,7 @@ mod network_page;
 mod palette;
 mod processes_page;
 mod top_list;
+mod wifi_section;
 
 use gpui::{
     App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
