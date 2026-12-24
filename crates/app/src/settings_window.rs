@@ -5,11 +5,11 @@ use gpui::{
     App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
-use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, v_flex};
+use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
 
 use crate::settings;
 
-/// The settings window: the update rate.
+/// The settings window: the update rate and the version check.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -40,7 +40,7 @@ pub fn open(cx: &mut App) {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(280.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(440.)), cx)),
         is_resizable: false,
         ..Default::default()
     };
@@ -58,7 +58,7 @@ pub fn open(cx: &mut App) {
 
 impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = settings::get(cx).update_rate;
+        let current = settings::get(cx);
 
         v_flex()
             .size_full()
@@ -79,12 +79,36 @@ impl Render for SettingsWindow {
             .child(
                 RadioGroup::vertical("update-rate")
                     .children(UpdateRate::ALL.map(|rate| rate.to_string()))
-                    .selected_index(UpdateRate::ALL.iter().position(|rate| *rate == current))
+                    .selected_index(
+                        UpdateRate::ALL
+                            .iter()
+                            .position(|rate| *rate == current.update_rate),
+                    )
                     .on_change(|index, _, cx| {
                         settings::update(cx, |settings| {
                             settings.update_rate = UpdateRate::ALL[*index];
                         });
                     }),
+            )
+            .child(div().pt_3().font_semibold().child("New versions"))
+            .child(
+                Switch::new("check-for-new-versions")
+                    .label("Check for a new version once a day")
+                    .checked(current.check_for_new_versions)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.check_for_new_versions = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "ChiBeChi asks GitHub once a day if a newer version exists, and shows \
+                         a notice with a link. It never downloads or installs anything, and \
+                         it sends no data about you or your Mac. With this off, ChiBeChi \
+                         makes no network requests.",
+                    ),
             )
     }
 }

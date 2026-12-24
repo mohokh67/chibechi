@@ -1,5 +1,6 @@
-//! Settings through the core API: the update rates on offer and the settings
-//! file that keeps the user's choice between launches.
+//! Settings through the core API: the update rates on offer, the version
+//! check switch and the settings file that keeps the user's choices between
+//! launches.
 
 use std::time::Duration;
 
@@ -34,7 +35,10 @@ fn the_settings_window_offers_0_5_1_2_and_5_seconds() {
 #[test]
 fn a_saved_update_rate_reads_back_unchanged() {
     for update_rate in UpdateRate::ALL {
-        let settings = Settings { update_rate };
+        let settings = Settings {
+            update_rate,
+            ..Settings::default()
+        };
         let mut file = Vec::new();
         write_settings_file(&mut file, &settings).unwrap();
 
@@ -53,4 +57,29 @@ fn a_settings_file_without_an_update_rate_reads_as_1_second() {
 fn a_damaged_settings_file_is_an_error_not_a_guess() {
     assert!(read_settings_file(&b"{\"update_rate\": \"often\"}"[..]).is_err());
     assert!(read_settings_file(&b"not json"[..]).is_err());
+}
+
+#[test]
+fn the_version_check_is_on_by_default() {
+    assert!(Settings::default().check_for_new_versions);
+}
+
+#[test]
+fn a_settings_file_without_the_version_check_reads_as_on() {
+    let settings = read_settings_file(&br#"{"update_rate": "two_seconds"}"#[..]).unwrap();
+
+    assert!(settings.check_for_new_versions);
+    assert_eq!(settings.update_rate, UpdateRate::TwoSeconds);
+}
+
+#[test]
+fn a_version_check_turned_off_stays_off_after_saving() {
+    let settings = Settings {
+        check_for_new_versions: false,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
 }

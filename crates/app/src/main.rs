@@ -4,6 +4,8 @@ mod metric_view;
 mod palette;
 mod settings;
 mod settings_window;
+mod support_folder;
+mod version_check;
 
 use gpui::{
     App, AppContext, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds, WindowOptions,
@@ -19,6 +21,7 @@ fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         gpui_component::init(cx);
         settings::init(cx);
+        version_check::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));

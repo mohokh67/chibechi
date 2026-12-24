@@ -11,11 +11,22 @@ use serde::{Deserialize, Serialize};
 /// A settings file holds them as JSON. Every setting is optional in a file:
 /// a missing one reads as its default, so a file saved by an older version
 /// stays readable when later versions add settings.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
     /// How often ChiBeChi takes a Sample and redraws its window.
     pub update_rate: UpdateRate,
+    /// Whether ChiBeChi asks GitHub Releases once a day for a newer version.
+    pub check_for_new_versions: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            update_rate: UpdateRate::default(),
+            check_for_new_versions: true,
+        }
+    }
 }
 
 /// How often ChiBeChi takes a Sample and redraws its window.
