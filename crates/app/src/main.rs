@@ -1,4 +1,5 @@
 mod cpu_page;
+mod disk_page;
 mod gpu_page;
 mod helper_menu;
 mod main_window;

@@ -27,23 +27,44 @@ pub struct Usage {
     pub threads: Value<f64>,
 }
 
+/// The bytes a Process has read from and written to disk since it started.
+/// Data macOS already held in memory does not count.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DiskTotals {
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+}
+
 /// What the Process `pid` uses, or why macOS did not say.
 pub fn read_usage(pid: u32) -> Result<Usage, Unavailable> {
-    // SAFETY: all zeros is a valid `rusage_info_v0`.
-    let mut usage: libc::rusage_info_v0 = unsafe { mem::zeroed() };
-    // SAFETY: `usage` is a `rusage_info_v0`, as RUSAGE_INFO_V0 expects.
+    read_usage_and_disk(pid).map(|(usage, _)| usage)
+}
+
+/// What the Process `pid` uses and its disk totals, from the same call, or
+/// why macOS did not say. The Helper's reply has no disk totals, so only the
+/// app reads them, for the user's own Processes.
+pub fn read_usage_and_disk(pid: u32) -> Result<(Usage, DiskTotals), Unavailable> {
+    // SAFETY: all zeros is a valid `rusage_info_v2`.
+    let mut usage: libc::rusage_info_v2 = unsafe { mem::zeroed() };
+    // SAFETY: `usage` is a `rusage_info_v2`, as RUSAGE_INFO_V2 expects.
     let result = unsafe {
-        libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V0, (&raw mut usage).cast())
+        libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V2, (&raw mut usage).cast())
     };
     if result != 0 {
         return Err(os_error("proc_pid_rusage"));
     }
-    Ok(Usage {
-        started_at: usage.ri_proc_start_abstime,
-        cpu_ticks: usage.ri_user_time + usage.ri_system_time,
-        footprint_bytes: usage.ri_phys_footprint,
-        threads: thread_count(pid),
-    })
+    Ok((
+        Usage {
+            started_at: usage.ri_proc_start_abstime,
+            cpu_ticks: usage.ri_user_time + usage.ri_system_time,
+            footprint_bytes: usage.ri_phys_footprint,
+            threads: thread_count(pid),
+        },
+        DiskTotals {
+            read_bytes: usage.ri_diskio_bytesread,
+            write_bytes: usage.ri_diskio_byteswritten,
+        },
+    ))
 }
 
 /// The short BSD info (name, user, parent) of the Process `pid`, which macOS

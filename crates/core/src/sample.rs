@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Battery, CpuCluster, Gpu, LoadAverage, Memory, Sensors};
+use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Sensors};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -24,6 +24,9 @@ pub struct Sample {
     /// GPU load, clock speed and power.
     #[serde(default)]
     pub gpu: Gpu,
+    /// Disk read and write speed, the space on each volume and SSD health.
+    #[serde(default)]
+    pub disk: Disk,
     /// Temperatures, fan speeds and power draw.
     #[serde(default)]
     pub sensors: Sensors,
@@ -97,6 +100,13 @@ pub struct Process {
     /// included, and a Process that has not used the GPU reads 0.
     #[serde(default)]
     pub gpu_percent: Value<f64>,
+    /// Bytes read from disk per second since the previous Sample. Data
+    /// macOS already held in memory does not count.
+    #[serde(default)]
+    pub disk_read_bytes_per_second: Value<f64>,
+    /// Bytes written to disk per second since the previous Sample.
+    #[serde(default)]
+    pub disk_write_bytes_per_second: Value<f64>,
     /// How many threads the Process runs.
     #[serde(default)]
     pub threads: Value<f64>,

@@ -3,6 +3,7 @@
 mod actions;
 mod battery;
 mod cpu;
+mod disk;
 mod gpu;
 pub mod helper;
 mod iokit;
@@ -21,6 +22,7 @@ use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
+use self::disk::DiskReader;
 use self::gpu::GpuReader;
 use self::memory::MemoryReader;
 use self::processes::ProcessReader;
@@ -31,6 +33,7 @@ pub struct MacPlatform {
     host: mach_port_t,
     cpu: CpuReader,
     gpu: GpuReader,
+    disk: DiskReader,
     sensors: SensorReader,
     processes: ProcessReader,
     memory: MemoryReader,
@@ -43,6 +46,7 @@ impl MacPlatform {
             host: unsafe { mach_host_self() },
             cpu: CpuReader::new(),
             gpu: GpuReader::new(),
+            disk: DiskReader::new(),
             sensors: SensorReader::new(),
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
@@ -69,6 +73,7 @@ impl Platform for MacPlatform {
             timestamp: Timestamp::from(SystemTime::now()),
             cpu: self.cpu.read(self.host),
             gpu: self.gpu.read(),
+            disk: self.disk.read(),
             sensors: self.sensors.read(),
             battery: battery::read(),
             processes: self.processes.read(),

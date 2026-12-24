@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, BatteryDetail, ClusterKind, CpuDetail, GpuMetric,
-    MemoryMetric, Monitor, Point, Process, ProcessAction, Sensor, Signal, TimeRange, Unavailable,
-    Value, check_action,
+    ActionCheck, ActionError, ActionResult, BatteryDetail, ClusterKind, CpuDetail, DiskMetric,
+    GpuMetric, MemoryMetric, Monitor, Point, Process, ProcessAction, Sensor, Signal, TimeRange,
+    Unavailable, Value, check_action,
 };
 
 #[test]
@@ -220,6 +220,12 @@ fn every_running_process_appears_including_protected_processes() {
     assert!(cpu >= 0.0, "{cpu}%");
     assert!(*own.memory_bytes.available().expect("own memory") > 1_000_000.0);
     assert!(*own.threads.available().expect("own threads") >= 1.0);
+    for value in [
+        &own.disk_read_bytes_per_second,
+        &own.disk_write_bytes_per_second,
+    ] {
+        assert!(*value.available().expect("own disk use is measured") >= 0.0);
+    }
 
     // launchd is a Protected Process: its name, user and path are known, but
     // macOS hides its usage without the Helper.
@@ -233,6 +239,8 @@ fn every_running_process_appears_including_protected_processes() {
     for value in [
         &launchd.cpu_percent,
         &launchd.memory_bytes,
+        &launchd.disk_read_bytes_per_second,
+        &launchd.disk_write_bytes_per_second,
         &launchd.threads,
     ] {
         assert_eq!(value, &Value::Unavailable(Unavailable::NeedsHelper));
@@ -522,4 +530,49 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     );
     drop(child);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn disk_speed_volumes_and_ssd_health_are_read_without_the_helper() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    for metric in DiskMetric::ALL {
+        let points = monitor.disk(metric, TimeRange::Live).unwrap();
+        assert_eq!(
+            points[0].value,
+            Value::Unavailable(Unavailable::NeedsEarlierSample)
+        );
+        let speed = *points[1].value.available().expect("the second Sample");
+        assert!(speed >= 0.0, "{metric:?}: {speed}");
+    }
+
+    // The startup volume is mounted at "/" on every Mac.
+    let volumes = monitor.volumes().unwrap();
+    let startup = volumes
+        .iter()
+        .find(|volume| volume.mount_point == "/")
+        .unwrap_or_else(|| panic!("no startup volume in {volumes:?}"));
+    assert!(!startup.name.is_empty());
+    assert!(startup.free_bytes > 0.0 && startup.free_bytes < startup.total_bytes);
+    let used = *startup.used_percent().available().unwrap();
+    assert!((0.0..=100.0).contains(&used), "{used}%");
+
+    // A virtual Mac, such as a CI runner, may have no SSD that reports its
+    // health.
+    match monitor.ssds() {
+        Ok(ssds) => {
+            for ssd in ssds {
+                assert!(!ssd.name.is_empty());
+                let measured =
+                    |value: &Value<f64>| *value.available().unwrap_or_else(|| panic!("{ssd:?}"));
+                let wear = measured(&ssd.wear_percent);
+                assert!((0.0..=255.0).contains(&wear), "{wear}%");
+                assert!(measured(&ssd.data_written_bytes) > 0.0);
+            }
+        }
+        Err(reason) => assert_eq!(reason, Unavailable::NotReported),
+    }
 }
