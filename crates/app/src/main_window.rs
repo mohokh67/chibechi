@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{ActionRequest, Monitor};
+use chibechi_core::{ActionRequest, Monitor, Process};
 use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
     Window, div, px,
@@ -14,6 +14,7 @@ use gpui_component::{
 use crate::cpu_page;
 use crate::ports_page::PortsPage;
 use crate::process_actions::RunAction;
+use crate::process_detail_page::ProcessDetailPage;
 use crate::processes_page::ProcessesPage;
 
 /// How often ChiBeChi takes a Sample.
@@ -39,14 +40,16 @@ impl Page {
     }
 }
 
-/// The main window: the sidebar and the page it selects.
+/// The main window: the sidebar and the page it selects, or Process Detail
+/// in place of the page while it is open.
 pub struct MainWindow {
     monitor: Monitor<MacPlatform>,
     page: Page,
     processes_page: Entity<ProcessesPage>,
     ports_page: Entity<PortsPage>,
+    process_detail: Entity<ProcessDetailPage>,
     _sampling: Task<()>,
-    _run_actions: [Subscription; 2],
+    _run_actions: [Subscription; 3],
 }
 
 impl MainWindow {
@@ -56,6 +59,7 @@ impl MainWindow {
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
         let ports_page = cx.new(|cx| PortsPage::new(window, cx));
+        let process_detail = cx.new(|_| ProcessDetailPage::new());
 
         let sampling = cx.spawn(async move |this, cx| {
             loop {
@@ -69,6 +73,7 @@ impl MainWindow {
                     if this.page == Page::Ports {
                         this.show_ports(cx);
                     }
+                    this.read_detail(cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -85,6 +90,9 @@ impl MainWindow {
             cx.subscribe(&ports_page, |this, _, RunAction(request), cx| {
                 this.run_action(request, cx);
             }),
+            cx.subscribe(&process_detail, |this, _, RunAction(request), cx| {
+                this.run_action(request, cx);
+            }),
         ];
 
         Self {
@@ -92,6 +100,7 @@ impl MainWindow {
             page: Page::Cpu,
             processes_page,
             ports_page,
+            process_detail,
             _sampling: sampling,
             _run_actions: run_actions,
         }
@@ -103,10 +112,13 @@ impl MainWindow {
             .update(cx, |page, cx| page.show_last_action(Some(report), cx));
         self.ports_page
             .update(cx, |page, cx| page.show_last_action(Some(report), cx));
+        self.process_detail
+            .update(cx, |page, cx| page.show_last_action(Some(report), cx));
     }
 
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.close_detail(cx);
         // Samples read the socket list only while the Ports page shows.
         self.monitor.watch_ports(page == Page::Ports);
         if page == Page::Ports {
@@ -121,6 +133,33 @@ impl MainWindow {
             page.show_last_action(self.monitor.last_action(), cx);
         });
     }
+
+    /// Opens Process Detail of `process` in place of the page.
+    pub fn open_detail(&mut self, process: Process, cx: &mut Context<Self>) {
+        self.process_detail
+            .update(cx, |page, cx| page.open(process, cx));
+        self.read_detail(cx);
+        cx.notify();
+    }
+
+    /// Closes Process Detail, so ChiBeChi stops reading it.
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.process_detail.update(cx, |page, cx| page.close(cx));
+        cx.notify();
+    }
+
+    /// Reads Process Detail of the open Process, and only while one is open:
+    /// the reads cost too much CPU time to do for every Process.
+    fn read_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(process) = self.process_detail.read(cx).process().cloned() else {
+            return;
+        };
+        let detail = self.monitor.process_detail(&process);
+        self.process_detail.update(cx, |page, cx| {
+            page.show(detail, cx);
+            page.show_last_action(self.monitor.last_action(), cx);
+        });
+    }
 }
 
 impl Render for MainWindow {
@@ -130,10 +169,16 @@ impl Render for MainWindow {
                 .active(page == self.page)
                 .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
         }));
-        let body = match self.page {
-            Page::Cpu => cpu_page::render(&self.monitor, SAMPLE_INTERVAL, cx).into_any_element(),
-            Page::Ports => self.ports_page.clone().into_any_element(),
-            Page::Processes => self.processes_page.clone().into_any_element(),
+        let body = if self.process_detail.read(cx).process().is_some() {
+            self.process_detail.clone().into_any_element()
+        } else {
+            match self.page {
+                Page::Cpu => {
+                    cpu_page::render(&self.monitor, SAMPLE_INTERVAL, cx).into_any_element()
+                }
+                Page::Ports => self.ports_page.clone().into_any_element(),
+                Page::Processes => self.processes_page.clone().into_any_element(),
+            }
         };
 
         h_flex()

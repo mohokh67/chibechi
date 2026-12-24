@@ -9,6 +9,7 @@ mod monitor;
 mod platform;
 mod ports;
 mod process;
+mod process_detail;
 mod process_view;
 mod sample;
 
@@ -18,8 +19,9 @@ pub use action::{
 };
 pub use app::{App, Subject, apps};
 pub use metric::{
-    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY,
-    PROCESS_THREADS, TOTAL_CPU, Unit,
+    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_COMPRESSED_MEMORY,
+    PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_MEMORY, PROCESS_PAGE_FAULTS,
+    PROCESS_RESIDENT_MEMORY, PROCESS_THREADS, THREAD_CPU, TOTAL_CPU, Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};
@@ -28,6 +30,9 @@ pub use ports::{
 };
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
+};
+pub use process_detail::{
+    DetailFields, Environment, OpenFile, OpenFileKind, ProcessDetail, ProcessMemory, Thread,
 };
 pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{

@@ -1,6 +1,7 @@
 //! The real Platform: reads metrics from macOS and runs Process Actions.
 
 mod actions;
+mod detail;
 pub mod helper;
 mod processes;
 mod sockets;
@@ -8,7 +9,8 @@ mod sockets;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, Cpu, Platform, ProcessAction, Sample, Timestamp, Unavailable, Value,
+    ActionError, ActionTarget, Cpu, DetailFields, Platform, ProcessAction, Sample, Timestamp,
+    Unavailable, Value,
 };
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_init::mach_host_self;
@@ -16,6 +18,7 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
+use self::detail::DetailReader;
 use self::processes::ProcessReader;
 use self::sockets::SocketReader;
 
@@ -26,6 +29,7 @@ pub struct MacPlatform {
     previous_ticks: Option<CpuTicks>,
     processes: ProcessReader,
     sockets: SocketReader,
+    detail: DetailReader,
 }
 
 impl MacPlatform {
@@ -36,6 +40,7 @@ impl MacPlatform {
             previous_ticks: None,
             processes: ProcessReader::new(),
             sockets: SocketReader::new(),
+            detail: DetailReader::new(),
         }
     }
 
@@ -77,6 +82,10 @@ impl Platform for MacPlatform {
             processes: self.processes.read(),
             sockets: self.sockets.read(),
         }
+    }
+
+    fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
+        self.detail.read(target)
     }
 
     fn run_action(

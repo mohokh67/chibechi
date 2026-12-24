@@ -56,6 +56,12 @@ pub fn live_chart(
         .child(legend(metric, cx))
 }
 
+/// One line with `metric`'s name, "?" button and `value`, for a page that
+/// shows a value without a chart.
+pub fn value_row(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
+    div().id(metric.name).child(header(metric, Some(value)))
+}
+
 /// The name and current value, which show the one-sentence summary on hover,
 /// and the "?" button.
 fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {

@@ -5,6 +5,7 @@ mod metric_view;
 mod palette;
 mod ports_page;
 mod process_actions;
+mod process_detail_page;
 mod processes_page;
 mod top_list;
 
