@@ -25,6 +25,11 @@ pub trait Platform {
     /// [`ActionError::Ended`] in the same cases as
     /// [`run_action`](Platform::run_action).
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError>;
+
+    /// Whether the next Samples read the socket list. Reading it costs CPU
+    /// time, so the UI asks for it only while it shows Ports. A Platform
+    /// that does not need to save that time ignores this.
+    fn watch_sockets(&mut self, _watch: bool) {}
 }
 
 /// A Platform that replays recorded Samples in order, and records every

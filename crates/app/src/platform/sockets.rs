@@ -86,9 +86,10 @@ const UDP: Layout = Layout {
     state: None,
 };
 
-/// Reads the socket list. It keeps its connection to the network
-/// statistics between Samples, so each socket keeps its id.
+/// Reads the socket list while the UI watches it. It keeps its connection
+/// to the network statistics between Samples, so each socket keeps its id.
 pub(super) struct SocketReader {
+    watching: bool,
     /// The connection, or `None` until the next Sample connects again.
     client: Option<Client>,
     /// Nanoseconds per tick of the Mach clock, the unit of open times.
@@ -98,14 +99,28 @@ pub(super) struct SocketReader {
 impl SocketReader {
     pub(super) fn new() -> Self {
         Self {
+            watching: false,
             client: None,
             nanos_per_tick: nanos_per_tick(),
         }
     }
 
+    /// Starts or stops reading the list. Stopping closes the connection, so
+    /// the kernel stops following sockets for ChiBeChi.
+    pub(super) fn watch(&mut self, watch: bool) {
+        self.watching = watch;
+        if !watch {
+            self.client = None;
+        }
+    }
+
     /// Every TCP and UDP socket of the user's own Processes, or why macOS
-    /// gave no list.
+    /// gave no list. Until the UI watches the list, it waits for a later
+    /// Sample.
     pub(super) fn read(&mut self) -> Value<Vec<Socket>> {
+        if !self.watching {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
         let now = SystemTime::now();
         let client = match &mut self.client {
             Some(client) => client,

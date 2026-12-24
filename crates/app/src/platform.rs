@@ -89,6 +89,10 @@ impl Platform for MacPlatform {
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
         actions::quit_app(target)
     }
+
+    fn watch_sockets(&mut self, watch: bool) {
+        self.sockets.watch(watch);
+    }
 }
 
 /// Time all cores together have spent in each CPU state since boot, in

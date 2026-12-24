@@ -1,0 +1,665 @@
+//! The Ports page: the Listening Ports and Connections of the user's own
+//! Processes, who can reach each Listening Port, and Process Actions on the
+//! owner of the selected row. A search for a port number shows its owner at
+//! once.
+
+use std::time::{Duration, SystemTime};
+
+use chibechi_core::{
+    ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, Exposure, ListeningPort,
+    Owner, Ports, Protocol, Subject, Timestamp, Unavailable, Value,
+};
+use gpui::{
+    App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px,
+};
+use gpui_component::{
+    ActiveTheme, Icon, IconName, Selectable, Sizable,
+    button::{Button, ButtonGroup},
+    h_flex,
+    input::{Input, InputEvent, InputState},
+    table::{Column, DataTable, TableDelegate, TableState},
+    tag::Tag,
+    v_flex,
+};
+
+use crate::metric_view::plain_words_tooltip;
+use crate::process_actions::{self, RunAction};
+
+/// What macOS hides from ChiBeChi without the Helper.
+const LIMITED_MODE: &str = "Limited Mode: macOS shows ChiBeChi only the ports of your own \
+    Processes. The ports of Protected Processes need the Helper.";
+
+/// The Ports page. It keeps its view, search and selection while the user is
+/// on other pages.
+pub struct PortsPage {
+    search: Entity<InputState>,
+    table: Entity<TableState<PortsTable>>,
+    /// The newest Process Action the user ran, and its result.
+    last_action: Option<ActionReport>,
+    _search_changed: Subscription,
+    _table_changed: Subscription,
+}
+
+impl EventEmitter<RunAction> for PortsPage {}
+
+impl PortsPage {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("Search by port number, App or Process")
+        });
+        let table = cx.new(|cx| {
+            TableState::new(PortsTable::default(), window, cx)
+                .col_movable(false)
+                .col_selectable(false)
+        });
+        // Each key typed filters the rows at once.
+        let search_changed = cx.subscribe(&search, |this, search, event, cx| {
+            if let InputEvent::Change = event {
+                let text = search.read(cx).value().to_string();
+                this.table.update(cx, |table, cx| {
+                    update_rows(table, cx, |rows| rows.search = text);
+                });
+            }
+        });
+        // The action bar follows the selected row.
+        let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
+        Self {
+            search,
+            table,
+            last_action: None,
+            _search_changed: search_changed,
+            _table_changed: table_changed,
+        }
+    }
+
+    fn set_view(&mut self, view: PortsView, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            update_rows(table, cx, |rows| rows.view = view);
+        });
+    }
+
+    /// Shows the Ports of the newest Sample, or why they are unavailable.
+    pub fn show(&mut self, ports: Result<Ports, Unavailable>, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            update_rows(table, cx, |rows| rows.ports = ports);
+        });
+    }
+
+    /// Shows the result of the newest Process Action.
+    pub fn show_last_action(&mut self, report: Option<&ActionReport>, cx: &mut Context<Self>) {
+        if self.last_action.as_ref() != report {
+            self.last_action = report.cloned();
+            cx.notify();
+        }
+    }
+}
+
+impl Render for PortsPage {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let table = self.table.read(cx);
+        let rows = table.delegate();
+        // Process Actions go to the Process that holds the selected port.
+        let owner = table
+            .selected_row()
+            .and_then(|row| rows.rows.get(row))
+            .and_then(|row| row.owner().process.clone())
+            .map(Subject::Process);
+        let action_bar = process_actions::action_bar(owner.as_ref(), &cx.weak_entity(), cx);
+        let views = ButtonGroup::new("ports-view")
+            .small()
+            .outline()
+            .children(PortsView::ALL.map(|view| {
+                Button::new(view.name())
+                    .label(view.name())
+                    .tooltip(view.summary())
+                    .selected(view == rows.view)
+            }))
+            .on_click(cx.listener(|page, clicked: &Vec<usize>, _, cx| {
+                if let Some(&view) = clicked.first().and_then(|&ix| PortsView::ALL.get(ix)) {
+                    page.set_view(view, cx);
+                }
+            }));
+        let (count, body) = match &rows.ports {
+            Ok(_) => {
+                let name = rows.view.name();
+                let count = if rows.search.trim().is_empty() {
+                    format!("{} {name}", rows.total)
+                } else {
+                    format!("{} of {} {name}", rows.rows.len(), rows.total)
+                };
+                let table = DataTable::new(&self.table)
+                    .stripe(true)
+                    .small()
+                    .accessibility_label(name);
+                (count, table.into_any_element())
+            }
+            Err(Unavailable::NeedsEarlierSample) => (
+                String::new(),
+                div().child("Reading the socket list.").into_any_element(),
+            ),
+            Err(reason) => (String::new(), div().child(reason.text()).into_any_element()),
+        };
+
+        v_flex()
+            .size_full()
+            .p_6()
+            .gap_4()
+            .child(
+                h_flex()
+                    .justify_between()
+                    .gap_4()
+                    .child(div().text_2xl().child("Ports"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(count),
+                    ),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(LIMITED_MODE),
+            )
+            .child(
+                h_flex()
+                    .justify_between()
+                    .items_start()
+                    .gap_4()
+                    .child(
+                        h_flex()
+                            .gap_4()
+                            .child(
+                                Input::new(&self.search)
+                                    .prefix(Icon::new(IconName::Search).small())
+                                    .cleanable(true)
+                                    .w(px(320.)),
+                            )
+                            .child(views),
+                    )
+                    .child(action_bar),
+            )
+            .children(
+                self.last_action
+                    .as_ref()
+                    .map(|report| process_actions::result_line(report, cx)),
+            )
+            .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+/// The two lists of the page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum PortsView {
+    #[default]
+    ListeningPorts,
+    Connections,
+}
+
+impl PortsView {
+    const ALL: [PortsView; 2] = [PortsView::ListeningPorts, PortsView::Connections];
+
+    fn name(self) -> &'static str {
+        match self {
+            PortsView::ListeningPorts => "Listening Ports",
+            PortsView::Connections => "Connections",
+        }
+    }
+
+    fn summary(self) -> &'static str {
+        match self {
+            PortsView::ListeningPorts => {
+                "The ports on this Mac where a Process waits for others to connect."
+            }
+            PortsView::Connections => {
+                "The open links between a Process on this Mac and an address somewhere else."
+            }
+        }
+    }
+
+    fn columns(self) -> &'static [PortColumn] {
+        match self {
+            PortsView::ListeningPorts => &[
+                PortColumn::Port,
+                PortColumn::Protocol,
+                PortColumn::Address,
+                PortColumn::Exposure,
+                PortColumn::State,
+                PortColumn::App,
+                PortColumn::Process,
+                PortColumn::Pid,
+            ],
+            PortsView::Connections => &[
+                PortColumn::LocalPort,
+                PortColumn::Protocol,
+                PortColumn::RemoteAddress,
+                PortColumn::State,
+                PortColumn::BytesIn,
+                PortColumn::BytesOut,
+                PortColumn::OpenSince,
+                PortColumn::App,
+                PortColumn::Process,
+                PortColumn::Pid,
+            ],
+        }
+    }
+}
+
+/// A column of either list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PortColumn {
+    Port,
+    LocalPort,
+    Protocol,
+    Address,
+    RemoteAddress,
+    Exposure,
+    State,
+    BytesIn,
+    BytesOut,
+    OpenSince,
+    App,
+    Process,
+    Pid,
+}
+
+impl PortColumn {
+    fn name(self) -> &'static str {
+        match self {
+            PortColumn::Port => "Port",
+            PortColumn::LocalPort => "Local port",
+            PortColumn::Protocol => "Protocol",
+            PortColumn::Address => "Address",
+            PortColumn::RemoteAddress => "Remote address",
+            PortColumn::Exposure => "Exposure",
+            PortColumn::State => "State",
+            PortColumn::BytesIn => CONNECTION_BYTES_IN.name,
+            PortColumn::BytesOut => CONNECTION_BYTES_OUT.name,
+            PortColumn::OpenSince => "Open since",
+            PortColumn::App => "App",
+            PortColumn::Process => "Process",
+            PortColumn::Pid => "PID",
+        }
+    }
+
+    /// One plain-words sentence, shown when the user hovers the header.
+    fn summary(self) -> &'static str {
+        match self {
+            PortColumn::Port => "The port number on this Mac where the Process waits.",
+            PortColumn::LocalPort => "The port number this Connection uses on this Mac.",
+            PortColumn::Protocol => {
+                "TCP, which sets up a connection before it sends data, or UDP, which sends each \
+                 message on its own. Each runs over IPv4 or IPv6."
+            }
+            PortColumn::Address => {
+                "The address on this Mac where the port listens. Every address means every \
+                 network the Mac is on."
+            }
+            PortColumn::RemoteAddress => {
+                "The address and port at the other end, as numbers. ChiBeChi does not look up \
+                 their names."
+            }
+            PortColumn::Exposure => "Who can reach the port: only this Mac, or the network too.",
+            PortColumn::State => "What the port or Connection does now.",
+            PortColumn::BytesIn => CONNECTION_BYTES_IN.summary,
+            PortColumn::BytesOut => CONNECTION_BYTES_OUT.summary,
+            PortColumn::OpenSince => "How long ago the Connection opened.",
+            PortColumn::App => "The App of the Process that holds the port.",
+            PortColumn::Process => "The Process that holds the port.",
+            PortColumn::Pid => "The Process ID of the Process that holds the port.",
+        }
+    }
+
+    fn width(self) -> f32 {
+        match self {
+            PortColumn::Port | PortColumn::Pid => 70.,
+            PortColumn::LocalPort | PortColumn::BytesIn | PortColumn::BytesOut => 90.,
+            PortColumn::Protocol | PortColumn::State | PortColumn::OpenSince => 110.,
+            PortColumn::Exposure => 130.,
+            PortColumn::Address | PortColumn::App | PortColumn::Process => 180.,
+            PortColumn::RemoteAddress => 240.,
+        }
+    }
+
+    fn numeric(self) -> bool {
+        matches!(
+            self,
+            PortColumn::Port
+                | PortColumn::LocalPort
+                | PortColumn::BytesIn
+                | PortColumn::BytesOut
+                | PortColumn::Pid
+        )
+    }
+}
+
+/// The rows of the table and how they are searched.
+struct PortsTable {
+    /// The Ports of the newest Sample, or why they are unavailable.
+    ports: Result<Ports, Unavailable>,
+    view: PortsView,
+    search: String,
+    /// The rows of the view that match the search, in the core's order.
+    rows: Vec<Row>,
+    /// How many rows the view has without the search.
+    total: usize,
+}
+
+impl Default for PortsTable {
+    fn default() -> Self {
+        Self {
+            ports: Err(Unavailable::NeedsEarlierSample),
+            view: PortsView::default(),
+            search: String::new(),
+            rows: Vec::new(),
+            total: 0,
+        }
+    }
+}
+
+/// One row: a Listening Port or a Connection.
+enum Row {
+    Listening(ListeningPort),
+    Connection(Connection),
+}
+
+impl Row {
+    /// The socket's id, which stays the same while it is open.
+    fn id(&self) -> u64 {
+        match self {
+            Row::Listening(port) => port.id,
+            Row::Connection(connection) => connection.id,
+        }
+    }
+
+    fn owner(&self) -> &Owner {
+        match self {
+            Row::Listening(port) => &port.owner,
+            Row::Connection(connection) => &connection.owner,
+        }
+    }
+
+    fn protocol(&self) -> Protocol {
+        match self {
+            Row::Listening(port) => port.protocol,
+            Row::Connection(connection) => connection.protocol,
+        }
+    }
+
+    fn is_open_to_network(&self) -> bool {
+        matches!(self, Row::Listening(port) if port.exposure == Exposure::OpenToNetwork)
+    }
+
+    /// What `column` shows for the row.
+    fn cell(&self, column: PortColumn) -> Cell {
+        let owner = self.owner();
+        match (column, self) {
+            (PortColumn::Port, Row::Listening(port)) => Cell::Text(port.port.to_string()),
+            (PortColumn::LocalPort, Row::Connection(connection)) => {
+                Cell::Text(connection.local_port.to_string())
+            }
+            (PortColumn::Protocol, Row::Listening(port)) => {
+                Cell::Text(protocol_text(port.protocol, port.address.is_ipv4()))
+            }
+            (PortColumn::Protocol, Row::Connection(connection)) => Cell::Text(protocol_text(
+                connection.protocol,
+                connection.remote.is_ipv4(),
+            )),
+            (PortColumn::Address, Row::Listening(port)) if port.address.is_unspecified() => {
+                Cell::Text(String::from("Every address"))
+            }
+            (PortColumn::Address, Row::Listening(port)) => Cell::Text(port.address.to_string()),
+            (PortColumn::RemoteAddress, Row::Connection(connection)) => {
+                Cell::Text(connection.remote.to_string())
+            }
+            (PortColumn::Exposure, Row::Listening(port)) => Cell::Exposure(port.exposure),
+            (PortColumn::State, Row::Listening(port)) => Cell::Text(port.state().into()),
+            (PortColumn::State, Row::Connection(connection)) => {
+                Cell::Text(connection.state().into())
+            }
+            (PortColumn::BytesIn, Row::Connection(connection)) => metric_cell(
+                CONNECTION_BYTES_IN.format(&connection.bytes_in),
+                &connection.bytes_in,
+            ),
+            (PortColumn::BytesOut, Row::Connection(connection)) => metric_cell(
+                CONNECTION_BYTES_OUT.format(&connection.bytes_out),
+                &connection.bytes_out,
+            ),
+            (PortColumn::OpenSince, Row::Connection(connection)) => match &connection.open_since {
+                Value::Available(opened) => Cell::Text(age(*opened)),
+                Value::Unavailable(reason) => Cell::Unavailable(reason.clone()),
+            },
+            (PortColumn::App, _) => match &owner.app {
+                Some(app) => Cell::Text(app.name.clone()),
+                None => Cell::Muted(String::from("No App")),
+            },
+            (PortColumn::Process, _) => match &owner.process {
+                Some(process) => Cell::Text(process.name.clone()),
+                None => Cell::Muted(String::from("Ended")),
+            },
+            (PortColumn::Pid, _) => Cell::Text(owner.pid.to_string()),
+            // A column of the other list.
+            _ => Cell::Muted(String::new()),
+        }
+    }
+}
+
+/// What one cell shows.
+enum Cell {
+    Text(String),
+    /// Text in a softer color, for an owner the row does not have.
+    Muted(String),
+    Unavailable(Unavailable),
+    Exposure(Exposure),
+}
+
+impl Cell {
+    /// The cell as a screen reader reads it.
+    fn label(&self) -> String {
+        match self {
+            Cell::Text(text) | Cell::Muted(text) => text.clone(),
+            Cell::Unavailable(reason) => reason.text(),
+            Cell::Exposure(exposure) => exposure.name().into(),
+        }
+    }
+}
+
+fn metric_cell(text: String, value: &Value<f64>) -> Cell {
+    match value {
+        Value::Available(_) => Cell::Text(text),
+        Value::Unavailable(reason) => Cell::Unavailable(reason.clone()),
+    }
+}
+
+/// "TCP, IPv4" or "UDP, IPv6".
+fn protocol_text(protocol: Protocol, ipv4: bool) -> String {
+    format!(
+        "{}, {}",
+        protocol.name(),
+        if ipv4 { "IPv4" } else { "IPv6" }
+    )
+}
+
+/// How long ago `opened` was: "12 s ago", "5 min ago", "3 h 20 min ago",
+/// "2 days ago".
+fn age(opened: Timestamp) -> String {
+    let age = SystemTime::now()
+        .duration_since(SystemTime::from(opened))
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let (days, hours, minutes) = (age / 86_400, age / 3_600 % 24, age / 60 % 60);
+    match age {
+        0..60 => format!("{age} s ago"),
+        60..3_600 => format!("{minutes} min ago"),
+        3_600..86_400 => format!("{} h {minutes} min ago", age / 3_600),
+        _ if days == 1 => format!("1 day {hours} h ago"),
+        _ => format!("{days} days ago"),
+    }
+}
+
+/// Changes what the table shows with `change`, then keeps the selection on
+/// the same socket, wherever its row moves, while it is still shown. The
+/// action bar acts on the owner of the selection, so a row of another
+/// socket is never selected in its place.
+fn update_rows(
+    table: &mut TableState<PortsTable>,
+    cx: &mut Context<TableState<PortsTable>>,
+    change: impl FnOnce(&mut PortsTable),
+) {
+    let rows = &table.delegate().rows;
+    let selected = table
+        .selected_row()
+        .and_then(|row| rows.get(row))
+        .map(Row::id);
+    let view = table.delegate().view;
+
+    let delegate = table.delegate_mut();
+    change(delegate);
+    let (rows, total) = match &delegate.ports {
+        Ok(ports) => match delegate.view {
+            PortsView::ListeningPorts => (
+                ports
+                    .listening_ports
+                    .iter()
+                    .filter(|port| port.matches(&delegate.search))
+                    .cloned()
+                    .map(Row::Listening)
+                    .collect(),
+                ports.listening_ports.len(),
+            ),
+            PortsView::Connections => (
+                ports
+                    .connections
+                    .iter()
+                    .filter(|connection| connection.matches(&delegate.search))
+                    .cloned()
+                    .map(Row::Connection)
+                    .collect(),
+                ports.connections.len(),
+            ),
+        },
+        Err(_) => (Vec::new(), 0),
+    };
+    delegate.rows = rows;
+    delegate.total = total;
+    let same_view = delegate.view == view;
+    if !same_view {
+        // The other list has other columns.
+        table.refresh(cx);
+    }
+
+    if let Some(selected) = selected {
+        match table
+            .delegate()
+            .rows
+            .iter()
+            .position(|row| same_view && row.id() == selected)
+        {
+            Some(row) => table.set_selected_row(row, cx),
+            None => table.clear_selection(cx),
+        }
+    }
+    cx.notify();
+}
+
+impl TableDelegate for PortsTable {
+    fn columns_count(&self, _: &App) -> usize {
+        self.view.columns().len()
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, col_ix: usize, _: &App) -> Column {
+        let column = self.view.columns()[col_ix];
+        Column::new(column.name(), column.name())
+            .width(px(column.width()))
+            .when(column.numeric(), Column::text_right)
+    }
+
+    fn render_th(
+        &mut self,
+        col_ix: usize,
+        _: &mut Window,
+        _: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let column = self.view.columns()[col_ix];
+        div()
+            .id(("column-name", col_ix))
+            .w_full()
+            .truncate()
+            .child(column.name())
+            .tooltip(plain_words_tooltip(column.summary()))
+    }
+
+    /// A Listening Port open to the network stands out.
+    fn render_tr(
+        &mut self,
+        row_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> Stateful<Div> {
+        let open = self.rows.get(row_ix).is_some_and(Row::is_open_to_network);
+        div()
+            .id(("row", row_ix))
+            .when(open, |row| row.bg(cx.theme().warning.opacity(0.12)))
+    }
+
+    fn render_td(
+        &mut self,
+        row_ix: usize,
+        col_ix: usize,
+        _: &mut Window,
+        cx: &mut Context<TableState<Self>>,
+    ) -> impl IntoElement {
+        let Some(row) = self.rows.get(row_ix) else {
+            return div().into_any_element();
+        };
+        let column = self.view.columns()[col_ix];
+        match row.cell(column) {
+            Cell::Exposure(exposure) => div()
+                .id(("exposure", row_ix))
+                .child(
+                    match exposure {
+                        Exposure::OpenToNetwork => Tag::warning(),
+                        Exposure::ThisMacOnly => Tag::secondary(),
+                    }
+                    .xsmall()
+                    .child(exposure.name()),
+                )
+                .tooltip(plain_words_tooltip(exposure.summary()))
+                .into_any_element(),
+            Cell::Text(text) => match (column, row.protocol()) {
+                (PortColumn::State, Protocol::Tcp(state)) => div()
+                    .id(("state", row_ix))
+                    .truncate()
+                    .child(text)
+                    .tooltip(plain_words_tooltip(state.summary()))
+                    .into_any_element(),
+                _ => div().truncate().child(text).into_any_element(),
+            },
+            Cell::Muted(text) => div()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element(),
+            // Too long for a cell: the reason is in the tooltip.
+            Cell::Unavailable(reason) => div()
+                .id(("unavailable", col_ix))
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child("Unavailable")
+                .tooltip(plain_words_tooltip(reason.text()))
+                .into_any_element(),
+        }
+    }
+
+    fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
+        let row = self.rows.get(row_ix)?;
+        Some(row.cell(self.view.columns()[col_ix]).label().into())
+    }
+}

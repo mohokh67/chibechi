@@ -472,8 +472,9 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// The Ports of a new Sample.
+/// The Ports of a new Sample that reads the socket list.
 fn ports_now(monitor: &mut Monitor<MacPlatform>) -> Ports {
+    monitor.watch_ports(true);
     monitor.take_sample();
     monitor.ports().expect("macOS gives the socket list")
 }
@@ -492,6 +493,9 @@ fn a_loopback_listener_is_open_to_this_mac_only_and_a_wildcard_one_to_the_networ
     let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
     let wildcard = TcpListener::bind("0.0.0.0:0").unwrap();
     let mut monitor = Monitor::new(MacPlatform::new());
+    // Until the UI shows Ports, Samples skip the socket list.
+    monitor.take_sample();
+    assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
     let ports = ports_now(&mut monitor);
     let own = std::process::id();
 

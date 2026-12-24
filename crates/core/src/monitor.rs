@@ -133,6 +133,13 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
+    /// Whether the next Samples read the socket list for [`Monitor::ports`].
+    /// The UI turns it on only while it shows Ports, because reading the
+    /// list costs CPU time.
+    pub fn watch_ports(&mut self, watch: bool) {
+        self.platform.watch_sockets(watch);
+    }
+
     /// Runs the Process Action of `request`, because the user clicked it (and
     /// confirmed it, when [`check_action`](crate::check_action) asked for
     /// that). Returns its result, which [`Monitor::last_action`] keeps.
