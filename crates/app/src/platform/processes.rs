@@ -1,10 +1,12 @@
-//! Reads every running Process from macOS with libproc.
+//! Reads every running Process from macOS with libproc, and its GPU use from
+//! the IORegistry.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
-//! short BSD info (name, user, parent) and the executable path for every
-//! Process; resource usage and task info (CPU time, memory, threads) only
-//! for the user's own Processes. For a Process of another user those calls
-//! fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR 0002).
+//! short BSD info (name, user, parent), the executable path and GPU use for
+//! every Process; resource usage and task info (CPU time, memory, threads)
+//! only for the user's own Processes. For a Process of another user those
+//! calls fail with EPERM, which ChiBeChi reports as "needs the Helper" (ADR
+//! 0002).
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int};
@@ -18,10 +20,13 @@ use chibechi_core::{Process, Unavailable, Value};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
+use super::gpu::GpuTimeReader;
+
 /// Reads every running Process. Between Samples it keeps each Process's CPU
 /// time, to measure CPU use since then, and the program names and user names
 /// it already looked up.
 pub(super) struct ProcessReader {
+    gpu_times: GpuTimeReader,
     /// Nanoseconds per tick of the Mach clock, the unit of CPU times (125/3
     /// on Apple Silicon, so ticks are not nanoseconds).
     nanos_per_tick: Result<f64, Unavailable>,
@@ -64,6 +69,7 @@ impl ProcessReader {
             )))
         };
         Self {
+            gpu_times: GpuTimeReader::new(),
             nanos_per_tick,
             previous: None,
             programs: HashMap::new(),
@@ -81,6 +87,7 @@ impl ProcessReader {
             }
         };
         let now = Instant::now();
+        let gpu_times = self.gpu_times.read();
         let mut cpu_times = HashMap::with_capacity(pids.len());
         let mut programs = HashMap::with_capacity(pids.len());
         let mut processes = Vec::with_capacity(pids.len());
@@ -119,6 +126,7 @@ impl ProcessReader {
                 path: program.path.clone(),
                 cpu_percent,
                 memory_bytes,
+                gpu_percent: gpu_times.percent(pid),
                 threads,
             });
             programs.insert(pid, program);

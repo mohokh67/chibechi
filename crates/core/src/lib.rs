@@ -2,14 +2,17 @@
 //! UI shows. It has no UI and never calls macOS directly: everything from
 //! macOS comes in through a [`Platform`].
 
+mod gpu;
 mod metric;
 mod monitor;
 mod platform;
 mod process;
 mod sample;
 
+pub use gpu::{Gpu, GpuMetric};
 pub use metric::{
-    Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
+    Level, Levels, Metric, PROCESS_CPU, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU,
+    Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use platform::{FakePlatform, Platform};

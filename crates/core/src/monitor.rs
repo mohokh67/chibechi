@@ -102,7 +102,8 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    fn series(
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

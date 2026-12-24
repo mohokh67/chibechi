@@ -67,6 +67,20 @@ pub const PROCESS_MEMORY: Metric = Metric {
     levels: None,
 };
 
+/// How much GPU time one Process used.
+pub const PROCESS_GPU: Metric = Metric {
+    name: "GPU",
+    summary: "How much of the GPU's time this Process used in the last moment, where 100% is the \
+        whole GPU busy all the time.",
+    explanation: "The GPU (graphics processor) draws the screen and runs games, video effects and \
+        machine learning. This number is how much of the GPU's time the work of this Process \
+        took since the last Sample. Most Processes use none. Apps that draw a lot, such as \
+        games, video editors and web browsers that play video, use the most. macOS gives this \
+        number for every Process, Protected Processes included, so it needs no Helper.",
+    unit: Unit::Percent,
+    levels: None,
+};
+
 /// How many threads one Process runs.
 pub const PROCESS_THREADS: Metric = Metric {
     name: "Threads",
@@ -170,6 +184,12 @@ pub enum Unit {
     MemorySize,
     /// A whole number, with thousands separators: "1,234".
     Count,
+    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
+    /// to `full_scale` watts.
+    Watts { full_scale: u16 },
+    /// A clock speed in megahertz with no decimals, like powermetrics:
+    /// "1,398 MHz". A chart of it goes from 0 to `full_scale` MHz.
+    Megahertz { full_scale: u16 },
 }
 
 impl Unit {
@@ -178,6 +198,8 @@ impl Unit {
             Unit::Percent => format!("{value:.1}%"),
             Unit::MemorySize => format_memory_size(value),
             Unit::Count => group_thousands(value.round() as u64),
+            Unit::Watts { .. } => format!("{value:.1} W"),
+            Unit::Megahertz { .. } => format!("{} MHz", group_thousands(value.round() as u64)),
         }
     }
 
@@ -187,6 +209,9 @@ impl Unit {
         match self {
             Unit::Percent => Some(100.0),
             Unit::MemorySize | Unit::Count => None,
+            Unit::Watts { full_scale } | Unit::Megahertz { full_scale } => {
+                Some(f64::from(full_scale))
+            }
         }
     }
 
@@ -195,7 +220,8 @@ impl Unit {
     pub fn format_scale(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.0}%"),
-            Unit::MemorySize | Unit::Count => self.format(value),
+            Unit::Watts { .. } => format!("{value:.0} W"),
+            Unit::MemorySize | Unit::Count | Unit::Megahertz { .. } => self.format(value),
         }
     }
 }
