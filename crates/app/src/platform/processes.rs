@@ -1,4 +1,5 @@
-//! Reads every running Process from macOS with libproc.
+//! Reads every running Process from macOS with libproc, and its network use
+//! from NetworkStatistics.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent) and the executable path for every
@@ -18,6 +19,8 @@ use chibechi_core::{Process, Unavailable, Value};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
+use super::network::TrafficReader;
+
 /// Reads every running Process. Between Samples it keeps each Process's CPU
 /// time, to measure CPU use since then, and the program names and user names
 /// it already looked up.
@@ -32,6 +35,8 @@ pub(super) struct ProcessReader {
     programs: HashMap<u32, Program>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// What each Process moves over the network.
+    traffic: TrafficReader,
 }
 
 /// One Process: its PID and when it started, in Mach ticks. A PID alone can
@@ -68,6 +73,7 @@ impl ProcessReader {
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
+            traffic: TrafficReader::new(),
         }
     }
 
@@ -81,6 +87,7 @@ impl ProcessReader {
             }
         };
         let now = Instant::now();
+        let traffic = self.traffic.read();
         let mut cpu_times = HashMap::with_capacity(pids.len());
         let mut programs = HashMap::with_capacity(pids.len());
         let mut processes = Vec::with_capacity(pids.len());
@@ -112,6 +119,7 @@ impl ProcessReader {
                     Value::Unavailable(reason),
                 ),
             };
+            let (download, upload) = traffic.speeds(pid, info.pbsi_uid);
             processes.push(Process {
                 pid,
                 name: program.name.clone(),
@@ -120,6 +128,8 @@ impl ProcessReader {
                 cpu_percent,
                 memory_bytes,
                 threads,
+                download_bytes_per_second: download,
+                upload_bytes_per_second: upload,
             });
             programs.insert(pid, program);
         }

@@ -2,13 +2,13 @@
 //! plain-words tooltip, a "?" button that opens the longer explanation, the
 //! current value and Level, and a live chart with Level bands and a legend.
 //! A page shows a new metric by defining it in the core and passing it to
-//! [`live_chart`].
+//! [`live_chart`] or [`value_card`].
 
 use std::time::Duration;
 
 use chibechi_core::{LIVE_SPAN, Level, Levels, Metric, Point, Value};
 use gpui::{
-    AnyView, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use gpui_component::{
@@ -44,6 +44,23 @@ pub fn live_chart(
 ) -> impl IntoElement {
     let current = points.last().map(|point| point.value.clone());
 
+    card(metric, cx)
+        .child(header(metric, current.as_ref()))
+        .child(chart(metric, points, sample_interval, cx))
+        .child(legend(metric, cx))
+}
+
+/// A card with `metric`'s name, current value and Level, and its legend, for
+/// a value shown without a chart.
+pub fn value_card(metric: &Metric, current: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
+    card(metric, cx)
+        .child(header(metric, current))
+        .child(legend(metric, cx))
+}
+
+/// The bordered box of a metric's card, keyed by the metric's name so several
+/// cards fit on one page.
+fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
     v_flex()
         .id(metric.name)
         .gap_3()
@@ -51,9 +68,6 @@ pub fn live_chart(
         .border_1()
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
-        .child(header(metric, current.as_ref()))
-        .child(chart(metric, points, sample_interval, cx))
-        .child(legend(metric, cx))
 }
 
 /// The name and current value, which show the one-sentence summary on hover,
