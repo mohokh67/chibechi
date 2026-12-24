@@ -1,6 +1,7 @@
 //! The real Platform: reads metrics from macOS and runs Process Actions.
 
 mod actions;
+pub mod helper;
 mod processes;
 
 use std::time::SystemTime;
