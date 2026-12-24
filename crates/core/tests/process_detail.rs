@@ -527,8 +527,8 @@ fn control_characters_on_the_command_line_show_as_escapes() {
     );
     // A mark that turns the text around would hide what follows it.
     assert_eq!(
-        command_line_text(&["program", "safe\u{202e}txt.exe"]),
-        r"program $'safe\xe2\x80\xaetxt.exe'"
+        command_line_text(&["program", "safe\u{202e}txt.exe", "a\u{61c}b"]),
+        r"program $'safe\xe2\x80\xaetxt.exe' $'a\xd8\x9cb'"
     );
     assert_eq!(
         command_line_text(&["program", "'\u{7}\\"]),
