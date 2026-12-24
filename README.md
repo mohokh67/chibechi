@@ -8,9 +8,9 @@ Below the chart, the CPU page lists the 5 Processes that use the most CPU. The P
 
 ## The Helper
 
-The Helper is an optional part of ChiBeChi that reads the hidden data of Protected Processes as root. It is a launch daemon inside ChiBeChi.app. Click Install Helper in the ChiBeChi menu, then allow ChiBeChi under Allow in the Background in System Settings (macOS asks for an admin password). ChiBeChi then shows CPU, memory and threads for every Process. Click Uninstall Helper to remove it, and ChiBeChi goes back to Limited Mode.
+The Helper is an optional part of ChiBeChi that reads the hidden data of Protected Processes as root, and runs Process Actions on them. It is a launch daemon inside ChiBeChi.app. Click Install Helper in the ChiBeChi menu, then allow ChiBeChi under Allow in the Background in System Settings (macOS asks for an admin password). ChiBeChi then shows CPU, memory and threads for every Process. Click Uninstall Helper to remove it, and ChiBeChi goes back to Limited Mode.
 
-The Helper only reads Process data. It answers only a copy of ChiBeChi signed with ChiBeChi's Team ID and bundle identifier, and the app talks only to a Helper signed the same way. It has no UI, no network access and writes no files, and it runs only while ChiBeChi runs.
+The Helper does two jobs only: it reads Process data, and it runs the five Process Actions (Quit, Force Kill, Suspend, Resume and Send Signal). It runs a Process Action only when the user of ChiBeChi is an admin, never on `kernel_task` or `launchd`, and only on exactly the Process the user picked. It answers only a copy of ChiBeChi signed with ChiBeChi's Team ID and bundle identifier, and the app talks only to a Helper signed the same way. It has no UI, no network access and writes no files, and it runs only while ChiBeChi runs.
 
 A copy built with plain `cargo` has no Team ID, so it never uses the Helper. To build a signed ChiBeChi.app with the Helper inside, use your own Apple Developer Team ID and signing identity:
 
@@ -24,7 +24,7 @@ See `docs/release-checklist.md` for the checks to do before a release.
 
 The Processes page groups Processes by App by default: one row per App (such as "Google Chrome") with the totals of its Processes, which opens to show its helpers and XPC services. Click the arrow or double-click the row to open it. An App is the one macOS holds responsible for a Process, or else the `.app` bundle its program is in; a Process with neither has a row of its own. The Tree view shows each Process under the Process that started it, and the Flat view lists every Process on its own. The page keeps the chosen view while ChiBeChi runs. The search box also finds an App by name. A Process Action on an App goes to every Process of the App, except Quit, which asks the App to quit the same way Cmd-Q does.
 
-Select a Process to Quit, Force Kill, Suspend or Resume it, or to send it any Unix signal from the Send Signal menu. ChiBeChi asks before every Force Kill, and blocks every Process Action on `kernel_task` and `launchd`, because stopping them would crash the Mac. A line above the table shows the result: done, refused (a Process that is still running after Quit) or failed with the reason. Suspended Processes are tagged in the table. Without the Helper, macOS lets ChiBeChi act only on your own Processes.
+Select a Process to Quit, Force Kill, Suspend or Resume it, or to send it any Unix signal from the Send Signal menu. ChiBeChi asks before every Force Kill, and blocks every Process Action on `kernel_task` and `launchd`, because stopping them would crash the Mac. A line above the table shows the result: done, refused (a Process that is still running after Quit) or failed with the reason. Suspended Processes are tagged in the table. A Process Action on a Protected Process goes through the Helper, with no password prompt, after a confirmation that says which user the Process runs as (for an App, it names each Protected Process the action reaches). Without the Helper, macOS lets ChiBeChi act only on your own Processes: an action on a Protected Process sends nothing, says it needs the Helper and offers to install it.
 
 ## Requirements
 
