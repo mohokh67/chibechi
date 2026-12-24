@@ -141,7 +141,7 @@ pub fn read_detail(pid: u32) -> Detail {
 }
 
 /// The arguments and the environment the Process started with.
-fn command_line(pid: u32, full_rights: bool) -> (Value<Vec<String>>, Value<Vec<String>>) {
+fn command_line(pid: u32, full_rights: bool) -> (Strings, Strings) {
     let parsed = procargs(pid, full_rights).and_then(|buffer| {
         parse_procargs(&buffer)
             .ok_or_else(|| Unavailable::MacOsError("KERN_PROCARGS2 gave no arguments".into()))

@@ -725,8 +725,6 @@ fn network(network: &Value<Ports>, cx: &App) -> AnyElement {
                 .into_any_element();
         }
     };
-    let listening = ports.listening_ports.iter().cloned().map(Row::Listening);
-    let connections = ports.connections.iter().cloned().map(Row::Connection);
     v_flex()
         .size_full()
         .gap_4()
@@ -734,14 +732,24 @@ fn network(network: &Value<Ports>, cx: &App) -> AnyElement {
             "Listening Ports",
             "This Process waits for no connections.",
             LISTENING_COLUMNS,
-            listening.collect(),
+            ports
+                .listening_ports
+                .iter()
+                .cloned()
+                .map(Row::Listening)
+                .collect(),
             cx,
         ))
         .child(port_list(
             "Connections",
             "This Process has no open Connections.",
             CONNECTION_COLUMNS,
-            connections.collect(),
+            ports
+                .connections
+                .iter()
+                .cloned()
+                .map(Row::Connection)
+                .collect(),
             cx,
         ))
         .into_any_element()
