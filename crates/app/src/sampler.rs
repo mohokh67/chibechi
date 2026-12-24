@@ -33,6 +33,7 @@ struct Sampler {
     update_rate: UpdateRate,
     _sampling: Task<()>,
     _settings_changed: Subscription,
+    _quitting: Subscription,
 }
 
 struct CurrentSampler(Entity<Sampler>);
@@ -68,6 +69,20 @@ impl Sampler {
             monitor,
             update_rate,
             _settings_changed: settings::observe(cx, Self::settings_changed),
+            _quitting: cx.on_app_quit(|this, _| {
+                this.save_minute_in_progress();
+                async {}
+            }),
+        }
+    }
+
+    /// Saves the minute in progress to History when ChiBeChi quits, so that
+    /// minute keeps its average.
+    fn save_minute_in_progress(&self) {
+        if let Some(history) = self.monitor.lock().history_mut()
+            && let Err(error) = history.save_minute_in_progress()
+        {
+            eprintln!("ChiBeChi could not save the last minute to History: {error}");
         }
     }
 

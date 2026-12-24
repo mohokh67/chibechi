@@ -200,6 +200,49 @@ fn every_sample_is_kept_for_24_hours_then_only_its_1_minute_average() {
 }
 
 #[test]
+fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
+    let folder = TempFolder::new("quit");
+    let mut monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(0, cpu(10.0), vec![own_process(100, 40.0, 1e9)]),
+            sample(30, cpu(30.0), vec![own_process(100, 60.0, 1e9)]),
+        ],
+    );
+    // Quit before the minute ends.
+    monitor
+        .history_mut()
+        .unwrap()
+        .save_minute_in_progress()
+        .unwrap();
+    drop(monitor);
+
+    // ChiBeChi runs again a day later, so that minute is past 24 hours.
+    let later = DAY + 2 * MINUTE;
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(later, cpu(5.0), vec![]),
+            sample(later + MINUTE, cpu(5.0), vec![]),
+        ],
+    );
+    let history = history(&monitor);
+
+    assert_eq!(
+        all_total_cpu(history),
+        vec![
+            point(0, cpu(20.0)),
+            point(later, cpu(5.0)),
+            point(later + MINUTE, cpu(5.0)),
+        ]
+    );
+    assert_eq!(
+        history.processes_at(at(0)).unwrap(),
+        vec![own_process(100, 50.0, 1e9)]
+    );
+}
+
+#[test]
 fn one_minute_averages_are_deleted_after_30_days() {
     let folder = TempFolder::new("expiry");
     let later = 30 * DAY + 2 * MINUTE;

@@ -126,6 +126,11 @@ impl<P: Platform> Monitor<P> {
         self.history.as_ref()
     }
 
+    /// The History this Monitor records to, if any, to change it.
+    pub fn history_mut(&mut self) -> Option<&mut History> {
+        self.history.as_mut()
+    }
+
     /// Why the newest Sample could not be recorded to History, if it could not.
     pub fn history_error(&self) -> Option<&HistoryError> {
         self.history_error.as_ref()

@@ -149,6 +149,19 @@ impl History {
         Ok(())
     }
 
+    /// Saves the averages and top Processes of the minute in progress, from
+    /// the Samples it has so far. Call it before ChiBeChi quits, so that
+    /// minute keeps its average after its Samples are deleted.
+    pub fn save_minute_in_progress(&mut self) -> Result<(), HistoryError> {
+        let Some(minute) = self.minute.take() else {
+            return Ok(());
+        };
+        let transaction = self.connection.transaction()?;
+        save_minute(&transaction, minute)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     /// Total CPU load from `from` to `to`, oldest first: every Sample saved
     /// in that time, and before the oldest one, 1-minute averages. A 1-minute
     /// average is timed at the start of its minute.
