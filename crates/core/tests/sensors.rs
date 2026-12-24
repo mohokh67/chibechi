@@ -59,7 +59,8 @@ fn sensor_now(monitor: &Monitor<FakePlatform>, sensor: Sensor) -> (String, Optio
 fn battery_now(monitor: &Monitor<FakePlatform>, detail: BatteryDetail) -> (String, Option<&str>) {
     let metric = detail.metric();
     let value = newest(monitor.battery(detail, TimeRange::Live).unwrap());
-    let level = metric.level(&value).map(|level| metric.levels.name(level));
+    let levels = metric.levels.expect("every battery detail has Levels");
+    let level = metric.level(&value).map(|level| levels.name(level));
     (metric.format(&value), level)
 }
 
@@ -269,11 +270,11 @@ fn battery_charge_gets_worse_as_it_gets_lower() {
     }
     assert_eq!(
         charge.legend(),
-        [
+        Some([
             (Level::Green, String::from("Good: 20% or more")),
             (Level::Yellow, String::from("Low: 10% to 20%")),
             (Level::Red, String::from("Very low: under 10%")),
-        ]
+        ])
     );
 }
 
@@ -294,26 +295,27 @@ fn chip_temperature_turns_warm_at_80_and_hot_at_95_degrees() {
     }
     assert_eq!(
         chip.legend(),
-        [
+        Some([
             (Level::Green, String::from("Normal: under 80°C")),
             (Level::Yellow, String::from("Warm: 80°C to 95°C")),
             (Level::Red, String::from("Hot: 95°C or more")),
-        ]
+        ])
     );
 }
 
 #[test]
 fn power_time_and_count_legends_read_in_their_units() {
+    let legend = |metric: &Metric| metric.legend().expect("the metric has Levels");
     assert_eq!(
-        Sensor::SystemPower.metric().legend()[2].1,
+        legend(Sensor::SystemPower.metric())[2].1,
         "Very heavy: 70 W or more"
     );
     assert_eq!(
-        BatteryDetail::TimeLeft.metric().legend()[2].1,
+        legend(BatteryDetail::TimeLeft.metric())[2].1,
         "Very low: under 0:15"
     );
     assert_eq!(
-        Sensor::FanSpeed(0).metric().legend()[1].1,
+        legend(Sensor::FanSpeed(0).metric())[1].1,
         "Audible: 3,000 rpm to 4,500 rpm"
     );
 }
@@ -338,7 +340,7 @@ fn sensor_units_read_like_macos() {
         };
         assert_eq!(metric.format(&Value::Available(value)), text, "{unit:?}");
     }
-    assert_eq!(Unit::Watts { full_scale: 40 }.full_scale(), 40.0);
+    assert_eq!(Unit::Watts { full_scale: 40 }.full_scale(), Some(40.0));
     assert_eq!(Unit::Watts { full_scale: 40 }.format_scale(20.0), "20 W");
 }
 

@@ -5,7 +5,8 @@ use std::fs::File;
 use std::io::BufReader;
 
 use chibechi_core::{
-    FakePlatform, Level, Monitor, TOTAL_CPU, TimeRange, Unavailable, Unit, Value, read_sample_file,
+    FakePlatform, Level, Metric, Monitor, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU,
+    TimeRange, Unavailable, Unit, Value, read_sample_file,
 };
 
 #[test]
@@ -62,11 +63,11 @@ fn an_unavailable_total_cpu_has_no_level() {
 fn the_total_cpu_legend_names_each_level_and_its_range() {
     assert_eq!(
         TOTAL_CPU.legend(),
-        [
+        Some([
             (Level::Green, String::from("Normal: under 60%")),
             (Level::Yellow, String::from("Busy: 60% to 90%")),
             (Level::Red, String::from("At its limit: 90% or more")),
-        ]
+        ])
     );
 }
 
@@ -95,19 +96,110 @@ fn recorded_total_cpu_points_get_a_level_once_measured() {
 
 #[test]
 fn percent_scale_marks_have_no_decimals() {
-    assert_eq!(Unit::Percent.full_scale(), 100.0);
+    assert_eq!(Unit::Percent.full_scale(), Some(100.0));
     assert_eq!(Unit::Percent.format_scale(0.0), "0%");
     assert_eq!(Unit::Percent.format_scale(75.0), "75%");
     assert_eq!(Unit::Percent.format_scale(100.0), "100%");
 }
 
 #[test]
-fn total_cpu_has_a_one_sentence_summary_and_a_longer_explanation() {
-    let summary = TOTAL_CPU.summary;
-    assert!(summary.ends_with('.'), "{summary}");
-    assert!(
-        !summary.trim_end_matches('.').contains(". "),
-        "the hover tooltip is one sentence: {summary}"
-    );
-    assert!(TOTAL_CPU.explanation.len() > summary.len());
+fn every_metric_has_a_one_sentence_summary_and_a_longer_explanation() {
+    for metric in [TOTAL_CPU, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS] {
+        let summary = metric.summary;
+        assert!(summary.ends_with('.'), "{summary}");
+        assert!(
+            !summary.trim_end_matches('.').contains(". "),
+            "the hover tooltip is one sentence: {summary}"
+        );
+        assert!(metric.explanation.len() > summary.len(), "{}", metric.name);
+    }
+}
+
+#[test]
+fn process_cpu_reads_like_activity_monitor_and_can_pass_100_percent() {
+    for (percent, text) in [(0.0, "0.0%"), (3.25, "3.2%"), (250.0, "250.0%")] {
+        assert_eq!(PROCESS_CPU.format(&Value::Available(percent)), text);
+    }
+}
+
+#[test]
+fn memory_sizes_read_like_activity_monitor() {
+    // Each pair was written by macOS 27.3's ByteCountFormatter in memory style.
+    for (bytes, text) in [
+        (0.0, "Zero KB"),
+        (1.0, "1 byte"),
+        (999.0, "999 bytes"),
+        (1_000.0, "1,000 bytes"),
+        (1_023.0, "1,023 bytes"),
+        (1_024.0, "1 KB"),
+        (1_536.0, "2 KB"),
+        (2_560.0, "3 KB"),
+        (1_000_000.0, "977 KB"),
+        (1_048_063.0, "1,023 KB"),
+        (1_048_064.0, "1 MB"),
+        (1_310_720.0, "1.3 MB"),
+        (12_345_678.0, "11.8 MB"),
+        (104_857_599.0, "100 MB"),
+        (999_500_000.0, "953.2 MB"),
+        (1_072_693_248.0, "1,023 MB"),
+        (1_073_216_512.0, "1,023.5 MB"),
+        (1_073_741_823.0, "1 GB"),
+        (1_100_585_369.0, "1.02 GB"),
+        (1_207_959_552.0, "1.13 GB"),
+        (1_234_567_890.0, "1.15 GB"),
+        (1_283_457_024.0, "1.2 GB"),
+        (34_359_738_368.0, "32 GB"),
+        (1_098_437_885_952.0, "1,023 GB"),
+        (1_649_267_441_664.0, "1.5 TB"),
+        (1_125_899_906_842_624.0, "1 PB"),
+    ] {
+        assert_eq!(
+            PROCESS_MEMORY.format(&Value::Available(bytes)),
+            text,
+            "{bytes} bytes"
+        );
+    }
+}
+
+#[test]
+fn counts_have_thousands_separators() {
+    for (count, text) in [
+        (0.0, "0"),
+        (7.0, "7"),
+        (999.0, "999"),
+        (1_234.0, "1,234"),
+        (1_234_567.0, "1,234,567"),
+    ] {
+        assert_eq!(PROCESS_THREADS.format(&Value::Available(count)), text);
+    }
+}
+
+#[test]
+fn units_without_a_fixed_top_let_a_chart_scale_to_its_data() {
+    assert_eq!(Unit::MemorySize.full_scale(), None);
+    assert_eq!(Unit::Count.full_scale(), None);
+}
+
+#[test]
+fn a_metric_with_no_levels_has_no_level_and_no_legend() {
+    let metrics: [Metric; 3] = [PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS];
+    for metric in metrics {
+        assert_eq!(
+            metric.level(&Value::Available(1_000.0)),
+            None,
+            "{}",
+            metric.name
+        );
+        assert_eq!(metric.legend(), None, "{}", metric.name);
+    }
+}
+
+#[test]
+fn an_unavailable_process_metric_reads_as_unavailable_with_its_reason_not_zero() {
+    for metric in [PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS] {
+        assert_eq!(
+            metric.format(&Value::Unavailable(Unavailable::NeedsHelper)),
+            "Unavailable: needs the Helper"
+        );
+    }
 }

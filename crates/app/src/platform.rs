@@ -3,6 +3,7 @@
 mod battery;
 mod iokit;
 mod ioreport;
+mod processes;
 mod sensors;
 mod smc;
 
@@ -17,12 +18,15 @@ use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
+use self::processes::ProcessReader;
+
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
     host: mach_port_t,
     /// CPU ticks from the previous Sample, to measure load since then.
     previous_ticks: Option<CpuTicks>,
     sensors: SensorReader,
+    processes: ProcessReader,
 }
 
 impl MacPlatform {
@@ -32,6 +36,7 @@ impl MacPlatform {
             host: unsafe { mach_host_self() },
             previous_ticks: None,
             sensors: SensorReader::new(),
+            processes: ProcessReader::new(),
         }
     }
 
@@ -72,6 +77,7 @@ impl Platform for MacPlatform {
             },
             sensors: self.sensors.read(),
             battery: battery::read(),
+            processes: self.processes.read(),
         }
     }
 }

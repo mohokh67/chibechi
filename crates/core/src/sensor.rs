@@ -229,7 +229,7 @@ const CHIP_TEMPERATURE: Metric = Metric {
         the Mac slows the chip down to cool it, so Apps can feel slower. If the chip stays \
         hot while the Mac does little, look for a Process that uses a lot of CPU or GPU.",
     unit: Unit::Celsius,
-    levels: CHIP_LEVELS,
+    levels: Some(CHIP_LEVELS),
 };
 
 /// The hottest CPU performance core.
@@ -241,7 +241,7 @@ const PERFORMANCE_CORES_TEMPERATURE: Metric = Metric {
         when an App works hard and cool down quickly after. Near 100°C the Mac slows them \
         down to cool them.",
     unit: Unit::Celsius,
-    levels: CHIP_LEVELS,
+    levels: Some(CHIP_LEVELS),
 };
 
 /// The hottest CPU efficiency core.
@@ -252,7 +252,7 @@ const EFFICIENCY_CORES_TEMPERATURE: Metric = Metric {
         little energy. This is the hottest efficiency core. They usually stay cooler than \
         the performance cores. Near 100°C the Mac slows them down to cool them.",
     unit: Unit::Celsius,
-    levels: CHIP_LEVELS,
+    levels: Some(CHIP_LEVELS),
 };
 
 /// The hottest point of the GPU.
@@ -263,7 +263,7 @@ const GPU_TEMPERATURE: Metric = Metric {
         It warms up when it works hard. Near 100°C the Mac slows it down to cool it, so \
         games and video Apps can stutter.",
     unit: Unit::Celsius,
-    levels: CHIP_LEVELS,
+    levels: Some(CHIP_LEVELS),
 };
 
 /// The hottest point of the internal SSD.
@@ -274,13 +274,13 @@ const SSD_TEMPERATURE: Metric = Metric {
         of data, for example while copying big files. Above about 70°C an SSD slows down to \
         protect itself, so copying and opening files can take longer.",
     unit: Unit::Celsius,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 60.0,
         red_from: 70.0,
         green_name: "Normal",
         yellow_name: "Warm",
         red_name: "Hot",
-    },
+    }),
 };
 
 /// The speed of one fan.
@@ -292,13 +292,13 @@ const FAN_SPEED: Metric = Metric {
         about 1,000 to 1,500 rpm and reach about 5,000 rpm at full speed, which you can \
         hear. A fan that stays fast means the Mac works hard for a long time.",
     unit: Unit::Rpm,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 3000.0,
         red_from: 4500.0,
         green_name: "Quiet",
         yellow_name: "Audible",
         red_name: "Loud",
-    },
+    }),
 };
 
 /// Power the CPU draws.
@@ -309,7 +309,7 @@ const CPU_POWER: Metric = Metric {
         gets. On a laptop, more power also empties the battery faster. A resting CPU uses \
         well under 1 W. Heavy work can take 15 W or more.",
     unit: Unit::Watts { full_scale: 40 },
-    levels: CHIP_POWER_LEVELS,
+    levels: Some(CHIP_POWER_LEVELS),
 };
 
 /// Power the GPU draws.
@@ -320,7 +320,7 @@ const GPU_POWER: Metric = Metric {
         learning. More power makes the Mac warmer and, on a laptop, empties the battery \
         faster. A resting GPU uses well under 1 W. Heavy work can take 15 W or more.",
     unit: Unit::Watts { full_scale: 40 },
-    levels: CHIP_POWER_LEVELS,
+    levels: Some(CHIP_POWER_LEVELS),
 };
 
 /// Power the memory draws.
@@ -331,13 +331,13 @@ const MEMORY_POWER: Metric = Metric {
         Apps move a lot of data, for example during video editing or big builds. It \
         usually uses much less power than the CPU or GPU.",
     unit: Unit::Watts { full_scale: 10 },
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 3.0,
         red_from: 6.0,
         green_name: "Light",
         yellow_name: "Heavy",
         red_name: "Very heavy",
-    },
+    }),
 };
 
 /// Power the whole Mac draws.
@@ -349,13 +349,13 @@ const SYSTEM_POWER: Metric = Metric {
         Heavy work makes it use much more, which makes it warmer and, on a laptop, empties \
         the battery faster.",
     unit: Unit::Watts { full_scale: 100 },
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 40.0,
         red_from: 70.0,
         green_name: "Light",
         yellow_name: "Heavy",
         red_name: "Very heavy",
-    },
+    }),
 };
 
 /// How full the battery is.
@@ -366,13 +366,13 @@ const BATTERY_CHARGE: Metric = Metric {
         so plug in the charger soon. Under 10% the Mac can go to sleep on its own to save \
         your work.",
     unit: Unit::WholePercent,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 20.0,
         red_from: 10.0,
         green_name: "Good",
         yellow_name: "Low",
         red_name: "Very low",
-    },
+    }),
 };
 
 /// How much charge the battery holds compared with when it was new.
@@ -383,13 +383,13 @@ const BATTERY_HEALTH: Metric = Metric {
         little shorter each year. macOS calls this the maximum capacity. At 80% or more the \
         battery is normal. Under 80% macOS recommends a battery service.",
     unit: Unit::WholePercent,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 80.0,
         red_from: 70.0,
         green_name: "Normal",
         yellow_name: "Service recommended",
         red_name: "Worn out",
-    },
+    }),
 };
 
 /// How many full charge cycles the battery has used.
@@ -400,13 +400,13 @@ const BATTERY_CYCLE_COUNT: Metric = Metric {
         as 50% one day and 50% the next. Apple rates its Mac batteries for 1,000 cycles. \
         After that the battery still works, but it holds less charge.",
     unit: Unit::Count,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 800.0,
         red_from: 1000.0,
         green_name: "Normal",
         yellow_name: "Aging",
         red_name: "Past its rated life",
-    },
+    }),
 };
 
 /// The most power the connected charger gives.
@@ -417,13 +417,13 @@ const CHARGER_POWER: Metric = Metric {
         chargers of 30 W or more. A weaker charger, such as a phone charger, charges very \
         slowly and may not keep up while the Mac works hard.",
     unit: Unit::Watts { full_scale: 140 },
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 30.0,
         red_from: 15.0,
         green_name: "Normal",
         yellow_name: "Slow",
         red_name: "Very slow",
-    },
+    }),
 };
 
 /// How long the battery lasts at the current use.
@@ -434,13 +434,13 @@ const BATTERY_TIME_LEFT: Metric = Metric {
         right now, so it changes when you start or stop heavy work. It shows only while the \
         Mac runs on its battery.",
     unit: Unit::Minutes,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 60.0,
         red_from: 15.0,
         green_name: "Plenty",
         yellow_name: "Low",
         red_name: "Very low",
-    },
+    }),
 };
 
 /// The battery's temperature.
@@ -451,11 +451,11 @@ const BATTERY_TEMPERATURE: Metric = Metric {
         makes a battery age faster. Above about 35°C macOS can pause charging until the \
         battery cools down.",
     unit: Unit::Celsius,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 35.0,
         red_from: 45.0,
         green_name: "Normal",
         yellow_name: "Warm",
         red_name: "Hot",
-    },
+    }),
 };

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use chibechi_core::{LIVE_SPAN, Level, Metric, Point, Value};
 use gpui::{
-    App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
+    AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use gpui_component::{
@@ -74,15 +74,14 @@ fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
 /// The name and current value, which show the one-sentence summary on hover,
 /// and the "?" button.
 fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
-    let summary = metric.summary;
-    let tooltip = move |window: &mut Window, cx: &mut App| {
-        Tooltip::new(summary).max_w(px(320.)).build(window, cx)
-    };
+    let tooltip = plain_words_tooltip(metric.summary);
     let value = current.map_or_else(
         || String::from("Unavailable: no Sample yet"),
         |value| metric.format(value),
     );
-    let level = current.and_then(|value| metric.level(value));
+    let level = current
+        .and_then(|value| metric.level(value))
+        .zip(metric.levels);
 
     h_flex()
         .justify_between()
@@ -90,7 +89,7 @@ fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
         .child(
             h_flex()
                 .gap_1()
-                .child(div().id("name").child(metric.name).tooltip(tooltip))
+                .child(div().id("name").child(metric.name).tooltip(tooltip.clone()))
                 .child(help(metric)),
         )
         .child(
@@ -98,9 +97,17 @@ fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
                 .id("value")
                 .gap_2()
                 .child(value)
-                .children(level.map(|level| level_chip(metric.levels.name(level), level)))
+                .children(level.map(|(level, levels)| level_chip(levels.name(level), level)))
                 .tooltip(tooltip),
         )
+}
+
+/// A tooltip with one plain-words sentence, such as a metric's summary.
+pub fn plain_words_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + Clone + 'static {
+    let text = text.into();
+    move |window, cx| Tooltip::new(text.clone()).max_w(px(320.)).build(window, cx)
 }
 
 /// The "?" button, which opens the long plain-words explanation.
@@ -143,55 +150,58 @@ fn chart(
     };
     let point_count = (LIVE_SPAN.as_millis() / sample_interval.as_millis()) as usize + 1;
 
+    let line = LineChart::new(points)
+        .id("chart")
+        .x(age)
+        // An unavailable point is NaN, which the chart leaves out instead of
+        // drawing it as 0.
+        .y(|point| point.value.available().copied().unwrap_or(f64::NAN))
+        // No headroom above the top and the labels inside the plot, so the
+        // plot fills the chart above the x axis, where the Level bands are.
+        .y_padding(0., 0.)
+        .y_axis(true)
+        .y_axis_label_placement(AxisLabelPlacement::Inside)
+        .y_tick_format(move |value| metric.unit.format_scale(value))
+        .stroke(cx.theme().foreground)
+        .point_count(point_count)
+        .x_tick_count(3)
+        .linear()
+        .appear(false)
+        .name(metric.name)
+        .tooltip_value(move |point, _| {
+            let value = metric.format(&point.value);
+            match metric.level(&point.value).zip(metric.levels) {
+                Some((level, levels)) => format!("{value} ({})", levels.name(level)).into(),
+                None => value.into(),
+            }
+        })
+        .accessibility_label(format!(
+            "{}, last {} seconds",
+            metric.name,
+            LIVE_SPAN.as_secs()
+        ));
+    // A unit with no fixed top lets the chart scale to its data.
+    let line = match metric.unit.full_scale() {
+        Some(top) => line.y_domain(0., top),
+        None => line,
+    };
+
     div()
         .relative()
         .h(px(CHART_HEIGHT))
-        .child(level_bands(&metric))
-        .child(
-            LineChart::new(points)
-                .id("chart")
-                .x(age)
-                // An unavailable point is NaN, which the chart leaves out
-                // instead of drawing it as 0.
-                .y(|point| point.value.available().copied().unwrap_or(f64::NAN))
-                .y_domain(0., metric.unit.full_scale())
-                // No headroom above the top and the labels inside the plot, so
-                // the plot fills the chart above the x axis, where the Level
-                // bands are.
-                .y_padding(0., 0.)
-                .y_axis(true)
-                .y_axis_label_placement(AxisLabelPlacement::Inside)
-                .y_tick_format(move |value| metric.unit.format_scale(value))
-                .stroke(cx.theme().foreground)
-                .point_count(point_count)
-                .x_tick_count(3)
-                .linear()
-                .appear(false)
-                .name(metric.name)
-                .tooltip_value(move |point, _| {
-                    let value = metric.format(&point.value);
-                    match metric.level(&point.value) {
-                        Some(level) => format!("{value} ({})", metric.levels.name(level)).into(),
-                        None => value.into(),
-                    }
-                })
-                .accessibility_label(format!(
-                    "{}, last {} seconds",
-                    metric.name,
-                    LIVE_SPAN.as_secs()
-                )),
-        )
+        .children(level_bands(&metric))
+        .child(line)
 }
 
 /// The green, yellow and red bands behind the plot, each covering the values
-/// of its Level.
-fn level_bands(metric: &Metric) -> impl IntoElement {
-    let top = metric.unit.full_scale();
-    let [(bottom, _), (middle, low), (upper, high)] = metric.levels.bands();
+/// of its Level, or `None` for a metric with no Levels or no fixed top.
+fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
+    let top = metric.unit.full_scale()?;
+    let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
     // Each band's highest and lowest value, top band first.
     let bands = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
 
-    div()
+    let bands = div()
         .absolute()
         .top_0()
         .left_0()
@@ -205,7 +215,8 @@ fn level_bands(metric: &Metric) -> impl IntoElement {
                 .top(relative(((top - high) / top) as f32))
                 .h(relative(((high - low) / top) as f32))
                 .bg(level_color(level))
-        }))
+        }));
+    Some(bands)
 }
 
 /// What each band color means, with a swatch per Level.
@@ -214,7 +225,7 @@ fn legend(metric: &Metric, cx: &App) -> impl IntoElement {
         .flex_wrap()
         .gap_4()
         .text_sm()
-        .children(metric.legend().map(|(level, text)| {
+        .children(metric.legend().into_iter().flatten().map(|(level, text)| {
             h_flex()
                 .gap_1p5()
                 .child(

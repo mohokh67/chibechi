@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::{Platform, Sample, Timestamp, Value};
+use crate::{Platform, Process, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -57,11 +57,15 @@ pub struct Point {
     pub value: Value<f64>,
 }
 
-/// Takes Samples from the Platform and answers chart queries for a time range.
+/// Takes Samples from the Platform and answers chart and Process queries.
 pub struct Monitor<P> {
     platform: P,
-    /// Samples within [`LIVE_SPAN`] of the newest one, oldest first.
+    /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
+    /// their Processes.
     live: VecDeque<Sample>,
+    /// The Processes of the newest Sample. Older Samples drop theirs: no
+    /// query reads them, and a minute of every Process would take megabytes.
+    processes: Value<Vec<Process>>,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -69,12 +73,14 @@ impl<P: Platform> Monitor<P> {
         Self {
             platform,
             live: VecDeque::new(),
+            processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
         }
     }
 
     /// Takes a new Sample from the Platform.
     pub fn take_sample(&mut self) {
-        let newest = self.platform.sample();
+        let mut newest = self.platform.sample();
+        self.processes = std::mem::take(&mut newest.processes);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -85,6 +91,15 @@ impl<P: Platform> Monitor<P> {
     /// Total CPU load in percent over `range`, oldest point first.
     pub fn total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, QueryError> {
         self.series(range, |sample| sample.cpu.total_load_percent.clone())
+    }
+
+    /// Every Process that was running at the newest Sample, in no set order,
+    /// or why the list is unavailable.
+    pub fn processes(&self) -> Result<&[Process], Unavailable> {
+        match &self.processes {
+            Value::Available(processes) => Ok(processes),
+            Value::Unavailable(reason) => Err(reason.clone()),
+        }
     }
 
     /// The newest Sample, if any.

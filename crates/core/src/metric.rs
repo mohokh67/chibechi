@@ -15,8 +15,9 @@ pub struct Metric {
     pub explanation: &'static str,
     /// How the metric's values are written.
     pub unit: Unit,
-    /// Where the metric turns yellow and red.
-    pub levels: Levels,
+    /// Where the metric turns yellow and red, or `None` for a metric with no
+    /// Levels, such as one Process's thread count.
+    pub levels: Option<Levels>,
 }
 
 /// How busy all CPU cores are together.
@@ -30,13 +31,53 @@ pub const TOTAL_CPU: Metric = Metric {
         stays high, Apps can feel slow and the Mac can get warm, so look for the Process that \
         uses the most CPU.",
     unit: Unit::Percent,
-    levels: Levels {
+    levels: Some(Levels {
         yellow_from: 60.0,
         red_from: 90.0,
         green_name: "Normal",
         yellow_name: "Busy",
         red_name: "At its limit",
-    },
+    }),
+};
+
+/// How much CPU time one Process used.
+pub const PROCESS_CPU: Metric = Metric {
+    name: "CPU",
+    summary: "How much processor time this Process used in the last moment, where 100% is one \
+        core busy all the time.",
+    explanation: "Each core of the processor works on one thing at a time. This number is how \
+        much of one core's time this Process used since the last Sample. 100% means it kept one \
+        core busy the whole time, so a Process that works on several cores at once can go above \
+        100%. A Process that stays high for a long time can make the Mac slow and warm.",
+    unit: Unit::Percent,
+    levels: None,
+};
+
+/// How much memory one Process takes up.
+pub const PROCESS_MEMORY: Metric = Metric {
+    name: "Memory",
+    summary: "How much memory only this Process takes up, including memory macOS compressed for \
+        it.",
+    explanation: "Every Process needs memory (RAM) to hold what it works on. This is its memory \
+        footprint: the memory only this Process uses, including the part macOS has compressed \
+        to save space. Memory it shares with other Processes, such as parts of macOS itself, is \
+        not counted. When the Mac runs low on memory, quitting the Processes that use the most \
+        frees the most.",
+    unit: Unit::MemorySize,
+    levels: None,
+};
+
+/// How many threads one Process runs.
+pub const PROCESS_THREADS: Metric = Metric {
+    name: "Threads",
+    summary: "How many threads this Process runs, where each thread is one line of work it can \
+        do at the same time as the others.",
+    explanation: "A thread is one line of work inside a Process. A Process with several threads \
+        can do several things at once, for example draw its window while it saves a file. Most \
+        Processes run from a few to a few dozen threads. A high number is not a problem by \
+        itself.",
+    unit: Unit::Count,
+    levels: None,
 };
 
 impl Metric {
@@ -45,19 +86,22 @@ impl Metric {
     pub fn format(&self, value: &Value<f64>) -> String {
         match value {
             Value::Available(value) => self.unit.format(*value),
-            Value::Unavailable(reason) => format!("Unavailable: {reason}"),
+            Value::Unavailable(reason) => reason.text(),
         }
     }
 
-    /// The Level of a value, or `None` when the value is unavailable.
+    /// The Level of a value, or `None` when the value is unavailable or the
+    /// metric has no Levels.
     pub fn level(&self, value: &Value<f64>) -> Option<Level> {
-        value.available().map(|value| self.levels.level(*value))
+        let levels = self.levels?;
+        value.available().map(|value| levels.level(*value))
     }
 
     /// What each Level means for this metric, green first, such as
-    /// "Normal: under 60%".
-    pub fn legend(&self) -> [(Level, String); 3] {
-        let [(bottom, _), (middle, low), (top, high)] = self.levels.bands();
+    /// "Normal: under 60%", or `None` when the metric has no Levels.
+    pub fn legend(&self) -> Option<[(Level, String); 3]> {
+        let levels = self.levels?;
+        let [(bottom, _), (middle, low), (top, high)] = levels.bands();
         let low = self.unit.format_scale(low);
         let high = self.unit.format_scale(high);
         let mut legend = [
@@ -65,10 +109,10 @@ impl Metric {
             (middle, format!("{low} to {high}")),
             (top, format!("{high} or more")),
         ];
-        if self.levels.lower_is_worse() {
+        if levels.lower_is_worse() {
             legend.reverse();
         }
-        legend.map(|(level, range)| (level, format!("{}: {range}", self.levels.name(level))))
+        Some(legend.map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))))
     }
 }
 
@@ -148,9 +192,18 @@ impl Levels {
 /// How a metric's values are written, matching Activity Monitor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unit {
-    /// A percent from 0 to 100, with one decimal like Activity Monitor's
-    /// "% CPU" column: "12.3%".
+    /// A percent, with one decimal like Activity Monitor's "% CPU" column:
+    /// "12.3%". Charts show 0 to 100.
     Percent,
+    /// A memory size in bytes, written like Activity Monitor's Memory column
+    /// (base 1024): "1,000 bytes", "976 KB", "11.8 MB", "1.15 GB".
+    MemorySize,
+    /// A whole number, with thousands separators, such as a battery's cycle
+    /// count: "1,024".
+    Count,
+    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
+    /// to `full_scale` watts.
+    Watts { full_scale: u16 },
     /// A percent from 0 to 100 with no decimals, like Activity Monitor's
     /// remaining battery charge: "87%".
     WholePercent,
@@ -158,11 +211,6 @@ pub enum Unit {
     Celsius,
     /// Fan speed in revolutions per minute: "1,200 rpm".
     Rpm,
-    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
-    /// to `full_scale` watts.
-    Watts { full_scale: u16 },
-    /// A whole number, such as a battery's cycle count: "1,024".
-    Count,
     /// A duration in minutes, written as hours and minutes like Activity
     /// Monitor's battery time remaining: "3:05".
     Minutes,
@@ -172,25 +220,26 @@ impl Unit {
     fn format(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.1}%"),
+            Unit::MemorySize => format_memory_size(value),
+            Unit::Count => group_thousands(value.round() as u64),
             Unit::Watts { .. } => format!("{value:.1} W"),
-            Unit::WholePercent | Unit::Celsius | Unit::Rpm | Unit::Count | Unit::Minutes => {
-                self.format_scale(value)
-            }
+            Unit::WholePercent => format!("{value:.0}%"),
+            Unit::Celsius | Unit::Rpm | Unit::Minutes => self.format_scale(value),
         }
     }
 
-    /// The highest value a chart of this unit shows.
-    pub fn full_scale(self) -> f64 {
+    /// The highest value a chart of this unit shows, or `None` when the unit
+    /// has no fixed top and a chart scales to its data.
+    pub fn full_scale(self) -> Option<f64> {
         match self {
-            Unit::Percent | Unit::WholePercent => 100.0,
+            Unit::Percent | Unit::WholePercent => Some(100.0),
+            Unit::Watts { full_scale } => Some(f64::from(full_scale)),
             // Apple Silicon slows down to cool itself at about 100°C.
-            Unit::Celsius => 110.0,
+            Unit::Celsius => Some(110.0),
             // Mac fans top out at about 5,000 to 6,000 rpm.
-            Unit::Rpm => 6000.0,
-            Unit::Watts { full_scale } => f64::from(full_scale),
-            // Apple rates its batteries for 1,000 cycles.
-            Unit::Count => 1500.0,
-            Unit::Minutes => 600.0,
+            Unit::Rpm => Some(6000.0),
+            Unit::Minutes => Some(600.0),
+            Unit::MemorySize | Unit::Count => None,
         }
     }
 
@@ -199,10 +248,10 @@ impl Unit {
     pub fn format_scale(self, value: f64) -> String {
         match self {
             Unit::Percent | Unit::WholePercent => format!("{value:.0}%"),
-            Unit::Celsius => format!("{value:.0}°C"),
-            Unit::Rpm => format!("{} rpm", group_thousands(value)),
             Unit::Watts { .. } => format!("{value:.0} W"),
-            Unit::Count => group_thousands(value),
+            Unit::MemorySize | Unit::Count => self.format(value),
+            Unit::Celsius => format!("{value:.0}°C"),
+            Unit::Rpm => format!("{} rpm", group_thousands(value.round().max(0.0) as u64)),
             Unit::Minutes => {
                 let minutes = value.round().max(0.0) as u64;
                 format!("{}:{:02}", minutes / 60, minutes % 60)
@@ -211,11 +260,51 @@ impl Unit {
     }
 }
 
-/// A value rounded to a whole number, with a comma between each group of
-/// three digits: "12,345".
-fn group_thousands(value: f64) -> String {
-    let digits = (value.round().max(0.0) as u64).to_string();
-    let mut grouped = String::new();
+/// Writes a memory size the way macOS writes it in memory style
+/// (`ByteCountFormatter.CountStyle.memory`, checked on macOS 27.3). Under
+/// 1 KB it counts bytes. Above, it picks the largest unit (each 1024 times
+/// the last) whose rounded value stays under 1024, rounds half up to 0
+/// decimals for KB, 1 for MB and 2 for larger units, and drops trailing
+/// zeros.
+fn format_memory_size(bytes: f64) -> String {
+    const UNITS: [(&str, u32); 6] = [
+        ("KB", 0),
+        ("MB", 1),
+        ("GB", 2),
+        ("TB", 2),
+        ("PB", 2),
+        ("EB", 2),
+    ];
+    let bytes = bytes.round() as u64;
+    match bytes {
+        0 => return String::from("Zero KB"),
+        1 => return String::from("1 byte"),
+        2..1024 => return format!("{} bytes", group_thousands(bytes)),
+        _ => {}
+    }
+    let mut size = bytes as f64;
+    for (unit, decimals) in UNITS {
+        size /= 1024.0;
+        let scale = 10_u64.pow(decimals);
+        let rounded = (size * scale as f64).round() as u64;
+        if rounded < 1024 * scale {
+            let whole = group_thousands(rounded / scale);
+            let fraction = format!("{:0width$}", rounded % scale, width = decimals as usize);
+            let fraction = fraction.trim_end_matches('0');
+            return if fraction.is_empty() {
+                format!("{whole} {unit}")
+            } else {
+                format!("{whole}.{fraction} {unit}")
+            };
+        }
+    }
+    unreachable!("a u64 byte count is under 16 EB")
+}
+
+/// A whole number with a comma between each group of three digits: "1,234".
+fn group_thousands(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, digit) in digits.chars().enumerate() {
         if index > 0 && (digits.len() - index).is_multiple_of(3) {
             grouped.push(',');
