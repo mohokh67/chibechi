@@ -4,8 +4,13 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget};
-use crate::{ActionError, Platform, Process, ProcessAction, Sample, Timestamp, Unavailable, Value};
+use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
+use crate::network::NetworkTotals;
+use crate::wifi::WiFiState;
+use crate::{
+    ActionError, History, HistoryError, Platform, Process, ProcessAction, Sample, Subject,
+    Timestamp, Unavailable, Value,
+};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -58,9 +63,14 @@ pub struct Point {
     pub value: Value<f64>,
 }
 
-/// Takes Samples from the Platform and answers chart and Process queries.
+/// Takes Samples from the Platform, records them to History, and answers
+/// chart and Process queries.
 pub struct Monitor<P> {
-    platform: P,
+    pub(crate) platform: P,
+    /// Where each Sample is recorded, if anywhere.
+    history: Option<History>,
+    /// Why the newest Sample could not be recorded to History, if it could not.
+    history_error: Option<HistoryError>,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
     /// their Processes.
     live: VecDeque<Sample>,
@@ -69,22 +79,44 @@ pub struct Monitor<P> {
     processes: Value<Vec<Process>>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
+    /// What the network moved since the first Sample.
+    pub(crate) network_totals: NetworkTotals,
+    /// The Wi-Fi details of the newest Sample and the network-name section.
+    pub(crate) wifi: WiFiState,
 }
 
 impl<P: Platform> Monitor<P> {
+    /// A Monitor that keeps Samples in memory only.
     pub fn new(platform: P) -> Self {
         Self {
             platform,
+            history: None,
+            history_error: None,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
             last_action: None,
+            network_totals: NetworkTotals::default(),
+            wifi: WiFiState::default(),
         }
     }
 
-    /// Takes a new Sample from the Platform.
+    /// A Monitor that also records every Sample it takes to `history`.
+    pub fn with_history(platform: P, history: History) -> Self {
+        Self {
+            history: Some(history),
+            ..Self::new(platform)
+        }
+    }
+
+    /// Takes a new Sample from the Platform, and records it to History.
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
+        if let Some(history) = &mut self.history {
+            self.history_error = history.record(&newest).err();
+        }
         self.processes = std::mem::take(&mut newest.processes);
+        self.network_totals.add(&newest.network);
+        self.wifi.take(&mut newest.network, &mut self.platform);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -111,22 +143,45 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
+    /// The History this Monitor records to, if any.
+    pub fn history(&self) -> Option<&History> {
+        self.history.as_ref()
+    }
+
+    /// The History this Monitor records to, if any, to change it.
+    pub fn history_mut(&mut self) -> Option<&mut History> {
+        self.history.as_mut()
+    }
+
+    /// Why the newest Sample could not be recorded to History, if it could not.
+    pub fn history_error(&self) -> Option<&HistoryError> {
+        self.history_error.as_ref()
+    }
+
     /// Runs the Process Action of `request`, because the user clicked it (and
     /// confirmed it, when [`check_action`](crate::check_action) asked for
     /// that). Returns its result, which [`Monitor::last_action`] keeps.
     ///
-    /// Nothing is sent when the Process has no PID version, because its PID
-    /// alone could name another Process.
+    /// An action on an App goes to each of its Processes, except Quit, which
+    /// asks the App itself to quit the way Cmd-Q does. Nothing is sent to a
+    /// Process that has no PID version, because its PID alone could name
+    /// another Process.
     pub fn run_action(&mut self, request: ActionRequest) -> &ActionReport {
         let action = request.action();
-        let result = match ActionTarget::of(request.process()) {
-            None => ActionResult::Failed(ActionError::Unidentified),
-            Some(target) => match self.platform.run_action(target, action) {
-                Ok(()) if action == ProcessAction::Quit => ActionResult::Waiting,
-                Ok(()) => ActionResult::Done,
-                Err(error) => ActionResult::Failed(error),
-            },
-        };
+        let quit_app =
+            action == ProcessAction::Quit && matches!(request.subject(), Subject::App(_));
+        let outcomes: Vec<Result<(), ActionError>> = targets(request.subject(), action)
+            .into_iter()
+            .map(|process| {
+                let target = ActionTarget::of(process).ok_or(ActionError::Unidentified)?;
+                if quit_app {
+                    self.platform.quit_app(target)
+                } else {
+                    self.platform.run_action(target, action)
+                }
+            })
+            .collect();
+        let result = ActionResult::of(action, &outcomes);
         let sent_at = self.live.back().map(|sample| sample.timestamp);
         self.last_action
             .insert(ActionReport::new(request, result, sent_at))
@@ -146,7 +201,13 @@ impl<P: Platform> Monitor<P> {
         &self.platform
     }
 
-    fn series(
+    /// The newest Sample, if any.
+    pub(crate) fn newest(&self) -> Option<&Sample> {
+        self.live.back()
+    }
+
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

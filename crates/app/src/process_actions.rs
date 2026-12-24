@@ -1,5 +1,5 @@
-//! Process Actions in the UI: the buttons for the selected Process, the
-//! confirmation before a Force Kill, and the line with the result.
+//! Process Actions in the UI: the buttons for the selected Process or App,
+//! the confirmation before a Force Kill, and the line with the result.
 //!
 //! A page asks for a Process Action with [`request`] when the user clicks.
 //! Once the core allows it (and the user has confirmed, when asked), the page
@@ -7,8 +7,8 @@
 //! emits [`RunAction`], so a Process Action runs only from a click.
 
 use chibechi_core::{
-    ActionCheck, ActionReport, ActionRequest, ActionResult, Confirmation, Process, ProcessAction,
-    Signal, check_action,
+    ActionCheck, ActionReport, ActionRequest, ActionResult, Confirmation, ProcessAction, Signal,
+    Subject, check_action, check_app_action,
 };
 use gpui::{
     App, EventEmitter, IntoElement, ParentElement, Styled, WeakEntity, Window, div,
@@ -34,16 +34,16 @@ const BUTTONS: [ProcessAction; 4] = [
     ProcessAction::Resume,
 ];
 
-/// Asks for `action` on `process`, because the user clicked it. It runs at
+/// Asks for `action` on `subject`, because the user clicked it. It runs at
 /// once, after the user confirms it, or not at all when it is blocked.
 pub fn request<T: EventEmitter<RunAction>>(
-    process: &Process,
+    subject: &Subject,
     action: ProcessAction,
     page: &WeakEntity<T>,
     window: &mut Window,
     cx: &mut App,
 ) {
-    match check_action(process, action) {
+    match check(subject, action) {
         ActionCheck::RunsNow(request) => emit(page, request, cx),
         ActionCheck::NeedsConfirmation(confirmation) => {
             confirm(confirmation, page.clone(), window, cx);
@@ -78,62 +78,71 @@ fn confirm<T: EventEmitter<RunAction>>(
     });
 }
 
+/// Whether `action` on `subject` runs at once, needs confirmation or is
+/// blocked. An action on an App goes to every Process of the App.
+fn check(subject: &Subject, action: ProcessAction) -> ActionCheck {
+    match subject {
+        Subject::App(app) => check_app_action(app, action),
+        Subject::Process(process) => check_action(process, action),
+    }
+}
+
 fn emit<T: EventEmitter<RunAction>>(page: &WeakEntity<T>, request: ActionRequest, cx: &mut App) {
     // The page is gone only when its window has closed.
     let _ = page.update(cx, |_, cx| cx.emit(RunAction(request)));
 }
 
-/// A button for each Process Action on `selected`, the Process selected in
-/// the table. A button is off while no Process is selected or its action is
-/// blocked, and the bar says why it is blocked.
+/// A button for each Process Action on `selected`, the Process or App
+/// selected in the table. A button is off while nothing is selected or its
+/// action is blocked, and the bar says why it is blocked.
 pub fn action_bar<T: EventEmitter<RunAction>>(
-    selected: Option<&Process>,
+    selected: Option<&Subject>,
     page: &WeakEntity<T>,
     cx: &App,
 ) -> impl IntoElement + use<T> {
-    // Why `action` on the selected Process is blocked, if it is.
-    let blocked = |action: ProcessAction| match check_action(selected?, action) {
+    // Why `action` on the selection is blocked, if it is.
+    let blocked = |action: ProcessAction| match check(selected?, action) {
         ActionCheck::Blocked(reason) => Some(reason),
         _ => None,
     };
-    // The Process to act on with `action`, unless nothing is selected or the
+    // What to act on with `action`, unless nothing is selected or the
     // action is blocked.
     let allowed = |action: ProcessAction| selected.filter(|_| blocked(action).is_none()).cloned();
 
     let buttons = BUTTONS.map(|action| {
-        let process = allowed(action);
+        let subject = allowed(action);
         let page = page.clone();
         Button::new(action.name())
             .label(action.name())
             .small()
             .when(action == ProcessAction::ForceKill, ButtonVariants::danger)
             .tooltip(action.summary())
-            .disabled(process.is_none())
+            .disabled(subject.is_none())
             .on_click(move |_, window, cx| {
-                if let Some(process) = &process {
-                    request(process, action, &page, window, cx);
+                if let Some(subject) = &subject {
+                    request(subject, action, &page, window, cx);
                 }
             })
     });
     let send_signal = {
-        // A block depends on the Process, not the signal, so one signal
-        // stands for them all.
+        // A block depends on the Process or App, not the signal, so one
+        // signal stands for them all.
         let action = ProcessAction::SendSignal(Signal::SIGHUP);
-        let process = allowed(action);
+        let subject = allowed(action);
         let page = page.clone();
         Button::new("Send Signal")
             .label(action.name())
             .small()
             .dropdown_caret(true)
             .tooltip(action.summary())
-            .disabled(process.is_none())
+            .disabled(subject.is_none())
             .dropdown_menu(move |menu, _, _| {
                 let menu = menu.max_h(px(360.)).scrollable(true);
-                let Some(process) = &process else {
+                let Some(subject) = &subject else {
                     return menu;
                 };
                 Signal::ALL.into_iter().fold(menu, |menu, signal| {
-                    menu.item(signal_item(signal, process.clone(), page.clone()))
+                    menu.item(signal_item(signal, subject.clone(), page.clone()))
                 })
             })
     };
@@ -153,7 +162,7 @@ pub fn action_bar<T: EventEmitter<RunAction>>(
 /// A Send Signal menu entry: the signal's name and what it usually does.
 fn signal_item<T: EventEmitter<RunAction>>(
     signal: Signal,
-    process: Process,
+    subject: Subject,
     page: WeakEntity<T>,
 ) -> PopupMenuItem {
     PopupMenuItem::element(move |_, cx| {
@@ -169,7 +178,7 @@ fn signal_item<T: EventEmitter<RunAction>>(
     .accessibility_label(format!("{}: {}", signal.name(), signal.summary()))
     .on_click(move |_, window, cx| {
         request(
-            &process,
+            &subject,
             ProcessAction::SendSignal(signal),
             &page,
             window,
@@ -184,7 +193,7 @@ pub fn result_line(report: &ActionReport, cx: &App) -> impl IntoElement + use<> 
     let color = match report.result {
         ActionResult::Done => cx.theme().success,
         ActionResult::Waiting => cx.theme().muted_foreground,
-        ActionResult::Refused => cx.theme().warning,
+        ActionResult::Refused | ActionResult::PartlyDone { .. } => cx.theme().warning,
         ActionResult::Failed(_) => cx.theme().danger,
     };
     h_flex()

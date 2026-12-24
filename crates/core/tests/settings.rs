@@ -1,6 +1,7 @@
 //! Settings through the core API: the update rates on offer, the version
-//! check switch, the Processes page's "Hide System Processes" toggle and the
-//! settings file that keeps the user's choices between launches.
+//! check and open at login switches, the Processes page's "Hide System
+//! Processes" toggle and the settings file that keeps the user's choices
+//! between launches.
 
 use std::time::Duration;
 
@@ -104,6 +105,28 @@ fn hiding_system_processes_is_remembered_after_saving() {
 fn a_version_check_turned_off_stays_off_after_saving() {
     let settings = Settings {
         check_for_new_versions: false,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn open_at_login_is_off_by_default_and_in_older_files() {
+    assert!(!Settings::default().open_at_login);
+    assert!(
+        !read_settings_file(&br#"{"update_rate": "two_seconds"}"#[..])
+            .unwrap()
+            .open_at_login
+    );
+}
+
+#[test]
+fn open_at_login_turned_on_stays_on_after_saving() {
+    let settings = Settings {
+        open_at_login: true,
         ..Settings::default()
     };
     let mut file = Vec::new();

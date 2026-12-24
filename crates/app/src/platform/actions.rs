@@ -1,4 +1,5 @@
-//! Runs Process Actions by sending Unix signals.
+//! Runs Process Actions by sending Unix signals, and asks Apps to quit the
+//! way Cmd-Q does.
 //!
 //! Each signal names its Process by PID and PID version together, in an
 //! audit token, and the kernel checks both as it delivers the signal
@@ -10,8 +11,12 @@
 use std::ffi::c_int;
 use std::io;
 
-use chibechi_core::{ActionError, ActionTarget, ProcessAction, Signal};
+use chibechi_core::{ActionError, ActionTarget, ProcessAction, Signal, Value};
 use mach2::message::audit_token_t;
+use objc2::rc::autoreleasepool;
+use objc2_app_kit::NSRunningApplication;
+
+use super::processes::pid_version;
 
 unsafe extern "C" {
     /// Sends `sig` to the Process in `audittoken` if its PID and PID version
@@ -40,6 +45,35 @@ pub(super) fn run(target: ActionTarget, action: ProcessAction) -> Result<(), Act
             io::Error::from_raw_os_error(error).to_string(),
         )),
     }
+}
+
+/// Asks the App whose own Process is `target` to quit, the way Cmd-Q does:
+/// `NSRunningApplication` sends it the quit Apple event, so it can ask to
+/// save work and end its helpers. macOS needs no permission for it (checked
+/// on macOS 27.3). A Process that macOS does not run as an App, such as a
+/// background program inside a bundle, cannot get Cmd-Q, so it gets SIGTERM,
+/// as Quit on a Process does.
+pub(super) fn quit_app(target: ActionTarget) -> Result<(), ActionError> {
+    autoreleasepool(|_| {
+        let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(
+            target.pid as libc::pid_t,
+        ) else {
+            return run(target, ProcessAction::Quit);
+        };
+        // The App object names the App that had the PID when it was made.
+        // The Process the user saw had the PID since before then, so if the
+        // PID still has its PID version, the object names that Process.
+        if pid_version(target.pid) != Value::Available(target.pid_version) || app.isTerminated() {
+            return Err(ActionError::Ended);
+        }
+        if app.terminate() {
+            Ok(())
+        } else {
+            Err(ActionError::MacOsError(
+                "the App did not take the request to quit".into(),
+            ))
+        }
+    })
 }
 
 /// The number macOS gives `signal`.
