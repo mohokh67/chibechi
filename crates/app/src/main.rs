@@ -1,5 +1,6 @@
 mod cpu_page;
 mod main_window;
+mod memory_page;
 mod metric_view;
 mod palette;
 mod processes_page;

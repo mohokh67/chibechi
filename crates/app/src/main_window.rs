@@ -11,6 +11,7 @@ use gpui_component::{
 };
 
 use crate::cpu_page;
+use crate::memory_page;
 use crate::processes_page::ProcessesPage;
 
 /// How often ChiBeChi takes a Sample.
@@ -20,15 +21,17 @@ const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Cpu,
+    Memory,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 2] = [Page::Cpu, Page::Processes];
+    const ALL: [Page; 3] = [Page::Cpu, Page::Memory, Page::Processes];
 
     fn name(self) -> &'static str {
         match self {
             Page::Cpu => "CPU",
+            Page::Memory => "Memory",
             Page::Processes => "Processes",
         }
     }
@@ -85,6 +88,9 @@ impl Render for MainWindow {
         }));
         let body = match self.page {
             Page::Cpu => cpu_page::render(&self.monitor, SAMPLE_INTERVAL, cx).into_any_element(),
+            Page::Memory => {
+                memory_page::render(&self.monitor, SAMPLE_INTERVAL, cx).into_any_element()
+            }
             Page::Processes => self.processes_page.clone().into_any_element(),
         };
 

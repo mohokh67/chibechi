@@ -2,13 +2,14 @@
 //! plain-words tooltip, a "?" button that opens the longer explanation, the
 //! current value and Level, and a live chart with Level bands and a legend.
 //! A page shows a new metric by defining it in the core and passing it to
-//! [`live_chart`].
+//! [`live_chart`], [`value_card`] or, for a Level that macOS reports itself,
+//! [`level_timeline`].
 
 use std::time::Duration;
 
-use chibechi_core::{LIVE_SPAN, Level, Levels, Metric, Point, Value};
+use chibechi_core::{LIVE_SPAN, Level, Levels, Metric, Point, Timestamp, Unit, Value};
 use gpui::{
-    AnyView, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 use gpui_component::{
@@ -44,6 +45,68 @@ pub fn live_chart(
 ) -> impl IntoElement {
     let current = points.last().map(|point| point.value.clone());
 
+    card(metric, cx)
+        .child(header(metric, current.as_ref()))
+        .child(chart(metric, points, sample_interval, cx))
+        .children(legend(metric, cx))
+}
+
+/// A card with `metric`'s name, current value and Level, and its legend, for
+/// a value shown without a chart.
+pub fn value_card(metric: &Metric, current: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
+    card(metric, cx)
+        .child(header(metric, current))
+        .children(legend(metric, cx))
+}
+
+/// A card with `metric`'s name and current Level, and a strip with one
+/// green, yellow or red cell per point, oldest first, for a metric whose
+/// value is a Level that macOS reports itself ([`Unit::Level`]).
+pub fn level_timeline(metric: &Metric, points: Vec<Point>, cx: &App) -> impl IntoElement {
+    let current = points.last().map(|point| point.value.clone());
+    let newest = points.last().map(|point| point.timestamp);
+    let oldest = points.first().map(|point| point.timestamp);
+    let cells = points.into_iter().enumerate().map(|(index, point)| {
+        let level = metric.level(&point.value);
+        let tooltip = format!(
+            "{}, {}",
+            metric.format(&point.value),
+            age(newest, point.timestamp)
+        );
+        let cell = div()
+            .id(("cell", index))
+            .flex_1()
+            .h_full()
+            .rounded_sm()
+            .tooltip(plain_words_tooltip(tooltip));
+        // A point with no Level stays empty instead of looking green.
+        match level {
+            Some(level) => cell.bg(level_color(level)),
+            None => cell.border_1().border_color(cx.theme().border),
+        }
+    });
+
+    card(metric, cx)
+        .child(header(metric, current.as_ref()))
+        .child(
+            v_flex()
+                .gap_1()
+                .child(h_flex().id("strip").h(px(32.)).gap_px().children(cells))
+                .child(
+                    h_flex()
+                        .justify_between()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .children(oldest.map(|oldest| age(newest, oldest)))
+                        .child("now"),
+                ),
+        )
+        .children(legend(metric, cx))
+}
+
+/// The bordered box of a metric's card, keyed by the metric's name so several
+/// cards fit on one page.
+fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
     v_flex()
         .id(metric.name)
         .gap_3()
@@ -51,22 +114,22 @@ pub fn live_chart(
         .border_1()
         .border_color(cx.theme().border)
         .rounded(cx.theme().radius)
-        .child(header(metric, current.as_ref()))
-        .child(chart(metric, points, sample_interval, cx))
-        .child(legend(metric, cx))
 }
 
 /// The name and current value, which show the one-sentence summary on hover,
 /// and the "?" button.
 fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
     let tooltip = plain_words_tooltip(metric.summary);
-    let value = current.map_or_else(
-        || String::from("Unavailable: no Sample yet"),
-        |value| metric.format(value),
-    );
     let level = current
         .and_then(|value| metric.level(value))
         .zip(metric.levels);
+    // The value of a Level metric is its Level, which the chip already shows.
+    let value = (metric.unit != Unit::Level || level.is_none()).then(|| {
+        current.map_or_else(
+            || String::from("Unavailable: no Sample yet"),
+            |value| metric.format(value),
+        )
+    });
 
     h_flex()
         .justify_between()
@@ -81,7 +144,7 @@ fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
             h_flex()
                 .id("value")
                 .gap_2()
-                .child(value)
+                .children(value)
                 .children(level.map(|(level, levels)| level_chip(levels.name(level), level)))
                 .tooltip(tooltip),
         )
@@ -125,19 +188,11 @@ fn chart(
 ) -> impl IntoElement {
     let metric = *metric;
     let newest = points.last().map(|point| point.timestamp);
-    let age = move |point: &Point| -> SharedString {
-        let seconds = newest.map_or(0, |newest| newest.duration_since(point.timestamp).as_secs());
-        if seconds == 0 {
-            "now".into()
-        } else {
-            format!("{seconds}s ago").into()
-        }
-    };
     let point_count = (LIVE_SPAN.as_millis() / sample_interval.as_millis()) as usize + 1;
 
     let line = LineChart::new(points)
         .id("chart")
-        .x(age)
+        .x(move |point| age(newest, point.timestamp))
         // An unavailable point is NaN, which the chart leaves out instead of
         // drawing it as 0.
         .y(|point| point.value.available().copied().unwrap_or(f64::NAN))
@@ -212,23 +267,38 @@ fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
     Some(bands)
 }
 
-/// What each band color means, with a swatch per Level.
-fn legend(metric: &Metric, cx: &App) -> impl IntoElement {
-    h_flex()
-        .flex_wrap()
-        .gap_4()
-        .text_sm()
-        .children(metric.legend().into_iter().flatten().map(|(level, text)| {
-            h_flex()
-                .gap_1p5()
-                .child(
-                    div()
-                        .size_3()
-                        .rounded_sm()
-                        .border_1()
-                        .border_color(cx.theme().border)
-                        .bg(level_color(level)),
-                )
-                .child(text)
-        }))
+/// How long before `newest` a point at `timestamp` was taken, as a chart
+/// label: "now", "12s ago".
+fn age(newest: Option<Timestamp>, timestamp: Timestamp) -> SharedString {
+    let seconds = newest.map_or(0, |newest| newest.duration_since(timestamp).as_secs());
+    if seconds == 0 {
+        "now".into()
+    } else {
+        format!("{seconds}s ago").into()
+    }
+}
+
+/// What each Level color means, with a swatch per Level, or `None` for a
+/// metric with no Levels.
+fn legend(metric: &Metric, cx: &App) -> Option<impl IntoElement> {
+    let entries = metric.legend()?;
+    Some(
+        h_flex()
+            .flex_wrap()
+            .gap_4()
+            .text_sm()
+            .children(entries.map(|(level, text)| {
+                h_flex()
+                    .gap_1p5()
+                    .child(
+                        div()
+                            .size_3()
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .bg(level_color(level)),
+                    )
+                    .child(text)
+            })),
+    )
 }
