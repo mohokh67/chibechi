@@ -17,8 +17,9 @@ pub struct LaunchdService {
     pub port: u16,
     /// TCP, which listens, or UDP.
     pub protocol: Protocol,
-    /// Whether the definition ships with macOS (it is under
-    /// `/System/Library`), not added by another App.
+    /// Whether the definition ships with macOS, not added by another App:
+    /// the Platform found it under `/System/Library` on the sealed,
+    /// read-only system volume. Never decided from what the file says.
     pub ships_with_macos: bool,
 }
 
@@ -148,6 +149,12 @@ impl LaunchdService {
         }
     }
 
+    /// Whether this is the same definition: the same label, from the same
+    /// kind of place.
+    fn is_same_definition(&self, other: &LaunchdService) -> bool {
+        self.label == other.label && self.ships_with_macos == other.ships_with_macos
+    }
+
     /// The service's entry in [`KNOWN_SERVICES`]. Only a definition that
     /// ships with macOS can claim one: another App could reuse the label.
     fn known(&self) -> Option<&'static (&'static str, &'static str, SettingsPane)> {
@@ -155,4 +162,67 @@ impl LaunchdService {
             .iter()
             .find(|(label, _, _)| self.ships_with_macos && *label == self.label)
     }
+}
+
+/// The services whose definitions ask for one port: each definition once,
+/// in the order of `matching`.
+pub(crate) fn distinct(matching: impl Iterator<Item = LaunchdService>) -> Vec<LaunchdService> {
+    let mut services: Vec<LaunchdService> = Vec::new();
+    for service in matching {
+        if !services
+            .iter()
+            .any(|seen| seen.is_same_definition(&service))
+        {
+            services.push(service);
+        }
+    }
+    services
+}
+
+/// Who holds a port that launchd holds for `services`, or `None` when no
+/// definition asks for it. When more than one does, ChiBeChi cannot tell
+/// which service it is, so it names them all by label and claims no name.
+pub(crate) fn owner_text(services: &[LaunchdService]) -> Option<String> {
+    match services {
+        [] => None,
+        [service] => Some(service.owner_text()),
+        [first, ..] => Some(format!(
+            "launchd, for one of: {} (port {})",
+            labels(services),
+            first.port
+        )),
+    }
+}
+
+/// How the user closes a port that launchd holds for `services`, or
+/// `None` when no definition asks for it. When more than one does, no link:
+/// ChiBeChi cannot tell which pane turns the port's service off.
+pub(crate) fn next_step(services: &[LaunchdService]) -> Option<NextStep> {
+    match services {
+        [] => None,
+        [service] => Some(service.next_step()),
+        _ => Some(NextStep {
+            text: format!(
+                "More than one service definition asks for this port: {}. ChiBeChi cannot tell \
+                 which one launchd holds it for.",
+                labels(services)
+            ),
+            settings_pane: None,
+        }),
+    }
+}
+
+/// Whether a port that launchd holds for `services` is known to serve
+/// macOS itself: exactly one definition asks for it, and it ships with
+/// macOS. Another App's service, an unclear one or none is not.
+pub(crate) fn serves_macos(services: &[LaunchdService]) -> bool {
+    matches!(services, [service] if service.ships_with_macos)
+}
+
+fn labels(services: &[LaunchdService]) -> String {
+    services
+        .iter()
+        .map(|service| service.label.as_str())
+        .collect::<Vec<_>>()
+        .join(", ")
 }

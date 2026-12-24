@@ -155,15 +155,14 @@ fn a_port_launchd_holds_names_the_service_its_definition_asks_for() {
     let [netbios, smb] = &ports.listening_ports[..] else {
         panic!("{ports:#?}");
     };
-    let smb_service = smb.service.as_ref().unwrap();
-    assert_eq!(smb_service.name(), "File Sharing");
+    assert_eq!(smb.launchd_service().unwrap().name(), "File Sharing");
     assert_eq!(
-        smb_service.owner_text(),
+        smb.launchd_owner_text().unwrap(),
         "launchd, for File Sharing (port 445)"
     );
     // A service macOS gives no name to the user shows its label.
     assert_eq!(
-        netbios.service.as_ref().unwrap().owner_text(),
+        netbios.launchd_owner_text().unwrap(),
         "launchd, for com.apple.netbiosd (port 137)"
     );
     // The owner is still launchd itself.
@@ -183,8 +182,65 @@ fn a_service_must_match_the_port_and_its_protocol_and_be_held_by_launchd() {
     );
 
     for port in &ports.listening_ports {
-        assert_eq!(port.service, None, "{port:#?}");
+        assert!(port.launchd_services.is_empty(), "{port:#?}");
+        assert_eq!(port.launchd_owner_text(), None);
+        assert_eq!(port.launchd_next_step(), None);
     }
+}
+
+/// File Sharing's TCP 445 as two definitions ask for it.
+fn port_445_with(services: Vec<LaunchdService>) -> ListeningPort {
+    let ports = ports_with(services, vec![listening(1, LISTEN, "0.0.0.0:445", 1)]);
+    ports.listening_ports.into_iter().next().unwrap()
+}
+
+#[test]
+fn a_port_two_definitions_ask_for_names_both_labels_and_claims_no_macos_name() {
+    let impostor = LaunchdService {
+        label: "com.example.smb".into(),
+        ships_with_macos: false,
+        ..file_sharing()
+    };
+
+    let port = port_445_with(vec![file_sharing(), impostor]);
+
+    assert_eq!(port.launchd_service(), None);
+    assert_eq!(
+        port.launchd_owner_text().unwrap(),
+        "launchd, for one of: com.apple.smbd, com.example.smb (port 445)"
+    );
+    let step = port.launchd_next_step().unwrap();
+    assert_eq!(
+        step.text,
+        "More than one service definition asks for this port: com.apple.smbd, com.example.smb. \
+         ChiBeChi cannot tell which one launchd holds it for."
+    );
+    assert_eq!(step.settings_pane, None);
+}
+
+#[test]
+fn the_same_label_from_macos_and_from_another_place_is_unclear_too() {
+    let copy = LaunchdService {
+        ships_with_macos: false,
+        ..file_sharing()
+    };
+
+    let port = port_445_with(vec![file_sharing(), copy]);
+
+    assert_eq!(port.launchd_service(), None);
+    assert_eq!(port.launchd_next_step().unwrap().settings_pane, None);
+}
+
+#[test]
+fn one_definition_that_asks_for_the_port_more_than_once_is_still_one_service() {
+    // Such as one socket for IPv4 and one for IPv6.
+    let port = port_445_with(vec![file_sharing(), file_sharing()]);
+
+    assert_eq!(port.launchd_service(), Some(&file_sharing()));
+    assert_eq!(
+        port.launchd_owner_text().unwrap(),
+        "launchd, for File Sharing (port 445)"
+    );
 }
 
 #[test]
@@ -348,7 +404,7 @@ fn launchd_definitions_are_read_when_ports_start_to_show_not_on_every_sample() {
     assert_eq!(monitor.platform().launchd_service_reads(), 2);
     assert!(
         monitor.ports().unwrap().listening_ports[0]
-            .service
+            .launchd_service()
             .is_some()
     );
 }
@@ -414,6 +470,63 @@ fn the_chip_counts_only_the_hidden_ports_that_match_the_search() {
             open_to_network: 1,
         }
     );
+}
+
+#[test]
+fn a_launchd_port_stays_shown_unless_only_a_macos_definition_asks_for_it() {
+    let docker = LaunchdService {
+        label: "com.docker.socket".into(),
+        port: 2375,
+        protocol: LISTEN,
+        ships_with_macos: false,
+    };
+    let impostor = LaunchdService {
+        label: "com.example.vnc".into(),
+        ships_with_macos: false,
+        ..macos_service("com.apple.screensharing", 5900, LISTEN)
+    };
+    let ports = ports_with(
+        vec![
+            file_sharing(),
+            docker,
+            macos_service("com.apple.screensharing", 5900, LISTEN),
+            impostor,
+        ],
+        vec![
+            // Only macOS's File Sharing asks for 445: hidden.
+            listening(1, LISTEN, "0.0.0.0:445", 1),
+            // Another App's service.
+            listening(2, LISTEN, "0.0.0.0:2375", 1),
+            // Two definitions, one from another App.
+            listening(3, LISTEN, "0.0.0.0:5900", 1),
+            // No definition asks for it.
+            listening(4, LISTEN, "0.0.0.0:6000", 1),
+        ],
+    );
+
+    let rows = ports.listening_port_rows("", true);
+
+    assert_eq!(ports_of(&rows.shown), [2375, 5900, 6000]);
+    assert_eq!(
+        rows.hidden,
+        HiddenPorts {
+            count: 1,
+            open_to_network: 1,
+        }
+    );
+}
+
+#[test]
+fn a_connection_launchd_holds_is_never_hidden() {
+    let ports = ports_with(
+        vec![],
+        vec![connected(1, "192.168.1.20:61000", "17.253.1.1:443", 1)],
+    );
+
+    let rows = ports.connection_rows("", true);
+
+    assert_eq!(rows.shown.len(), 1);
+    assert_eq!(rows.hidden, HiddenPorts::default());
 }
 
 #[test]

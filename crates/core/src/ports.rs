@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
 
 use crate::labels::is_known_system_process;
-use crate::{App, LaunchdService, Process, Timestamp, Value, apps};
+use crate::launchd;
+use crate::{App, LaunchdService, NextStep, Process, Timestamp, Value, apps};
 
 /// launchd's PID. macOS never gives it to another Process.
 const LAUNCHD_PID: u32 = 1;
@@ -195,10 +196,10 @@ impl Owner {
         self.pid == LAUNCHD_PID
     }
 
-    /// Whether "Hide System Processes" hides the owner's ports: only when
-    /// its Process is known to be a System Process. An owner that ended, or
-    /// whose label is unavailable, stays shown, so nothing hides on a guess.
-    pub fn is_system_process(&self) -> bool {
+    /// Whether the owner's Process is known to be a System Process. An
+    /// owner that ended, or whose label is unavailable, is not, so nothing
+    /// hides on a guess.
+    fn is_known_system_process(&self) -> bool {
         self.process.as_ref().is_some_and(is_known_system_process)
     }
 
@@ -224,9 +225,10 @@ pub struct ListeningPort {
     pub address: IpAddr,
     pub exposure: Exposure,
     pub owner: Owner,
-    /// The service launchd holds the port for, when launchd is the owner
-    /// and one of its service definitions asks for this port.
-    pub service: Option<LaunchdService>,
+    /// When launchd is the owner, every service whose launchd definition
+    /// asks for this port, each definition once. Usually one; with more,
+    /// ChiBeChi cannot tell which service it is.
+    pub launchd_services: Vec<LaunchdService>,
 }
 
 impl ListeningPort {
@@ -235,13 +237,48 @@ impl ListeningPort {
         TcpState::Listen.name()
     }
 
+    /// The one service launchd holds the port for, or `None` when no
+    /// definition asks for it, or definitions of more than one service do.
+    pub fn launchd_service(&self) -> Option<&LaunchdService> {
+        match &self.launchd_services[..] {
+            [service] => Some(service),
+            _ => None,
+        }
+    }
+
+    /// Who holds the port when launchd holds it for a service: "launchd,
+    /// for File Sharing (port 445)", or "launchd, for one of: A, B (port
+    /// 445)" when more than one definition asks for it. `None` when no
+    /// definition does.
+    pub fn launchd_owner_text(&self) -> Option<String> {
+        launchd::owner_text(&self.launchd_services)
+    }
+
+    /// What the user can do instead of a Process Action when launchd holds
+    /// the port for a service, or `None` when no definition asks for it.
+    pub fn launchd_next_step(&self) -> Option<NextStep> {
+        launchd::next_step(&self.launchd_services)
+    }
+
     /// Whether the Listening Port matches what the user typed in the search
     /// box: the search is its port number, or its owner's Process or App
-    /// name, or the name of the service launchd holds it for, contains it
+    /// name, or the name of a service launchd holds it for, contains it
     /// (ignoring case). An empty search matches every one.
     pub fn matches(&self, search: &str) -> bool {
-        let service = self.service.as_ref().map(LaunchdService::name);
-        Search::new(search).matches(&[self.port], &self.owner, service)
+        let services = self.launchd_services.iter().map(LaunchdService::name);
+        Search::new(search).matches(&[self.port], &self.owner, services)
+    }
+
+    /// Whether "Hide System Processes" hides it. A port launchd holds is
+    /// hidden only when it is known to serve macOS itself: launchd is a
+    /// System Process, but a port it holds for another App's service (a
+    /// common way for unwanted software to stay running) must stay shown.
+    fn is_hidden_with_system_processes(&self) -> bool {
+        if self.owner.is_launchd() {
+            launchd::serves_macos(&self.launchd_services)
+        } else {
+            self.owner.is_known_system_process()
+        }
     }
 
     /// Whether `other`, maybe from another Sample, is this very Listening
@@ -291,7 +328,14 @@ impl Connection {
     /// Process or App name contains it (ignoring case). An empty search
     /// matches every one.
     pub fn matches(&self, search: &str) -> bool {
-        Search::new(search).matches(&[self.local_port, self.remote.port()], &self.owner, None)
+        Search::new(search).matches(&[self.local_port, self.remote.port()], &self.owner, [])
+    }
+
+    /// Whether "Hide System Processes" hides it: when a System Process
+    /// holds it, except launchd, which can hold sockets for another App's
+    /// service.
+    fn is_hidden_with_system_processes(&self) -> bool {
+        !self.owner.is_launchd() && self.owner.is_known_system_process()
     }
 
     /// The other end as the user reads it: the address and port, after the
@@ -329,9 +373,9 @@ pub struct Ports {
 
 impl Ports {
     /// The Listening Ports and Connections of `sockets`, each with the
-    /// owner it has among `processes`. A Listening Port of launchd gets the
-    /// first of `services` on its port and protocol, and a Connection the
-    /// name its remote address has in `host_names`.
+    /// owner it has among `processes`. A Listening Port of launchd gets
+    /// every one of `services` on its port and protocol, and a Connection
+    /// the name its remote address has in `host_names`.
     pub(crate) fn of(
         sockets: &[Socket],
         processes: &[Process],
@@ -356,12 +400,14 @@ impl Ports {
             app: app_by_pid.get(&socket.owner_pid).map(|&app| app.clone()),
         };
 
-        let service = |socket: &Socket| {
+        let launchd_services = |socket: &Socket| {
             let port = socket.local.port();
-            services
-                .iter()
-                .find(|service| service.port == port && service.protocol == socket.protocol)
-                .cloned()
+            launchd::distinct(
+                services
+                    .iter()
+                    .filter(|service| service.port == port && service.protocol == socket.protocol)
+                    .cloned(),
+            )
         };
 
         let mut ports = Ports::default();
@@ -375,7 +421,11 @@ impl Ports {
                         protocol: socket.protocol,
                         address: socket.local.ip(),
                         exposure: Exposure::of(socket.local.ip()),
-                        service: owner.is_launchd().then(|| service(socket)).flatten(),
+                        launchd_services: if owner.is_launchd() {
+                            launchd_services(socket)
+                        } else {
+                            Vec::new()
+                        },
                         owner,
                     });
                 }
@@ -426,7 +476,7 @@ impl Ports {
             self.listening_ports
                 .iter()
                 .filter(|port| port.matches(search)),
-            |port| &port.owner,
+            ListeningPort::is_hidden_with_system_processes,
             |port| port.exposure == Exposure::OpenToNetwork,
             hide_system_processes,
         )
@@ -444,7 +494,7 @@ impl Ports {
             self.connections
                 .iter()
                 .filter(|connection| connection.matches(search)),
-            |connection| &connection.owner,
+            Connection::is_hidden_with_system_processes,
             |_| false,
             hide_system_processes,
         )
@@ -473,7 +523,7 @@ pub struct HiddenPorts {
 impl<'a, T> PortRows<'a, T> {
     fn of(
         rows: impl Iterator<Item = &'a T>,
-        owner: impl Fn(&T) -> &Owner,
+        is_system_process_port: impl Fn(&T) -> bool,
         open_to_network: impl Fn(&T) -> bool,
         hide_system_processes: bool,
     ) -> Self {
@@ -482,7 +532,7 @@ impl<'a, T> PortRows<'a, T> {
             hidden: HiddenPorts::default(),
         };
         for row in rows {
-            if hide_system_processes && owner(row).is_system_process() {
+            if hide_system_processes && is_system_process_port(row) {
                 port_rows.hidden.count += 1;
                 port_rows.hidden.open_to_network += usize::from(open_to_network(row));
             } else {
@@ -549,13 +599,18 @@ impl Search {
     }
 
     /// Whether the search is one of `ports`, or the owner's Process or App
-    /// name, or the `service` name, contains it.
-    fn matches(&self, ports: &[u16], owner: &Owner, service: Option<&str>) -> bool {
+    /// name, or one of the `services` names, contains it.
+    fn matches<'a>(
+        &self,
+        ports: &[u16],
+        owner: &Owner,
+        services: impl IntoIterator<Item = &'a str>,
+    ) -> bool {
         let contains = |name: &str| name.to_lowercase().contains(&self.text);
         self.text.is_empty()
             || self.port.is_some_and(|port| ports.contains(&port))
             || owner.process.as_ref().is_some_and(|p| contains(&p.name))
             || owner.app.as_ref().is_some_and(|app| contains(&app.name))
-            || service.is_some_and(contains)
+            || services.into_iter().any(contains)
     }
 }
