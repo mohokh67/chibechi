@@ -22,6 +22,8 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - An unavailable value is `Value::Unavailable(reason)`, never 0. Charts get `f64::NAN` for it, which the gpui-component `LineChart` skips.
 - Each metric is one `Metric` const in `crates/core/src/metric.rs`: name, one-sentence `summary` (hover tooltip), longer `explanation` (the "?" popover), `Unit` and `Levels`. Write values with `Metric::format`, never by hand. Pages show a metric with `metric_view::live_chart` (app); a new metric needs no new UI code. New units go in `Unit`, matching how Activity Monitor or Finder writes them.
 - Level colors come only from `palette::level_color` (app). Its test simulates protanopia, deuteranopia and tritanopia on the light and dark backgrounds, so keep it passing when you change a color.
+- Settings: `Settings` and `UpdateRate` live in core (`settings.rs`, read and written as JSON). The app's `settings.rs` holds them in a gpui global with `get`, `update` and `observe`, and saves them to `~/Library/Application Support/ChiBeChi/settings.json` after each change. A damaged file falls back to the defaults as a whole. Add a new setting as a field of `Settings`: the struct-level `#[serde(default)]` keeps old files valid.
+- `MainWindow::sample_every` is the only sampling loop. It restarts when the update rate changes. It calls `cx.notify()` after every Sample on purpose: gpui requests no frames for a hidden window (minimized, fully covered, app hidden, display asleep), so drawing stops by itself while sampling goes on.
 
 ## Build gotchas
 
@@ -32,9 +34,11 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 - gpui-component's theme starts in Light. `main.rs` syncs it with the system appearance when the window opens and on every change.
 - The Level bands in `metric_view` sit behind a `LineChart` and assume its plot fills the chart above the x-axis gap (`TEXT_SIZE + TEXT_GAP * 4`, the chart's private `AXIS_GAP`), with `y_padding(0., 0.)` and y labels `Inside`. After a gpui-component bump, check the bands still meet the y-axis ticks.
 - To confirm the app window opened, run `swift scripts/list-windows.swift chibechi` while the app runs. `screencapture` fails here: there is no Screen Recording permission.
+- When the screen is locked or the display sleeps (common during long agent runs), gpui treats every window as hidden and draws nothing. CPU numbers taken then show the hidden cost only, not the cost with the window open.
 
 ## Testing
 
 - Core tests drive the public API with `FakePlatform` replaying a Sample file (JSON Lines) from `crates/core/tests/fixtures/`. Record one on this Mac with `cargo run -p chibechi --example record_samples -- <file.jsonl> [count]`.
 - Every Sample field after `timestamp` is `#[serde(default)]`, so a missing field reads as `Unavailable::NotRecorded`. Keep new fields defaulted so old fixtures stay valid.
 - `crates/app/tests/live.rs` runs the same API against `MacPlatform`.
+- Slow live tests are `#[ignore]` so local runs stay fast, and CI runs them with `-- --include-ignored`. `crates/app/tests/cpu_budget.rs` (one test per file, so `getrusage(RUSAGE_SELF)` measures only it) samples for 60 s and fails above 1% CPU. Run it with `cargo test -p chibechi --test cpu_budget -- --include-ignored`.
