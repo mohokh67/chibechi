@@ -370,13 +370,24 @@ fn port(socket: &Value, port_names: &HashMap<(String, Protocol), u16>) -> Socket
     else {
         return SocketPort::Unknown;
     };
-    // SecureSocketWithKey asks for a Unix domain socket at a path launchd
-    // picks, such as ssh-agent's.
-    if socket.contains_key("SockPathName")
-        || socket.contains_key("SecureSocketWithKey")
-        || family.as_deref() == Some("unix")
-    {
-        return SocketPort::NotListener;
+    let paths: Vec<&Value> = ["SockPathName", "SecureSocketWithKey"]
+        .into_iter()
+        .filter_map(|key| socket.get(key))
+        .collect();
+    if !paths.is_empty() || family.as_deref() == Some("unix") {
+        // Only a plain Unix domain socket listens on no port: a path as
+        // text (SecureSocketWithKey asks for one at a path launchd picks,
+        // such as ssh-agent's), and no port or address.
+        let plain_unix_socket = !paths.is_empty()
+            && paths.iter().all(|path| matches!(path, Value::String(_)))
+            && matches!(family.as_deref(), None | Some("unix"))
+            && !socket.contains_key("SockServiceName")
+            && !socket.contains_key("SockNodeName");
+        return if plain_unix_socket {
+            SocketPort::NotListener
+        } else {
+            SocketPort::Unknown
+        };
     }
     if !matches!(family.as_deref(), None | Some("ipv4" | "ipv6" | "ipv4v6")) {
         return SocketPort::Unknown;
@@ -549,7 +560,8 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
         let bytes = definition(
             "com.example.tool",
             "<key>unix</key><dict><key>SockPathName</key><string>/var/run/tool</string></dict>\
-             <key>family</key><dict><key>SockFamily</key><string>unix</string></dict>\
+             <key>family</key><dict><key>SockFamily</key><string>unix</string>\
+             <key>SockPathName</key><string>/var/run/tool2</string></dict>\
              <key>secure</key><dict><key>SecureSocketWithKey</key><string>SSH_AUTH_SOCK</string></dict>\
              <key>out</key><dict><key>SockServiceName</key><string>ssh</string>\
              <key>SockPassive</key><false/></dict>",
@@ -580,6 +592,18 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
              <key>SockPassive</key><string>no</string></dict>",
             "<key>s</key><string>ssh</string>",
             "<key>s</key><array><string>ssh</string></array>",
+            // Not a plain Unix domain socket.
+            "<key>s</key><dict><key>SockPathName</key><integer>1</integer></dict>",
+            "<key>s</key><dict><key>SecureSocketWithKey</key><true/></dict>",
+            "<key>s</key><dict><key>SockPathName</key><string>/var/run/tool</string>\
+             <key>SockServiceName</key><string>ssh</string></dict>",
+            "<key>s</key><dict><key>SockPathName</key><string>/var/run/tool</string>\
+             <key>SockNodeName</key><string>localhost</string></dict>",
+            "<key>s</key><dict><key>SockPathName</key><string>/var/run/tool</string>\
+             <key>SockFamily</key><string>IPv4</string></dict>",
+            "<key>s</key><dict><key>SockFamily</key><string>Unix</string></dict>",
+            "<key>s</key><dict><key>SockFamily</key><string>Unix</string>\
+             <key>SockServiceName</key><string>ssh</string></dict>",
         ] {
             let found = read(&definition(
                 "com.example.tool",
@@ -603,7 +627,7 @@ netbios-ns      137/udp     nbns # NETBIOS Name Service
              <key>b</key><dict><key>SockServiceName</key><string>1640</string>\
              <key>SockType</key><string>Stream</string>\
              <key>SockProtocol</key><string>tcp</string></dict>\
-             <key>c</key><dict><key>SockServiceName</key><string>ssh</string>\
+             <key>c</key><dict><key>SockPathName</key><string>/var/run/tool</string>\
              <key>SockFamily</key><string>UNIX</string></dict>",
         );
 
