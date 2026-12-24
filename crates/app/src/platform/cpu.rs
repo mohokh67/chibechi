@@ -2,8 +2,9 @@
 //! the user/system split) from the kernel's tick counters, the load average,
 //! and each cluster's clock speed and the CPU's power from IOReport.
 //!
-//! Cost per Sample on an M6, measured: about 15 µs for the tick counters and
-//! about 0.65 ms of CPU time for the IOReport cluster counters.
+//! Cost per Sample on an M6, measured in a release build: 0.3 to 1.6 ms of
+//! CPU time, almost all of it in IOReport (the tick counters take about
+//! 15 µs). It depends on the speed of the core the sampling thread runs on.
 
 mod ioreport;
 mod topology;

@@ -189,16 +189,24 @@ fn level_chip(name: &'static str, level: Level) -> impl IntoElement {
     div().px_2().rounded_md().bg(level_color(level)).child(name)
 }
 
+/// A value as the user reads it, with its Level's name when it has one:
+/// "72.0% (Busy)".
+fn value_and_level(metric: &Metric, value: &Value<f64>) -> String {
+    let text = metric.format(value);
+    match metric.level(value).zip(metric.levels) {
+        Some((level, levels)) => format!("{text} ({})", levels.name(level)),
+        None => text,
+    }
+}
+
 /// One bar of [`level_bars`], with its value below. The bar fills up to the
 /// value on the unit's scale, or stays empty for a unit with no fixed top.
 /// On hover it shows its label, value and Level.
 fn bar(metric: &Metric, label: SharedString, value: Value<f64>, cx: &App) -> impl IntoElement {
-    let level = metric.level(&value).zip(metric.levels);
-    let mut tooltip = format!("{label}: {}", metric.format(&value));
-    if let Some((level, levels)) = level {
-        tooltip.push_str(&format!(" ({})", levels.name(level)));
-    }
-    let color = level.map_or(cx.theme().muted_foreground, |(level, _)| level_color(level));
+    let tooltip = format!("{label}: {}", value_and_level(metric, &value));
+    let color = metric
+        .level(&value)
+        .map_or(cx.theme().muted_foreground, level_color);
     let fill = value
         .available()
         .zip(metric.unit.full_scale())
@@ -272,13 +280,7 @@ fn chart(
         .linear()
         .appear(false)
         .name(metric.name)
-        .tooltip_value(move |point, _| {
-            let value = metric.format(&point.value);
-            match metric.level(&point.value).zip(metric.levels) {
-                Some((level, levels)) => format!("{value} ({})", levels.name(level)).into(),
-                None => value.into(),
-            }
-        })
+        .tooltip_value(move |point, _| value_and_level(&metric, &point.value).into())
         .accessibility_label(format!(
             "{}, last {} seconds",
             metric.name,
