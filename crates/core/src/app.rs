@@ -49,15 +49,17 @@ impl App {
 
     /// The user accounts its Processes run as, A to Z, such as "alice, root".
     pub(crate) fn users(&self) -> String {
-        let mut users: Vec<&str> = self
-            .processes
-            .iter()
-            .map(|process| process.user.as_str())
-            .collect();
-        users.sort_unstable();
-        users.dedup();
-        users.join(", ")
+        user_list(self.processes.iter())
     }
+}
+
+/// The user accounts `processes` run as, A to Z, each once, such as "alice,
+/// root".
+pub(crate) fn user_list<'a>(processes: impl Iterator<Item = &'a Process>) -> String {
+    let mut users: Vec<&str> = processes.map(|process| process.user.as_str()).collect();
+    users.sort_unstable();
+    users.dedup();
+    users.join(", ")
 }
 
 /// One App or one Process: what a row of the Process table shows, and what a

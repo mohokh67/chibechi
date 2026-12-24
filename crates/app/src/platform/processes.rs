@@ -18,6 +18,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{Process, Timestamp, Unavailable, Value};
 use chibechi_helper::Client;
+pub(super) use chibechi_helper::libproc::pid_version;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, read_usage, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
@@ -36,6 +37,9 @@ pub(super) struct ProcessReader {
     programs: HashMap<u32, Program>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// The user ID ChiBeChi runs as. A Process of any other user is a
+    /// Protected Process.
+    own_uid: libc::uid_t,
     /// Asks the Helper for the usage of Protected Processes.
     helper: Client,
 }
@@ -90,6 +94,8 @@ impl ProcessReader {
             previous: None,
             programs: HashMap::new(),
             users: HashMap::new(),
+            // SAFETY: no preconditions; geteuid always succeeds.
+            own_uid: unsafe { libc::geteuid() },
             helper: Client::new(),
         }
     }
@@ -174,6 +180,7 @@ impl ProcessReader {
                 pid_version,
                 name: program.name.clone(),
                 user: self.user_name(info.pbsi_uid),
+                protected: Value::Available(info.pbsi_uid != self.own_uid),
                 path: program.path.clone(),
                 suspended: Value::Available(info.pbsi_status == libc::SSTOP),
                 parent_pid: Value::Available(info.pbsi_ppid),
@@ -258,36 +265,6 @@ impl Program {
             responsible_pid: responsible_pid(pid),
             started_at: start_time(pid),
         }
-    }
-}
-
-/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
-/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
-/// Process without root.
-const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
-
-#[repr(C)]
-#[allow(
-    dead_code,
-    reason = "macOS fills every field; ChiBeChi reads only the PID version"
-)]
-struct UniqueIdentifierInfo {
-    uuid: [u8; 16],
-    unique_id: u64,
-    parent_unique_id: u64,
-    id_version: i32,
-    reserved: [u32; 5],
-}
-
-/// The PID version: macOS changes it when it gives the PID to a new Process,
-/// and when the Process runs another program (`exec`).
-pub(super) fn pid_version(pid: u32) -> Value<u32> {
-    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
-    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
-    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
-        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
-        Ok(()) => Value::Available(info.id_version as u32),
-        Err(reason) => Value::Unavailable(reason),
     }
 }
 

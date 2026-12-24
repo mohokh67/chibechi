@@ -9,6 +9,7 @@ use std::time::SystemTime;
 use chibechi_core::{
     ActionError, ActionTarget, Cpu, Platform, ProcessAction, Sample, Timestamp, Unavailable, Value,
 };
+use chibechi_helper::Client;
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
@@ -23,6 +24,9 @@ pub struct MacPlatform {
     /// CPU ticks from the previous Sample, to measure load since then.
     previous_ticks: Option<CpuTicks>,
     processes: ProcessReader,
+    /// Asks the Helper to run Process Actions on Protected Processes. It
+    /// reaches the Helper only at the first one.
+    helper: Client,
 }
 
 impl MacPlatform {
@@ -32,6 +36,7 @@ impl MacPlatform {
             host: unsafe { mach_host_self() },
             previous_ticks: None,
             processes: ProcessReader::new(),
+            helper: Client::new(),
         }
     }
 
@@ -80,6 +85,14 @@ impl Platform for MacPlatform {
         action: ProcessAction,
     ) -> Result<(), ActionError> {
         actions::run(target, action)
+    }
+
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        self.helper.run_action(target, action)
     }
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {

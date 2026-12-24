@@ -1,18 +1,25 @@
 //! Process Actions: the rules that decide whether one runs at once, needs the
-//! user's confirmation or is blocked, and the result the user reads after it
-//! runs.
+//! user's confirmation, needs the Helper or is blocked, and the result the
+//! user reads after it runs.
 
 use std::fmt;
 use std::time::Duration;
 
-use crate::{App, Process, Subject, Timestamp};
+use serde::{Deserialize, Serialize};
+
+use crate::app::user_list;
+use crate::{App, Process, Subject, Timestamp, Unavailable, Value};
 
 /// How long ChiBeChi waits for a Process to end after Quit before it reports
 /// that the Process refused. Measured with Sample timestamps.
 pub const QUIT_WAIT: Duration = Duration::from_secs(5);
 
 /// An operation that changes whether a Process runs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+///
+/// The app sends it to the Helper as it is, so the Helper can only ever run
+/// one of these five.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ProcessAction {
     Quit,
     ForceKill,
@@ -66,7 +73,7 @@ impl ProcessAction {
 /// A Unix signal: a message to a Process, such as "end" or "freeze". Each
 /// variant is named as in C, so experts recognize it.
 #[allow(clippy::upper_case_acronyms)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Signal {
     SIGHUP,
     SIGINT,
@@ -253,6 +260,28 @@ impl Process {
     pub fn is_same_process(&self, other: &Process) -> bool {
         ActionTarget::of(self).is_some_and(|target| ActionTarget::of(other) == Some(target))
     }
+
+    /// Whether this is a Protected Process. When the Sample does not say,
+    /// the answer is no, so nothing goes through the Helper: macOS itself
+    /// refuses an action on another user's Process.
+    pub(crate) fn is_protected(&self) -> bool {
+        self.protected == Value::Available(true)
+    }
+
+    /// Whether macOS hid this Process's usage and no Helper read it. The
+    /// Platform asks the Helper for the usage of every Protected Process on
+    /// each Sample, so for a Protected Process this means that ChiBeChi runs
+    /// in Limited Mode: no Helper answers to act on it either.
+    pub(crate) fn needs_helper(&self) -> bool {
+        self.memory_bytes == Value::Unavailable(Unavailable::NeedsHelper)
+    }
+}
+
+/// Whether the Process with PID `pid` is a Critical Process: `kernel_task`
+/// (PID 0) or `launchd` (PID 1). macOS never gives their PIDs to another
+/// Process, so the PID alone tells. The Helper checks it too.
+pub fn is_critical_pid(pid: u32) -> bool {
+    pid <= 1
 }
 
 /// What happens when the user asks for a Process Action, before it runs.
@@ -262,6 +291,10 @@ pub enum ActionCheck {
     RunsNow(ActionRequest),
     /// It runs only after the user confirms it.
     NeedsConfirmation(Confirmation),
+    /// It is for Protected Processes, and ChiBeChi runs in Limited Mode, so
+    /// it does not run: the reason is given in plain words, and the user can
+    /// install the Helper.
+    NeedsHelper(String),
     /// It never runs, for the reason given in plain words.
     Blocked(String),
 }
@@ -273,6 +306,9 @@ pub enum ActionCheck {
 pub struct ActionRequest {
     subject: Subject,
     action: ProcessAction,
+    /// Whether the user confirmed acting on its Protected Processes, which
+    /// then go through the Helper. Without it they get nothing.
+    through_helper: bool,
 }
 
 impl ActionRequest {
@@ -283,6 +319,12 @@ impl ActionRequest {
 
     pub fn action(&self) -> ProcessAction {
         self.action
+    }
+
+    /// Whether its Protected Processes go through the Helper, as the user
+    /// confirmed.
+    pub(crate) fn through_helper(&self) -> bool {
+        self.through_helper
     }
 }
 
@@ -302,9 +344,19 @@ impl Confirmation {
         }
     }
 
-    /// What happens if the user confirms, in plain words.
-    pub fn detail(&self) -> &'static str {
-        "It stops at once, with no save and no cleanup. Any work it has not saved is lost."
+    /// What happens if the user confirms, in plain words: a Force Kill loses
+    /// unsaved work, and a Protected Process belongs to another user.
+    pub fn detail(&self) -> String {
+        let mut detail = Vec::new();
+        if self.request.action.signal() == Signal::SIGKILL {
+            detail.push(String::from(
+                "It stops at once, with no save and no cleanup. Any work it has not saved is lost.",
+            ));
+        }
+        if self.request.through_helper {
+            detail.push(protected_detail(&self.request.subject, self.request.action));
+        }
+        detail.join(" ")
     }
 
     /// The action to confirm.
@@ -319,23 +371,28 @@ impl Confirmation {
 }
 
 /// Whether `action` on `process` runs at once, needs the user's confirmation
-/// first, or is blocked. Nothing runs until the request goes to
-/// [`Monitor::run_action`](crate::Monitor::run_action).
+/// first, needs the Helper, or is blocked. Nothing runs until the request
+/// goes to [`Monitor::run_action`](crate::Monitor::run_action).
 ///
 /// Every Process Action on a Critical Process is blocked. Force Kill, and
 /// Send Signal with SIGKILL, need confirmation, because the Process loses any
-/// work it has not saved.
+/// work it has not saved. So does any action on a Protected Process, which
+/// then runs through the Helper. In Limited Mode, when no Helper read the
+/// Protected Process, the action needs the Helper and does not run.
 pub fn check_action(process: &Process, action: ProcessAction) -> ActionCheck {
     check(Subject::Process(process.clone()), action)
 }
 
 /// Whether `action` on every Process of `app` runs at once, needs the user's
-/// confirmation first, or is blocked, by the same rules as [`check_action`].
-/// One confirmation covers every Process of the App.
+/// confirmation first, needs the Helper, or is blocked, by the same rules as
+/// [`check_action`]. One confirmation covers every Process of the App, and
+/// names each Protected Process it reaches.
 ///
 /// Quit asks the App to quit the way Cmd-Q does, so it is blocked when
 /// ChiBeChi cannot tell which of its Processes is the App itself. Every other
-/// action goes to each of its Processes.
+/// action goes to each of its Processes. In Limited Mode it goes to the
+/// user's own Processes of the App, and needs the Helper only when the App
+/// has none.
 pub fn check_app_action(app: &App, action: ProcessAction) -> ActionCheck {
     check(Subject::App(app.clone()), action)
 }
@@ -364,18 +421,95 @@ fn check(subject: Subject, action: ProcessAction) -> ActionCheck {
             app.name
         ));
     }
-    let request = ActionRequest { subject, action };
-    if action.signal() == Signal::SIGKILL {
+    let targets = targets(&subject, action);
+    let protected: Vec<&Process> = targets
+        .iter()
+        .copied()
+        .filter(|process| process.is_protected())
+        .collect();
+    let limited_mode = protected.iter().any(|process| process.needs_helper());
+    if limited_mode && protected.len() == targets.len() {
+        return ActionCheck::NeedsHelper(needs_helper_reason(&subject, &protected));
+    }
+    // In Limited Mode the user's own Processes of an App still get the
+    // action, and its Protected Processes get nothing.
+    let through_helper = !protected.is_empty() && !limited_mode;
+    let request = ActionRequest {
+        subject,
+        action,
+        through_helper,
+    };
+    if through_helper || action.signal() == Signal::SIGKILL {
         ActionCheck::NeedsConfirmation(Confirmation { request })
     } else {
         ActionCheck::RunsNow(request)
     }
 }
 
-/// `kernel_task` (PID 0) and `launchd` (PID 1). macOS never gives their
-/// PIDs to another Process.
 fn is_critical(process: &Process) -> bool {
-    process.pid <= 1
+    is_critical_pid(process.pid)
+}
+
+/// Why an action on the Protected Processes `protected` of `subject` does
+/// not run in Limited Mode.
+fn needs_helper_reason(subject: &Subject, protected: &[&Process]) -> String {
+    let users = user_list(protected.iter().copied());
+    let (who, them) = match subject {
+        Subject::App(app) => (
+            format!(
+                "{} runs as {users}, not as you, so its Processes are Protected Processes.",
+                app.name
+            ),
+            "them",
+        ),
+        Subject::Process(_) => (
+            format!(
+                "{} runs as {users}, not as you, so it is a Protected Process.",
+                who(subject)
+            ),
+            "it",
+        ),
+    };
+    format!(
+        "{who} macOS lets ChiBeChi act on {them} only through the Helper, which is not installed \
+         or not running (Limited Mode)."
+    )
+}
+
+/// Which Protected Processes `action` on `subject` reaches, and why that
+/// needs care, for its confirmation.
+fn protected_detail(subject: &Subject, action: ProcessAction) -> String {
+    let protected: Vec<&Process> = targets(subject, action)
+        .into_iter()
+        .filter(|process| process.is_protected())
+        .collect();
+    let who = match subject {
+        Subject::App(_) => {
+            let names: Vec<String> = protected
+                .iter()
+                .map(|process| format!("{} ({}, PID {})", process.name, process.user, process.pid))
+                .collect();
+            let names = names.join(", ");
+            match protected.len() {
+                1 => {
+                    format!("It reaches 1 Protected Process, which runs as another user: {names}.")
+                }
+                count => format!(
+                    "It reaches {count} Protected Processes, which run as other users: {names}."
+                ),
+            }
+        }
+        Subject::Process(process) => format!(
+            "{} runs as {}, not as you, so it is a Protected Process.",
+            who(subject),
+            process.user
+        ),
+    };
+    let them = if protected.len() == 1 { "it" } else { "them" };
+    format!(
+        "{who} Acting on {them} can break macOS or another user's work. ChiBeChi asks the Helper \
+         to do it, with admin rights."
+    )
 }
 
 /// The result of a Process Action.
@@ -430,7 +564,8 @@ impl ActionResult {
 }
 
 /// Why a Process Action was not sent.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ActionError {
     /// The Process is no longer running. Its PID may belong to another
     /// Process by now, which ChiBeChi leaves alone.
@@ -439,10 +574,12 @@ pub enum ActionError {
     /// sure that its PID still names it.
     Unidentified,
     /// macOS lets ChiBeChi act only on the user's own Processes without the
-    /// Helper.
+    /// Helper, and no Helper answers.
     NeedsHelper,
     /// macOS refused or failed the call.
     MacOsError(String),
+    /// The Helper answered, but refused or failed the action.
+    Helper(String),
 }
 
 impl fmt::Display for ActionError {
@@ -456,6 +593,7 @@ impl fmt::Display for ActionError {
                 "macOS lets ChiBeChi act only on your own Processes, so this one needs the Helper",
             ),
             ActionError::MacOsError(error) => write!(f, "macOS gave an error ({error})"),
+            ActionError::Helper(error) => write!(f, "the Helper gave an error ({error})"),
         }
     }
 }

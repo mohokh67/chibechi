@@ -121,6 +121,11 @@ impl<P: Platform> Monitor<P> {
     /// asks the App itself to quit the way Cmd-Q does. Nothing is sent to a
     /// Process that has no PID version, because its PID alone could name
     /// another Process.
+    ///
+    /// A Protected Process gets the action only through the Helper, and only
+    /// when the user confirmed it as one: in Limited Mode it gets nothing.
+    /// The Helper sends signals only, so Quit on an App reaches its
+    /// Protected Processes as Quit on a Process (SIGTERM).
     pub fn run_action(&mut self, request: ActionRequest) -> &ActionReport {
         let action = request.action();
         let quit_app =
@@ -129,7 +134,12 @@ impl<P: Platform> Monitor<P> {
             .into_iter()
             .map(|process| {
                 let target = ActionTarget::of(process).ok_or(ActionError::Unidentified)?;
-                if quit_app {
+                if process.is_protected() {
+                    if !request.through_helper() {
+                        return Err(ActionError::NeedsHelper);
+                    }
+                    self.platform.run_protected_action(target, action)
+                } else if quit_app {
                     self.platform.quit_app(target)
                 } else {
                     self.platform.run_action(target, action)

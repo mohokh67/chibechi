@@ -5,9 +5,12 @@ use std::process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use chibechi_core::{ActionError, ActionTarget, ProcessAction};
+
+use crate::admin;
 use crate::config::HELPER_IDENTIFIER;
 use crate::libproc;
-use crate::protocol::{self, ProcessUsage, REPLY_KEY, REQUEST_KEY, Reply, Request};
+use crate::protocol::{self, ProcessUsage, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request};
 use crate::requirement::PeerRequirement;
 use crate::xpc::{self, Connection, ConnectionRef, ErrorKind, Event};
 
@@ -69,7 +72,7 @@ fn accept(
     caller.set_event_handler(move |event| match event {
         Event::Message(message) => {
             let request = message.data(REQUEST_KEY).unwrap_or_default();
-            message.reply(REPLY_KEY, &answer(request));
+            message.reply(REPLY_KEY, &answer(request, caller.peer_euid()));
         }
         // The connection's last event: it is closed for good.
         Event::Error(ErrorKind::Invalid) => {
@@ -83,10 +86,12 @@ fn accept(
     caller.resume();
 }
 
-/// The reply to the request `bytes`, which a caller that met the requirement
-/// sent. The request is still checked: it is read-only work, and only on
-/// valid PIDs.
-fn answer(bytes: &[u8]) -> Vec<u8> {
+/// The reply to the request `bytes`, which a caller that met the code-signing
+/// requirement sent, running as the user `caller_uid`. The request is still
+/// checked ([`protocol::decode_request`]): data reads only on valid PIDs, and
+/// one of the five Process Actions, never on a Critical Process, and only
+/// for an admin.
+pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
             pids.into_iter()
@@ -96,7 +101,26 @@ fn answer(bytes: &[u8]) -> Vec<u8> {
                 })
                 .collect(),
         ),
+        Ok(Request::RunAction {
+            pid,
+            pid_version,
+            action,
+        }) => run_action(ActionTarget { pid, pid_version }, action, caller_uid),
         Err(error) => Reply::Refused(error),
     };
     protocol::encode_reply(&reply)
+}
+
+/// Runs `action` on exactly the Process `target`, with the Helper's root
+/// rights, if the user `caller_uid` is an admin.
+fn run_action(target: ActionTarget, action: ProcessAction, caller_uid: u32) -> Reply {
+    if !admin::is_admin(caller_uid) {
+        return Reply::Refused(ProtocolError::NotAdmin { uid: caller_uid });
+    }
+    Reply::Action(
+        libproc::send_signal(target, action.signal()).map_err(|error| match error.raw_os_error() {
+            Some(libc::ESRCH) => ActionError::Ended,
+            _ => ActionError::MacOsError(error.to_string()),
+        }),
+    )
 }
