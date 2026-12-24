@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// The choices the user makes in the settings window.
+/// The choices the user makes in the settings window and on the onboarding
+/// screen.
 ///
 /// A settings file holds them as JSON. Every setting is optional in a file:
 /// a missing one reads as its default, so a file saved by an older version
@@ -18,6 +19,10 @@ pub struct Settings {
     pub update_rate: UpdateRate,
     /// Whether ChiBeChi asks GitHub Releases once a day for a newer version.
     pub check_for_new_versions: bool,
+    /// Whether the user has answered the onboarding screen of the first
+    /// launch, with Install Helper or Not now. A file saved before ChiBeChi
+    /// had that screen reads as not answered, so the screen shows once.
+    pub onboarding_seen: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +30,7 @@ impl Default for Settings {
         Self {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
+            onboarding_seen: false,
         }
     }
 }

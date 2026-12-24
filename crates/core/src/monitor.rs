@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use crate::{Platform, Process, Sample, Timestamp, Unavailable, Value};
+use crate::{DataMode, Platform, Process, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
@@ -100,6 +100,12 @@ impl<P: Platform> Monitor<P> {
             Value::Available(processes) => Ok(processes),
             Value::Unavailable(reason) => Err(reason.clone()),
         }
+    }
+
+    /// Whether the newest Sample has full data or ChiBeChi runs in Limited
+    /// Mode.
+    pub fn data_mode(&self) -> DataMode {
+        DataMode::of(&self.processes)
     }
 
     fn series(
