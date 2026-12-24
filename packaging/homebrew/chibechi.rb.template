@@ -19,6 +19,8 @@ cask "chibechi" do
 
   app "ChiBeChi.app"
 
+  zap trash: "~/Library/Application Support/ChiBeChi"
+
   caveats <<~EOS
     If you install the Helper, click Uninstall Helper in the ChiBeChi menu
     before you uninstall ChiBeChi.
