@@ -1,0 +1,125 @@
+//! The Helper and the app over real XPC, both inside this test program: the
+//! Helper listens on an anonymous listener instead of its launchd service, so
+//! nothing is installed. Each test checks what the app gets back.
+
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use crate::client::{Client, ClientError};
+use crate::config::{APP_IDENTIFIER, HELPER_IDENTIFIER};
+use crate::protocol::ProtocolError;
+use crate::requirement::PeerRequirement;
+use crate::server::serve;
+use crate::xpc::Connection;
+
+/// A Team ID that never signed this test program.
+const OTHER_TEAM: &str = "ABCDE12345";
+
+/// The code-signing requirement this test program meets: its designated
+/// requirement, which for the linker's ad hoc signature is its code hash.
+fn this_program() -> PeerRequirement {
+    let exe = std::env::current_exe().unwrap();
+    let output = Command::new("codesign")
+        .args(["--display", "--requirements", "-"])
+        .arg(&exe)
+        .output()
+        .expect("codesign runs");
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let designated = stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("# designated => "))
+        .unwrap_or_else(|| panic!("no designated requirement in {stdout:?}"));
+    PeerRequirement::from_text(designated)
+}
+
+/// A Helper in this process that answers callers meeting `requirement`.
+fn helper(requirement: PeerRequirement) -> Connection {
+    let listener = Connection::anonymous_listener();
+    serve(listener.get(), requirement, || {});
+    listener
+}
+
+#[test]
+fn answers_a_caller_that_meets_the_requirement() {
+    let helper = helper(this_program());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+    let own = std::process::id();
+
+    let usages = app.read_usage(&[own]).unwrap();
+
+    let usage = usages[&own].as_ref().expect("own usage is readable");
+    assert!(usage.footprint_bytes > 1_000_000);
+    assert!(*usage.threads.available().unwrap() >= 1.0);
+}
+
+#[test]
+fn turns_away_a_caller_not_signed_by_chibechis_team() {
+    // This test program is the caller, and it is not signed by any team.
+    let helper = helper(PeerRequirement::signed_by(OTHER_TEAM, APP_IDENTIFIER).unwrap());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+
+    assert_eq!(
+        app.read_usage(&[std::process::id()]),
+        Err(ClientError::Closed)
+    );
+}
+
+#[test]
+fn turns_away_every_caller_when_xpc_cannot_read_the_requirement() {
+    // XPC ignores a requirement it cannot parse and would let anyone in.
+    let helper = helper(PeerRequirement::from_text("not a requirement"));
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+
+    assert_eq!(
+        app.read_usage(&[std::process::id()]),
+        Err(ClientError::Closed)
+    );
+}
+
+#[test]
+fn the_app_trusts_no_service_that_is_not_signed_as_the_helper() {
+    // This test program is the service, and it is not signed by any team.
+    let helper = helper(this_program());
+    let mut app = Client::of(
+        Connection::to_listener(&helper),
+        PeerRequirement::signed_by(OTHER_TEAM, HELPER_IDENTIFIER).unwrap(),
+    );
+
+    assert_eq!(
+        app.read_usage(&[std::process::id()]),
+        Err(ClientError::NotTheHelper)
+    );
+}
+
+#[test]
+fn refuses_a_request_that_breaks_a_rule() {
+    let helper = helper(this_program());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+
+    assert_eq!(
+        app.read_usage(&[1, 1]),
+        Err(ClientError::Protocol(ProtocolError::RepeatedPid { pid: 1 }))
+    );
+}
+
+#[test]
+fn the_helper_is_idle_once_its_last_caller_leaves() {
+    let (idle, idle_events) = mpsc::channel();
+    let listener = Connection::anonymous_listener();
+    serve(listener.get(), this_program(), move || {
+        let _ = idle.send(());
+    });
+    let mut app = Client::of(Connection::to_listener(&listener), this_program());
+
+    app.read_usage(&[std::process::id()]).unwrap();
+    assert!(
+        idle_events.try_recv().is_err(),
+        "idle with a caller connected"
+    );
+
+    drop(app);
+    idle_events
+        .recv_timeout(Duration::from_secs(2))
+        .expect("idle once the caller left");
+}
