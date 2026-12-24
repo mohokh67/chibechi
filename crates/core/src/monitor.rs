@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
+use crate::network::NetworkTotals;
 use crate::{Platform, Process, Sample, Timestamp, Unavailable, Value};
 
 /// How far back the Live range reaches from the newest Sample.
@@ -66,6 +67,8 @@ pub struct Monitor<P> {
     /// The Processes of the newest Sample. Older Samples drop theirs: no
     /// query reads them, and a minute of every Process would take megabytes.
     processes: Value<Vec<Process>>,
+    /// What the network moved since the first Sample.
+    pub(crate) network_totals: NetworkTotals,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -74,6 +77,7 @@ impl<P: Platform> Monitor<P> {
             platform,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            network_totals: NetworkTotals::default(),
         }
     }
 
@@ -81,6 +85,7 @@ impl<P: Platform> Monitor<P> {
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
         self.processes = std::mem::take(&mut newest.processes);
+        self.network_totals.add(&newest.network);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live
@@ -93,6 +98,11 @@ impl<P: Platform> Monitor<P> {
         self.series(range, |sample| sample.cpu.total_load_percent.clone())
     }
 
+    /// The newest Sample, if any.
+    pub(crate) fn newest(&self) -> Option<&Sample> {
+        self.live.back()
+    }
+
     /// Every Process that was running at the newest Sample, in no set order,
     /// or why the list is unavailable.
     pub fn processes(&self) -> Result<&[Process], Unavailable> {
@@ -102,7 +112,8 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    fn series(
+    /// One metric over `range`, oldest point first.
+    pub(crate) fn series(
         &self,
         range: TimeRange,
         metric: impl Fn(&Sample) -> Value<f64>,

@@ -3,7 +3,10 @@
 
 use std::cmp::Ordering;
 
-use crate::{Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Value};
+use crate::{
+    Metric, PROCESS_CPU, PROCESS_DOWNLOAD, PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD,
+    Process, Value,
+};
 
 /// A column of the Process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -11,6 +14,8 @@ pub enum ProcessColumn {
     Name,
     Cpu,
     Memory,
+    Download,
+    Upload,
     Threads,
     User,
     Pid,
@@ -19,10 +24,12 @@ pub enum ProcessColumn {
 
 impl ProcessColumn {
     /// Every column, in the order the table shows them.
-    pub const ALL: [ProcessColumn; 7] = [
+    pub const ALL: [ProcessColumn; 9] = [
         ProcessColumn::Name,
         ProcessColumn::Cpu,
         ProcessColumn::Memory,
+        ProcessColumn::Download,
+        ProcessColumn::Upload,
         ProcessColumn::Threads,
         ProcessColumn::User,
         ProcessColumn::Pid,
@@ -35,6 +42,8 @@ impl ProcessColumn {
             ProcessColumn::Name => "Name",
             ProcessColumn::Cpu => PROCESS_CPU.name,
             ProcessColumn::Memory => PROCESS_MEMORY.name,
+            ProcessColumn::Download => PROCESS_DOWNLOAD.name,
+            ProcessColumn::Upload => PROCESS_UPLOAD.name,
             ProcessColumn::Threads => PROCESS_THREADS.name,
             ProcessColumn::User => "User",
             ProcessColumn::Pid => "PID",
@@ -49,6 +58,8 @@ impl ProcessColumn {
             ProcessColumn::Name => "The name of the program this Process runs.",
             ProcessColumn::Cpu => PROCESS_CPU.summary,
             ProcessColumn::Memory => PROCESS_MEMORY.summary,
+            ProcessColumn::Download => PROCESS_DOWNLOAD.summary,
+            ProcessColumn::Upload => PROCESS_UPLOAD.summary,
             ProcessColumn::Threads => PROCESS_THREADS.summary,
             ProcessColumn::User => {
                 "The user account this Process runs as, such as yours, or root for parts of macOS."
@@ -68,6 +79,10 @@ impl ProcessColumn {
             ProcessColumn::Name => Value::Available(process.name.clone()),
             ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &process.cpu_percent),
             ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &process.memory_bytes),
+            ProcessColumn::Download => {
+                metric_text(&PROCESS_DOWNLOAD, &process.download_bytes_per_second)
+            }
+            ProcessColumn::Upload => metric_text(&PROCESS_UPLOAD, &process.upload_bytes_per_second),
             ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &process.threads),
             ProcessColumn::User => Value::Available(process.user.clone()),
             ProcessColumn::Pid => Value::Available(process.pid.to_string()),
@@ -83,6 +98,8 @@ impl ProcessColumn {
             ProcessColumn::Name => Some(SortKey::Text(&process.name)),
             ProcessColumn::Cpu => number(&process.cpu_percent),
             ProcessColumn::Memory => number(&process.memory_bytes),
+            ProcessColumn::Download => number(&process.download_bytes_per_second),
+            ProcessColumn::Upload => number(&process.upload_bytes_per_second),
             ProcessColumn::Threads => number(&process.threads),
             ProcessColumn::User => Some(SortKey::Text(&process.user)),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(process.pid))),
@@ -182,6 +199,8 @@ pub fn process_rows<'a>(
 pub enum Resource {
     Cpu,
     Memory,
+    Download,
+    Upload,
 }
 
 impl Resource {
@@ -190,6 +209,8 @@ impl Resource {
         match self {
             Resource::Cpu => &PROCESS_CPU,
             Resource::Memory => &PROCESS_MEMORY,
+            Resource::Download => &PROCESS_DOWNLOAD,
+            Resource::Upload => &PROCESS_UPLOAD,
         }
     }
 
@@ -198,6 +219,8 @@ impl Resource {
         match self {
             Resource::Cpu => &process.cpu_percent,
             Resource::Memory => &process.memory_bytes,
+            Resource::Download => &process.download_bytes_per_second,
+            Resource::Upload => &process.upload_bytes_per_second,
         }
     }
 
@@ -205,6 +228,8 @@ impl Resource {
         match self {
             Resource::Cpu => ProcessColumn::Cpu,
             Resource::Memory => ProcessColumn::Memory,
+            Resource::Download => ProcessColumn::Download,
+            Resource::Upload => ProcessColumn::Upload,
         }
     }
 }

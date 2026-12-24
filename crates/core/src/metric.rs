@@ -80,6 +80,30 @@ pub const PROCESS_THREADS: Metric = Metric {
     levels: None,
 };
 
+/// How fast one Process receives data from the network.
+pub const PROCESS_DOWNLOAD: Metric = Metric {
+    name: "Download",
+    summary: "How fast this Process receives data from the network, in bytes each second.",
+    explanation: "This is how much data arrived over the network for this Process since the \
+        last Sample, counted each second. Data that Processes send each other inside this Mac \
+        is not counted, because it never leaves the Mac. macOS gives ChiBeChi this number for \
+        your own Processes only, so it is unavailable for Protected Processes.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
+/// How fast one Process sends data to the network.
+pub const PROCESS_UPLOAD: Metric = Metric {
+    name: "Upload",
+    summary: "How fast this Process sends data to the network, in bytes each second.",
+    explanation: "This is how much data this Process sent over the network since the last \
+        Sample, counted each second. Data that Processes send each other inside this Mac is not \
+        counted, because it never leaves the Mac. macOS gives ChiBeChi this number for your own \
+        Processes only, so it is unavailable for Protected Processes.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
 impl Metric {
     /// A value as the user reads it, or why it is unavailable. Never "0" for
     /// an unavailable value.
@@ -170,6 +194,12 @@ pub enum Unit {
     MemorySize,
     /// A whole number, with thousands separators: "1,234".
     Count,
+    /// A size in bytes, written like Finder writes file and disk sizes
+    /// (base 1000): "999 bytes", "1 KB", "12.3 MB", "494.38 GB".
+    FileSize,
+    /// Bytes moved each second, written like [`Unit::FileSize`] per second,
+    /// with zero as a number: "0 bytes/s", "12.3 MB/s".
+    FileSizePerSecond,
 }
 
 impl Unit {
@@ -178,6 +208,9 @@ impl Unit {
             Unit::Percent => format!("{value:.1}%"),
             Unit::MemorySize => format_memory_size(value),
             Unit::Count => group_thousands(value.round() as u64),
+            Unit::FileSize => format_file_size(value),
+            Unit::FileSizePerSecond if value.round() == 0.0 => String::from("0 bytes/s"),
+            Unit::FileSizePerSecond => format!("{}/s", format_file_size(value)),
         }
     }
 
@@ -186,7 +219,7 @@ impl Unit {
     pub fn full_scale(self) -> Option<f64> {
         match self {
             Unit::Percent => Some(100.0),
-            Unit::MemorySize | Unit::Count => None,
+            Unit::MemorySize | Unit::Count | Unit::FileSize | Unit::FileSizePerSecond => None,
         }
     }
 
@@ -195,7 +228,9 @@ impl Unit {
     pub fn format_scale(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.0}%"),
-            Unit::MemorySize | Unit::Count => self.format(value),
+            Unit::MemorySize | Unit::Count | Unit::FileSize | Unit::FileSizePerSecond => {
+                self.format(value)
+            }
         }
     }
 }
@@ -239,6 +274,48 @@ fn format_memory_size(bytes: f64) -> String {
         }
     }
     unreachable!("a u64 byte count is under 16 EB")
+}
+
+/// Writes a size the way Finder writes it (`ByteCountFormatter.CountStyle
+/// .file`, checked on macOS 27.3): the same as [`format_memory_size`], but
+/// each unit is 1000 times the last and the rounded value stays under 1000:
+/// "999 bytes", "1 KB", "1 MB" for 999,500 bytes, "494.38 GB". It rounds in
+/// whole numbers, because dividing by 1000 is not exact in binary and
+/// 1,005,000,000 bytes must round up to "1.01 GB".
+fn format_file_size(bytes: f64) -> String {
+    const UNITS: [(&str, u32); 6] = [
+        ("KB", 0),
+        ("MB", 1),
+        ("GB", 2),
+        ("TB", 2),
+        ("PB", 2),
+        ("EB", 2),
+    ];
+    let bytes = bytes.round() as u64;
+    match bytes {
+        0 => return String::from("Zero KB"),
+        1 => return String::from("1 byte"),
+        2..1000 => return format!("{bytes} bytes"),
+        _ => {}
+    }
+    let mut unit_bytes: u128 = 1;
+    for (unit, decimals) in UNITS {
+        unit_bytes *= 1000;
+        let scale = 10_u128.pow(decimals);
+        // `bytes / unit_bytes` with `decimals` decimals, rounded half up.
+        let rounded = (u128::from(bytes) * scale * 2 + unit_bytes) / (unit_bytes * 2);
+        if rounded < 1000 * scale {
+            let whole = rounded / scale;
+            let fraction = format!("{:0width$}", rounded % scale, width = decimals as usize);
+            let fraction = fraction.trim_end_matches('0');
+            return if fraction.is_empty() {
+                format!("{whole} {unit}")
+            } else {
+                format!("{whole}.{fraction} {unit}")
+            };
+        }
+    }
+    unreachable!("a u64 byte count is under 19 EB")
 }
 
 /// A whole number with a comma between each group of three digits: "1,234".

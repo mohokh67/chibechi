@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Network;
+
 /// One snapshot of every metric at one moment.
 ///
 /// A Sample file holds Samples as JSON Lines (one Sample per line). Every
@@ -22,6 +24,9 @@ pub struct Sample {
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
+    /// The traffic of each Network Interface.
+    #[serde(default)]
+    pub network: Network,
 }
 
 /// System-wide CPU metrics.
@@ -59,6 +64,15 @@ pub struct Process {
     /// How many threads the Process runs.
     #[serde(default)]
     pub threads: Value<f64>,
+    /// Bytes per second the Process received from the network since the
+    /// previous Sample. Data between Processes inside this Mac (loopback) is
+    /// not counted.
+    #[serde(default)]
+    pub download_bytes_per_second: Value<f64>,
+    /// Bytes per second the Process sent to the network since the previous
+    /// Sample, loopback not counted.
+    #[serde(default)]
+    pub upload_bytes_per_second: Value<f64>,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.
