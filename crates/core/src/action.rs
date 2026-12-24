@@ -422,11 +422,7 @@ fn check(subject: Subject, action: ProcessAction) -> ActionCheck {
         ));
     }
     let targets = targets(&subject, action);
-    let protected: Vec<&Process> = targets
-        .iter()
-        .copied()
-        .filter(|process| process.is_protected())
-        .collect();
+    let protected = protected(&targets);
     let limited_mode = protected.iter().any(|process| process.needs_helper());
     if limited_mode && protected.len() == targets.len() {
         return ActionCheck::NeedsHelper(needs_helper_reason(&subject, &protected));
@@ -450,39 +446,49 @@ fn is_critical(process: &Process) -> bool {
     is_critical_pid(process.pid)
 }
 
+/// The Protected Processes among `targets`.
+fn protected<'a>(targets: &[&'a Process]) -> Vec<&'a Process> {
+    targets
+        .iter()
+        .copied()
+        .filter(|process| process.is_protected())
+        .collect()
+}
+
+/// That `subject` runs as the users of its Protected Processes `protected`,
+/// not as the user of ChiBeChi.
+fn runs_as(subject: &Subject, protected: &[&Process]) -> String {
+    let users = user_list(protected.iter().copied());
+    match subject {
+        Subject::App(app) => format!(
+            "{} runs as {users}, not as you, so its Processes are Protected Processes.",
+            app.name
+        ),
+        Subject::Process(_) => format!(
+            "{} runs as {users}, not as you, so it is a Protected Process.",
+            who(subject)
+        ),
+    }
+}
+
 /// Why an action on the Protected Processes `protected` of `subject` does
 /// not run in Limited Mode.
 fn needs_helper_reason(subject: &Subject, protected: &[&Process]) -> String {
-    let users = user_list(protected.iter().copied());
-    let (who, them) = match subject {
-        Subject::App(app) => (
-            format!(
-                "{} runs as {users}, not as you, so its Processes are Protected Processes.",
-                app.name
-            ),
-            "them",
-        ),
-        Subject::Process(_) => (
-            format!(
-                "{} runs as {users}, not as you, so it is a Protected Process.",
-                who(subject)
-            ),
-            "it",
-        ),
+    let them = match subject {
+        Subject::App(_) => "them",
+        Subject::Process(_) => "it",
     };
     format!(
-        "{who} macOS lets ChiBeChi act on {them} only through the Helper, which is not installed \
-         or not running (Limited Mode)."
+        "{} macOS lets ChiBeChi act on {them} only through the Helper, which is not installed \
+         or not running (Limited Mode).",
+        runs_as(subject, protected)
     )
 }
 
 /// Which Protected Processes `action` on `subject` reaches, and why that
 /// needs care, for its confirmation.
 fn protected_detail(subject: &Subject, action: ProcessAction) -> String {
-    let protected: Vec<&Process> = targets(subject, action)
-        .into_iter()
-        .filter(|process| process.is_protected())
-        .collect();
+    let protected = protected(&targets(subject, action));
     let who = match subject {
         Subject::App(_) => {
             let names: Vec<String> = protected
@@ -499,11 +505,7 @@ fn protected_detail(subject: &Subject, action: ProcessAction) -> String {
                 ),
             }
         }
-        Subject::Process(process) => format!(
-            "{} runs as {}, not as you, so it is a Protected Process.",
-            who(subject),
-            process.user
-        ),
+        Subject::Process(_) => runs_as(subject, &protected),
     };
     let them = if protected.len() == 1 { "it" } else { "them" };
     format!(
