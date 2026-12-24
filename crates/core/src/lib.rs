@@ -2,18 +2,36 @@
 //! UI shows. It has no UI and never calls macOS directly: everything from
 //! macOS comes in through a [`Platform`].
 
+mod action;
+mod cpu;
+mod disk;
+mod gpu;
+mod memory;
 mod metric;
 mod monitor;
 mod network;
 mod platform;
 mod process;
 mod sample;
+mod sensor;
+mod settings;
 mod system_settings;
+mod version_check;
 mod wifi;
 
+pub use action::{
+    ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, ActionTarget,
+    Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action,
+};
+pub use cpu::{
+    CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
+};
+pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
+pub use gpu::{Gpu, GpuMetric};
+pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
-    Level, Levels, Metric, PROCESS_CPU, PROCESS_DOWNLOAD, PROCESS_MEMORY, PROCESS_THREADS,
-    PROCESS_UPLOAD, TOTAL_CPU, Unit,
+    Level, Levels, Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD,
+    PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, TOTAL_CPU, Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
 pub use network::{
@@ -26,7 +44,13 @@ pub use process::{
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };
+pub use sensor::{Battery, BatteryDetail, Sensor, Sensors};
+pub use settings::{Settings, UpdateRate, read_settings_file, write_settings_file};
 pub use system_settings::SettingsPane;
+pub use version_check::{
+    LATEST_RELEASE_URL, Release, ReleaseResponse, VERSION_CHECK_INTERVAL, VersionCheck,
+    VersionCheckError, read_version_check_file, write_version_check_file,
+};
 pub use wifi::{
     Band, Channel, Field, LocationPermission, NameMissing, NetworkName, WIFI_CHANNEL,
     WIFI_IP_ADDRESSES, WIFI_NETWORK_NAME, WiFi, WiFiMetric,

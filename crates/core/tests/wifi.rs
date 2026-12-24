@@ -45,11 +45,16 @@ fn sample(seconds: u64, wifi: Value<Option<WiFi>>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Default::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(Vec::new()),
+        memory: Default::default(),
         network: Network {
             interfaces: Value::Available(Vec::new()),
             wifi,
         },
+        sensors: Default::default(),
+        battery: Default::default(),
     }
 }
 

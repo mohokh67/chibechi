@@ -1,14 +1,24 @@
 //! The Platform: the only boundary between the core and macOS.
 
-use crate::{Sample, Unavailable, Value};
+use crate::{ActionError, ActionTarget, ProcessAction, Sample, Unavailable, Value};
 
-/// The only way the core reaches macOS.
+/// The only way the core reaches macOS. It takes Samples, runs Process
+/// Actions and asks for Location permission.
 ///
 /// The app wires in the real Platform. Tests use [`FakePlatform`], which
 /// replays recorded Samples.
 pub trait Platform {
     /// Takes one Sample of every metric at this moment.
     fn sample(&mut self) -> Sample;
+
+    /// Runs `action` on exactly the Process `target`. When its PID belongs
+    /// to another Process by now, or the Process runs another program, it
+    /// sends nothing and returns [`ActionError::Ended`].
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError>;
 
     /// Whether the next Samples read Wi-Fi details. Reading them costs CPU
     /// time, so the UI asks for them only while it shows the Network page.
@@ -21,10 +31,15 @@ pub trait Platform {
     fn request_location_permission(&mut self);
 }
 
-/// A Platform that replays recorded Samples in order, and records every time
-/// it is asked for Location permission.
+/// A Platform that replays recorded Samples in order, and records every
+/// Process Action it runs and every time it is asked for Location
+/// permission.
 pub struct FakePlatform {
     samples: std::vec::IntoIter<Sample>,
+    /// The Processes of the newest replayed Sample: the only ones a Process
+    /// Action can reach.
+    running: Vec<ActionTarget>,
+    ran: Vec<(ActionTarget, ProcessAction)>,
     /// Whether replayed Samples keep their Wi-Fi details: only while they
     /// are watched, as the real Platform reads them only then.
     watching_wifi: bool,
@@ -35,9 +50,16 @@ impl FakePlatform {
     pub fn new(samples: Vec<Sample>) -> Self {
         Self {
             samples: samples.into_iter(),
+            running: Vec::new(),
+            ran: Vec::new(),
             watching_wifi: false,
             location_requests: 0,
         }
+    }
+
+    /// Every Process Action this Platform ran, oldest first.
+    pub fn ran_actions(&self) -> &[(ActionTarget, ProcessAction)] {
+        &self.ran
     }
 
     /// How many times this Platform was asked for Location permission.
@@ -61,7 +83,25 @@ impl Platform for FakePlatform {
         if !self.watching_wifi {
             sample.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
+        self.running = match &sample.processes {
+            Value::Available(processes) => processes.iter().filter_map(ActionTarget::of).collect(),
+            Value::Unavailable(_) => Vec::new(),
+        };
         sample
+    }
+
+    /// Runs `action` when `target` is in the newest replayed Sample, as the
+    /// real Platform would, and records it.
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.ran.push((target, action));
+        Ok(())
     }
 
     fn watch_wifi(&mut self, watch: bool) {
