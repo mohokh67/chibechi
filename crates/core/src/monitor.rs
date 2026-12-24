@@ -123,7 +123,8 @@ impl<P: Platform> Monitor<P> {
     /// another Process.
     pub fn run_action(&mut self, request: ActionRequest) -> &ActionReport {
         let action = request.action();
-        let quit_app = action == ProcessAction::Quit && matches!(request.subject(), Subject::App(_));
+        let quit_app =
+            action == ProcessAction::Quit && matches!(request.subject(), Subject::App(_));
         let outcomes: Vec<Result<(), ActionError>> = targets(request.subject(), action)
             .into_iter()
             .map(|process| {

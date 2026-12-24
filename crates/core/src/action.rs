@@ -341,7 +341,11 @@ pub fn check_app_action(app: &App, action: ProcessAction) -> ActionCheck {
 }
 
 fn check(subject: Subject, action: ProcessAction) -> ActionCheck {
-    if let Some(critical) = subject.processes().iter().find(|process| is_critical(process)) {
+    if let Some(critical) = subject
+        .processes()
+        .iter()
+        .find(|process| is_critical(process))
+    {
         let who = match &subject {
             Subject::App(app) => format!("{} has a Critical Process, {}.", app.name, critical.name),
             Subject::Process(_) => format!("{} is a Critical Process.", critical.name),
@@ -496,7 +500,7 @@ impl ActionReport {
                 format!(
                     "Could not {what} {failed} of the {} Processes of {}: {error}. It reached \
                      the others.",
-                    self.subject.processes().len(),
+                    targets(&self.subject, action).len(),
                     subject_name(&self.subject),
                 )
             }
@@ -534,7 +538,11 @@ impl ActionReport {
         }
         let running = targets(&self.subject, self.action)
             .into_iter()
-            .any(|asked| processes.iter().any(|process| process.is_same_process(asked)));
+            .any(|asked| {
+                processes
+                    .iter()
+                    .any(|process| process.is_same_process(asked))
+            });
         if !running {
             self.result = ActionResult::Done;
         } else if self

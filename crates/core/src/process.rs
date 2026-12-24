@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use crate::app::{app_bundles, app_name};
-use crate::{App, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Subject, Value};
+use crate::{Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, Process, Subject, Value};
 
 /// A column of the Process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -77,26 +77,23 @@ impl ProcessColumn {
         }
     }
 
-    /// What the column shows for the row of `app`: the totals of its
-    /// Processes, the users they run as and where its bundle is. An App has
-    /// no PID of its own.
-    pub fn app_text(self, app: &App) -> Value<String> {
+    /// What the column shows for the row of `subject`: for a Process, as
+    /// [`ProcessColumn::text`]; for an App, the totals of its Processes, the
+    /// users they run as and where its bundle is. An App has no PID of its
+    /// own.
+    pub fn subject_text(self, subject: &Subject) -> Value<String> {
+        let app = match subject {
+            Subject::App(app) => app,
+            Subject::Process(process) => return self.text(process),
+        };
         match self {
             ProcessColumn::Name => Value::Available(app.name.clone()),
-            ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &app_total(self, app)),
-            ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &app_total(self, app)),
-            ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &app_total(self, app)),
+            ProcessColumn::Cpu => metric_text(&PROCESS_CPU, &app.total(|p| &p.cpu_percent)),
+            ProcessColumn::Memory => metric_text(&PROCESS_MEMORY, &app.total(|p| &p.memory_bytes)),
+            ProcessColumn::Threads => metric_text(&PROCESS_THREADS, &app.total(|p| &p.threads)),
             ProcessColumn::User => Value::Available(app.users()),
             ProcessColumn::Pid => Value::Available(String::new()),
             ProcessColumn::Path => Value::Available(app.bundle_path.clone()),
-        }
-    }
-
-    /// What the column shows for the row of `subject`.
-    pub fn subject_text(self, subject: &Subject) -> Value<String> {
-        match subject {
-            Subject::App(app) => self.app_text(app),
-            Subject::Process(process) => self.text(process),
         }
     }
 
@@ -126,24 +123,16 @@ impl ProcessColumn {
             Subject::App(app) => app,
             Subject::Process(process) => return self.sort_key(process),
         };
+        let number = |total: Value<f64>| total.available().map(|total| SortKey::Number(*total));
         match self {
             ProcessColumn::Name => Some(SortKey::Text(Cow::Borrowed(&app.name))),
-            ProcessColumn::Cpu | ProcessColumn::Memory | ProcessColumn::Threads => {
-                app_total(self, app).available().map(|total| SortKey::Number(*total))
-            }
+            ProcessColumn::Cpu => number(app.total(|p| &p.cpu_percent)),
+            ProcessColumn::Memory => number(app.total(|p| &p.memory_bytes)),
+            ProcessColumn::Threads => number(app.total(|p| &p.threads)),
             ProcessColumn::User => Some(SortKey::Text(Cow::Owned(app.users()))),
             ProcessColumn::Pid => Some(SortKey::Number(f64::from(lowest_pid(subject)))),
             ProcessColumn::Path => Some(SortKey::Text(Cow::Borrowed(&app.bundle_path))),
         }
-    }
-}
-
-/// The total of a metric column over the Processes of `app`.
-fn app_total(column: ProcessColumn, app: &App) -> Value<f64> {
-    match column {
-        ProcessColumn::Cpu => app.total(|process| &process.cpu_percent),
-        ProcessColumn::Memory => app.total(|process| &process.memory_bytes),
-        _ => app.total(|process| &process.threads),
     }
 }
 
