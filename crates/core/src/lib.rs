@@ -2,12 +2,14 @@
 //! UI shows. It has no UI and never calls macOS directly: everything from
 //! macOS comes in through a [`Platform`].
 
+mod memory;
 mod metric;
 mod monitor;
 mod platform;
 mod process;
 mod sample;
 
+pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_MEMORY, PROCESS_THREADS, TOTAL_CPU, Unit,
 };

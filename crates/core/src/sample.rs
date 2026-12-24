@@ -6,6 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::Memory;
+
 /// One snapshot of every metric at one moment.
 ///
 /// A Sample file holds Samples as JSON Lines (one Sample per line). Every
@@ -22,6 +24,9 @@ pub struct Sample {
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
+    /// System-wide memory metrics.
+    #[serde(default)]
+    pub memory: Memory,
 }
 
 /// System-wide CPU metrics.

@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, Process, TimeRange, Unavailable, Value};
+use chibechi_core::{MemoryMetric, Monitor, Process, TimeRange, Unavailable, Value};
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
@@ -28,6 +28,46 @@ fn total_cpu_is_measured_from_the_second_sample() {
     assert!(
         (0.0..=100.0).contains(&percent),
         "{percent}% is out of range"
+    );
+}
+
+#[test]
+fn memory_is_measured_without_the_helper() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    let newest = |metric: MemoryMetric| {
+        let points = monitor.memory(metric, TimeRange::Live).unwrap();
+        assert_eq!(points.len(), 2, "{metric:?}");
+        points[1]
+            .value
+            .available()
+            .copied()
+            .unwrap_or_else(|| panic!("{metric:?} is measured: {:?}", points[1].value))
+    };
+    let physical = newest(MemoryMetric::Physical);
+    assert!(physical >= 4e9, "{physical} bytes of memory");
+    let used = newest(MemoryMetric::Used);
+    let cached = newest(MemoryMetric::CachedFiles);
+    assert!(used > 0.0 && used + cached <= physical, "{used} + {cached}");
+    for metric in [MemoryMetric::App, MemoryMetric::Wired] {
+        assert!(newest(metric) > 0.0, "{metric:?}");
+    }
+    for metric in [
+        MemoryMetric::Compressed,
+        MemoryMetric::SwapUsed,
+        MemoryMetric::SwapActivity,
+    ] {
+        assert!(newest(metric) >= 0.0, "{metric:?}");
+    }
+    let pressure = newest(MemoryMetric::Pressure);
+    assert!(
+        MemoryMetric::Pressure
+            .metric()
+            .level(&Value::Available(pressure))
+            .is_some()
     );
 }
 
