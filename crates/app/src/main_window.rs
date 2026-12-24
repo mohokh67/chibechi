@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{ActionRequest, Monitor, Process, UpdateRate};
+use chibechi_core::{ActionRequest, Monitor, Process, UpdateRate, Value};
 use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
     Window, div, px,
@@ -160,15 +160,20 @@ impl MainWindow {
     }
 
     /// Samples read the socket list only while the Ports page or the
-    /// network part of Process Detail shows: reading it costs CPU time.
+    /// network part of Process Detail shows: reading it costs CPU time. They
+    /// ask the Helper for the sockets of Protected Processes only while the
+    /// Ports page or the network part of a Protected Process shows.
     fn watch_sockets(&mut self, cx: &Context<Self>) {
         let detail = self.process_detail.read(cx);
-        let watch = if detail.process().is_some() {
-            detail.shows_network()
-        } else {
-            self.page == Page::Ports
+        let (watch, through_helper) = match detail.process() {
+            Some(process) => (
+                detail.shows_network(),
+                detail.shows_network() && process.protected == Value::Available(true),
+            ),
+            None => (self.page == Page::Ports, self.page == Page::Ports),
         };
         self.monitor.watch_ports(watch);
+        self.monitor.watch_protected_ports(through_helper);
     }
 
     fn show_ports(&mut self, cx: &mut Context<Self>) {

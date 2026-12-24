@@ -726,7 +726,7 @@ fn a_process_with_no_sockets_shows_empty_lists_not_an_error() {
 
     let detail = monitor.process_detail(&ld).unwrap();
 
-    assert_eq!(detail.network, Value::Available(Ports::default()));
+    assert_eq!(port_numbers(network(&detail)), (vec![], vec![]));
 }
 
 #[test]
@@ -784,9 +784,10 @@ fn the_network_section_of_a_protected_process_needs_the_helper() {
 }
 
 #[test]
-fn hidden_sockets_alone_do_not_promise_more_with_the_helper() {
-    // The Helper does not read the socket list, so installing it would not
-    // show them.
+fn hidden_sockets_alone_do_not_ask_for_the_helper() {
+    // Whether the Helper gives the sockets shows only once the network
+    // section reads them (it refuses a user who is not an admin), so the
+    // hidden sockets alone never ask the user to install it.
     let fields = DetailFields {
         sockets_hidden: Some(Unavailable::NeedsHelper),
         ..cargo_fields()

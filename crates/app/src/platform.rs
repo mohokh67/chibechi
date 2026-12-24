@@ -12,8 +12,8 @@ use std::net::IpAddr;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, Cpu, DetailFields, LaunchdDefinitions, Platform, ProcessAction,
-    Sample, Timestamp, Unavailable, Value,
+    ActionError, ActionTarget, Cpu, DetailFields, HelperSockets, LaunchdDefinitions, Platform,
+    ProcessAction, Sample, Timestamp, Unavailable, Value,
 };
 use chibechi_helper::Client;
 use mach2::kern_return::KERN_SUCCESS;
@@ -124,6 +124,10 @@ impl Platform for MacPlatform {
 
     fn watch_sockets(&mut self, watch: bool) {
         self.sockets.watch(watch);
+    }
+
+    fn helper_sockets(&mut self) -> Value<HelperSockets> {
+        self.sockets.read_through_helper()
     }
 
     fn read_launchd_definitions(&mut self) {

@@ -1,9 +1,10 @@
 //! The Ports page: the Listening Ports and Connections of the user's own
-//! Processes, who can reach each Listening Port, and Process Actions on the
-//! owner of the selected row. A search for a port number shows its owner at
-//! once. A port launchd holds for a service names the service and points to
-//! where System Settings turns it off. "Hide System Processes" is on by
-//! default here, and a chip counts the ports it hides.
+//! Processes, and through the Helper those of Protected Processes, who can
+//! reach each Listening Port, and Process Actions on the owner of the
+//! selected row. A search for a port number shows its owner at once. A port
+//! launchd holds for a service names the service and points to where System
+//! Settings turns it off. "Hide System Processes" is on by default here,
+//! and a chip counts the ports it hides.
 
 use std::time::{Duration, SystemTime};
 
@@ -35,6 +36,10 @@ use crate::settings;
 /// What macOS hides from ChiBeChi without the Helper.
 pub(crate) const LIMITED_MODE: &str = "Limited Mode: macOS shows ChiBeChi only the ports of your own \
     Processes. The ports of Protected Processes need the Helper.";
+
+/// What a socket list the Helper cut short may leave out.
+pub(crate) const CUT_SHORT: &str = "The Helper's socket list was too long to send in full, so some \
+    ports of Protected Processes may be missing.";
 
 /// The Ports page. It keeps its view, search and selection while the user is
 /// on other pages.
@@ -204,12 +209,12 @@ impl Render for PortsPage {
                             ),
                     ),
             )
-            .child(
+            .children(missing_ports_note(&rows.ports).map(|note| {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(LIMITED_MODE),
-            )
+                    .child(note)
+            }))
             .child(
                 h_flex()
                     .justify_between()
@@ -234,6 +239,24 @@ impl Render for PortsPage {
                     .map(|report| process_actions::result_line(report, cx)),
             )
             .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+/// What the lists leave out of the ports of Protected Processes, if
+/// anything: all of them in Limited Mode, or some when the Helper cut its
+/// socket list short.
+fn missing_ports_note(ports: &Result<Ports, Unavailable>) -> Option<SharedString> {
+    let ports = ports.as_ref().ok()?;
+    match &ports.protected_ports_hidden {
+        Some(Unavailable::NeedsHelper) => Some(LIMITED_MODE.into()),
+        Some(reason) => Some(
+            format!(
+                "The ports of Protected Processes are missing. {}",
+                reason.text()
+            )
+            .into(),
+        ),
+        None => ports.cut_short.then_some(CUT_SHORT.into()),
     }
 }
 

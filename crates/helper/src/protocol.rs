@@ -1,7 +1,7 @@
 //! The messages between the app and the Helper, and the checks each side
 //! makes on what it receives.
 //!
-//! A message is JSON, `{"version": 3, "body": ...}`, carried as one XPC data
+//! A message is JSON, `{"version": 4, "body": ...}`, carried as one XPC data
 //! value. Each side reads only messages of [`VERSION`] and up to a size limit,
 //! and refuses any field it does not know.
 
@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::detail::Detail;
 use crate::libproc::Usage;
+use crate::sockets::Found;
 
 /// The key of the request data in an XPC message.
 pub(crate) const REQUEST_KEY: &CStr = c"request";
@@ -24,9 +25,9 @@ pub(crate) const REPLY_KEY: &CStr = c"reply";
 /// The version of the messages. The app and the Helper ship in one bundle, so
 /// they always match unless an old Helper still runs after an update.
 ///
-/// The core's `ProcessAction` and `ActionError` are part of the messages, so
-/// a change to either changes them too.
-pub const VERSION: u32 = 3;
+/// The core's `ProcessAction`, `ActionError` and `Protocol` are part of the
+/// messages, so a change to any of them changes them too.
+pub const VERSION: u32 = 4;
 
 /// The highest PID macOS gives a Process (`PID_MAX` in the kernel).
 pub const MAX_PID: u32 = 99_999;
@@ -42,11 +43,17 @@ pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 /// [`MAX_PIDS`] Processes. The Helper refuses to send a larger one.
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
+/// The most sockets one [`SocketList`] holds. A socket takes at most about
+/// 350 bytes of JSON, so a full list stays under [`MAX_REPLY_BYTES`]. A Mac
+/// has a few hundred to a few thousand sockets open.
+pub const MAX_SOCKETS: usize = 16_384;
+
 /// What the app asks the Helper to do.
 ///
 /// The Helper has exactly two jobs (ADR 0002): reading Protected Process data
-/// ([`Request::ReadUsage`] and [`Request::ReadDetail`]) and Process Actions on
-/// Protected Processes ([`Request::RunAction`]). It does nothing else.
+/// ([`Request::ReadUsage`], [`Request::ReadDetail`] and
+/// [`Request::ReadSockets`]) and Process Actions on Protected Processes
+/// ([`Request::RunAction`]). It does nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -55,6 +62,10 @@ pub enum Request {
     /// Read the Process Detail of exactly the Process with this PID and PID
     /// version, which the user opened.
     ReadDetail { pid: u32, pid_version: u32 },
+    /// Read the socket list of every user, which holds the Listening Ports
+    /// and Connections of Protected Processes. The Helper answers only an
+    /// admin (ADR 0005). It names no field, and no field is allowed.
+    ReadSockets {},
     /// Run one of the five Process Actions on exactly the Process with this
     /// PID and PID version (ADR 0004). The Helper runs it only for an admin,
     /// and never on a Critical Process.
@@ -76,6 +87,9 @@ pub enum Reply {
     /// PID names another Process by now, or the Process runs another
     /// program.
     Detail(Option<Detail>),
+    /// The socket list of a [`Request::ReadSockets`], or why macOS did not
+    /// give it even to root.
+    Sockets(Result<SocketList, Unavailable>),
     /// What came of a [`Request::RunAction`]: the signal was sent, or why
     /// nothing was sent.
     Action(Result<(), ActionError>),
@@ -89,6 +103,28 @@ pub enum Reply {
 pub struct ProcessUsage {
     pub pid: u32,
     pub usage: Result<Usage, Unavailable>,
+}
+
+/// The socket list of every user, as the Helper read it with root rights.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SocketList {
+    /// At most [`MAX_SOCKETS`] sockets, each with an id that stays the same
+    /// from read to read while it is open
+    /// ([`read_sockets`](crate::sockets::read_sockets)).
+    pub sockets: Vec<Found>,
+    /// Whether the Helper left sockets out, to stay under [`MAX_SOCKETS`].
+    pub cut_short: bool,
+}
+
+impl SocketList {
+    /// The list of `sockets`, cut to the first [`MAX_SOCKETS`] when there
+    /// are more, and then marked cut short.
+    pub fn capped(mut sockets: Vec<Found>) -> Self {
+        let cut_short = sockets.len() > MAX_SOCKETS;
+        sockets.truncate(MAX_SOCKETS);
+        Self { sockets, cut_short }
+    }
 }
 
 /// Why a message was not read.
@@ -130,6 +166,15 @@ pub enum ProtocolError {
     /// A Process Action asked by a user who is not an admin of this Mac.
     NotAdmin {
         uid: u32,
+    },
+    /// A user who is not an admin of this Mac asked for the socket list of
+    /// every user.
+    NotYourSockets {
+        uid: u32,
+    },
+    /// A socket list longer than [`MAX_SOCKETS`].
+    TooManySockets {
+        count: usize,
     },
 }
 
@@ -174,6 +219,14 @@ impl fmt::Display for ProtocolError {
                 f,
                 "only an admin can act on Protected Processes, and user {uid} is not one"
             ),
+            ProtocolError::NotYourSockets { uid } => write!(
+                f,
+                "only an admin may read the sockets of other users, and user {uid} is not one"
+            ),
+            ProtocolError::TooManySockets { count } => write!(
+                f,
+                "the reply lists {count} sockets, more than {MAX_SOCKETS}"
+            ),
         }
     }
 }
@@ -203,6 +256,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, ProtocolError> {
     match &request {
         Request::ReadUsage { pids } => check_pids(pids)?,
         Request::ReadDetail { pid, .. } => check_pids(&[*pid])?,
+        Request::ReadSockets {} => {}
         Request::RunAction { pid, .. } => check_action_target(*pid)?,
     }
     Ok(request)
@@ -228,6 +282,15 @@ pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolEr
                 .eq(pids.iter().copied())
             {
                 return Err(ProtocolError::WrongProcesses);
+            }
+        }
+        (Request::ReadSockets {}, Reply::Sockets(list)) => {
+            if let Ok(list) = list
+                && list.sockets.len() > MAX_SOCKETS
+            {
+                return Err(ProtocolError::TooManySockets {
+                    count: list.sockets.len(),
+                });
             }
         }
         // A reply of another kind answers another request.

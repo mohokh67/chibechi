@@ -8,20 +8,22 @@
 //! - the Helper's side, [`server::run`], which the `chibechi-helper` binary
 //!   runs;
 //! - the app's side, [`Client`];
-//! - the libproc calls both make ([`libproc`] for usage and signals,
-//!   [`detail`] for Process Detail): the app for the user's own Processes,
-//!   the Helper for Protected Processes.
+//! - the macOS reads both make ([`libproc`] for usage and signals,
+//!   [`detail`] for Process Detail, [`sockets`] for the socket list): the
+//!   app for the user's own Processes, the Helper for Protected Processes.
 //!
 //! Each end checks the other's code signature on every message
 //! ([`PeerRequirement`]), built from the identity in [`config`]. The Helper
-//! also gives another user's Process Detail only to an admin (ADR 0006), and
-//! runs a Process Action only for an admin (ADR 0007).
+//! also gives another user's Process Detail only to an admin (ADR 0006),
+//! the socket list of every user only to an admin (ADR 0005), and runs a
+//! Process Action only for an admin (ADR 0007).
 
 pub mod config;
 pub mod detail;
 pub mod libproc;
 pub mod protocol;
 pub mod server;
+pub mod sockets;
 
 mod admin;
 mod client;

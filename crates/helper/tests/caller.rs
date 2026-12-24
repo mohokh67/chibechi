@@ -1,10 +1,11 @@
 //! Who may read the Process Detail of whose Process through the Helper: the
 //! environment of another user's Process can hold that user's passwords and
-//! keys, and any user of the Mac can run ChiBeChi.
+//! keys, and any user of the Mac can run ChiBeChi. Who may read the socket
+//! list of every user, which shows where each user's Processes connect.
 
 use std::process::Command;
 
-use chibechi_helper::server::may_read_detail;
+use chibechi_helper::server::{may_read_detail, may_read_sockets};
 
 const ROOT: libc::uid_t = 0;
 /// The user `nobody`, who is no admin.
@@ -40,4 +41,11 @@ fn only_an_admin_may_read_the_process_detail_of_another_users_process() {
     assert!(!may_read_detail(NOBODY, ROOT));
     assert!(!may_read_detail(NOBODY, this_user()));
     assert_eq!(may_read_detail(this_user(), ROOT), this_user_is_admin());
+}
+
+#[test]
+fn only_root_and_admins_may_read_the_socket_list_of_every_user() {
+    assert!(may_read_sockets(ROOT));
+    assert!(!may_read_sockets(NOBODY));
+    assert_eq!(may_read_sockets(this_user()), this_user_is_admin());
 }

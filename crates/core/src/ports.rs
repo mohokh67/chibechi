@@ -4,12 +4,16 @@
 //! Ports data is live only: a Sample file never holds the socket list, and
 //! the Monitor keeps it only for the newest Sample.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
+
+use serde::{Deserialize, Serialize};
 
 use crate::labels::is_known_system_process;
 use crate::launchd;
-use crate::{App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp, Value, apps};
+use crate::{
+    App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp, Unavailable, Value, apps,
+};
 
 /// launchd's PID. macOS never gives it to another Process.
 const LAUNCHD_PID: u32 = 1;
@@ -48,13 +52,28 @@ pub struct Socket {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct SocketId {
     /// Which time the Platform started to follow sockets, counted from 1.
+    /// A socket of the Helper's list ([`HelperSockets`]) has generation 0:
+    /// its number comes from what stays the same while it is open, so it is
+    /// the same in every read.
     pub generation: u64,
     /// The socket's number within that generation.
     pub number: u64,
 }
 
+/// The socket list the Helper read as root: the sockets of every user's
+/// Processes, which macOS hides from ChiBeChi. The Monitor takes from it
+/// only the sockets of Protected Processes.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HelperSockets {
+    pub sockets: Vec<Socket>,
+    /// Whether the Helper left sockets out, to keep its reply under its
+    /// size limit.
+    pub cut_short: bool,
+}
+
 /// How a socket sends data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Protocol {
     /// TCP, which sets up a connection before it sends data, in this state.
     Tcp(TcpState),
@@ -73,7 +92,8 @@ impl Protocol {
 }
 
 /// The state of a TCP connection, as the kernel names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum TcpState {
     Closed,
     Listen,
@@ -394,6 +414,13 @@ pub struct Ports {
     pub listening_ports: Vec<ListeningPort>,
     /// Every Connection, grouped by owner.
     pub connections: Vec<Connection>,
+    /// Why the lists leave out the ports of Protected Processes, or `None`
+    /// when they hold them from the Helper's socket list. In Limited Mode,
+    /// or when the Helper refuses, it is [`Unavailable::NeedsHelper`].
+    pub protected_ports_hidden: Option<Unavailable>,
+    /// Whether the Helper cut its socket list short, so ports of Protected
+    /// Processes may be missing.
+    pub cut_short: bool,
     /// Whether launchd's service definitions may miss a port: the Platform
     /// skipped a definition it could not read, or a newer read has not
     /// ended yet.
@@ -521,7 +548,7 @@ impl Ports {
                 .into_iter()
                 .filter(|connection| held(&connection.owner))
                 .collect(),
-            launchd_definitions_incomplete: self.launchd_definitions_incomplete,
+            ..self
         }
     }
 
@@ -655,6 +682,30 @@ fn is_hidden_char(char: char) -> bool {
                 | '\u{2060}'..='\u{2069}'
                 | '\u{FEFF}'
         )
+}
+
+/// Adds to `own`, the socket list the Platform read itself, the sockets of
+/// Protected Processes from `helper`, the Helper's list of every user's
+/// sockets. Each Process gets its sockets from one list only: a Protected
+/// Process from the Helper's, every other Process (own, ended, or with an
+/// unknown label) from the Platform's own. So no socket comes twice, though
+/// the two lists number their sockets apart.
+pub(crate) fn add_helper_sockets(
+    own: &mut Vec<Socket>,
+    helper: Vec<Socket>,
+    processes: &[Process],
+) {
+    let protected: HashSet<u32> = processes
+        .iter()
+        .filter(|process| process.protected == Value::Available(true))
+        .map(|process| process.pid)
+        .collect();
+    own.retain(|socket| !protected.contains(&socket.owner_pid));
+    own.extend(
+        helper
+            .into_iter()
+            .filter(|socket| protected.contains(&socket.owner_pid)),
+    );
 }
 
 /// Each Listening Port launchd holds among `sockets`, by its socket id,

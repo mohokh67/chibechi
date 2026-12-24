@@ -25,7 +25,7 @@ use gpui_component::{
 use crate::InstallHelper;
 use crate::main_window::MainWindow;
 use crate::metric_view::{plain_words_tooltip, value_row};
-use crate::ports_page::{LIMITED_MODE, PortColumn, Row};
+use crate::ports_page::{CUT_SHORT, LIMITED_MODE, PortColumn, Row};
 use crate::process_actions::{self, RunAction};
 
 /// How far each level of the parent/child tree is indented.
@@ -728,6 +728,14 @@ fn network(network: &Value<Ports>, cx: &App) -> AnyElement {
     v_flex()
         .size_full()
         .gap_4()
+        .when(ports.cut_short, |part| {
+            part.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(CUT_SHORT),
+            )
+        })
         .child(port_list(
             "Listening Ports",
             "This Process waits for no connections.",

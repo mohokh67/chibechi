@@ -27,7 +27,7 @@ pub struct ProcessDetail {
     /// Sample, or why they are unavailable: the Samples read the socket list
     /// only while Ports or this part of Process Detail shows
     /// ([`Monitor::watch_ports`](crate::Monitor::watch_ports)), and the
-    /// Platform may not see the sockets of this Process
+    /// Platform may see the sockets of this Process only through the Helper
     /// ([`DetailFields::sockets_hidden`]).
     pub network: Value<Ports>,
 }
@@ -46,9 +46,17 @@ impl ProcessDetail {
             threads.sort_by(Thread::busiest_first);
         }
         let (ancestors, children) = family(processes, process);
+        // The Helper's socket list holds the sockets the Platform's own
+        // read leaves out.
+        if ports
+            .as_ref()
+            .is_ok_and(|ports| ports.protected_ports_hidden.is_none())
+        {
+            fields.sockets_hidden = None;
+        }
         let network = match (&fields.sockets_hidden, ports) {
-            (Some(reason), _) => Value::Unavailable(reason.clone()),
-            (None, Err(reason)) => Value::Unavailable(reason),
+            (_, Err(reason)) => Value::Unavailable(reason),
+            (Some(reason), Ok(_)) => Value::Unavailable(reason.clone()),
             (None, Ok(ports)) => Value::Available(ports.held_by(process)),
         };
         Self {
@@ -87,14 +95,16 @@ pub struct DetailFields {
     /// Why the socket list of the Samples leaves out the sockets of this
     /// Process, or `None` when it holds them. macOS gives a normal app only
     /// the sockets of its own user's Processes (ADR 0005), so for a
-    /// Protected Process it is [`Unavailable::NeedsHelper`].
+    /// Protected Process the Platform says [`Unavailable::NeedsHelper`].
+    /// [`ProcessDetail`] clears it while the socket list holds the Helper's.
     pub sockets_hidden: Option<Unavailable>,
 }
 
 impl DetailFields {
     /// Whether macOS hides any of the fields from ChiBeChi until the Helper
-    /// is installed. The sockets are left out: the Helper does not read the
-    /// socket list yet.
+    /// is installed. The sockets are left out: whether the Helper gives them
+    /// is known only while the network part reads them, and the user
+    /// already has the Helper when it refuses a user who is not an admin.
     pub fn needs_helper(&self) -> bool {
         [
             reason(&self.command_line),

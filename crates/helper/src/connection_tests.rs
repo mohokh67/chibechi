@@ -2,6 +2,7 @@
 //! Helper listens on an anonymous listener instead of its launchd service, so
 //! nothing is installed. Each test checks what the app gets back.
 
+use std::net::TcpListener;
 use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::sync::mpsc;
@@ -125,6 +126,29 @@ fn reads_the_process_detail_of_exactly_the_process_named() {
     assert!(detail.memory.available().expect("memory").footprint > 1_000_000);
     // Another PID version names another Process: nothing is read for it.
     assert_eq!(app.read_detail(own, version.wrapping_add(1)), Ok(None));
+}
+
+#[test]
+fn reads_the_socket_list_only_for_a_caller_whose_user_is_an_admin() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let helper = helper(this_program());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+    // XPC tells the Helper which user runs this test program.
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+
+    let result = app.read_sockets();
+
+    if admin::is_admin(uid) {
+        let list = result.unwrap().expect("macOS gives the socket list");
+        let local = listener.local_addr().unwrap();
+        assert!(list.sockets.iter().any(|socket| socket.local == local));
+    } else {
+        assert_eq!(
+            result,
+            Err(ClientError::Protocol(ProtocolError::NotYourSockets { uid }))
+        );
+    }
 }
 
 #[test]

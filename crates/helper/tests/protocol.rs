@@ -1,13 +1,15 @@
 //! The messages between the app and the Helper, and the rules each side
 //! checks on what it receives.
 
-use chibechi_core::{ActionError, ProcessAction, Signal, Unavailable, Value};
+use chibechi_core::{ActionError, ProcessAction, Protocol, Signal, TcpState, Unavailable, Value};
 use chibechi_helper::detail::{Counters, Descriptor, Detail, MemorySizes, ThreadTime};
 use chibechi_helper::libproc::Usage;
 use chibechi_helper::protocol::{
-    MAX_PID, MAX_PIDS, MAX_REQUEST_BYTES, ProcessUsage, ProtocolError, Reply, Request, VERSION,
-    decode_reply, decode_request, encode_reply, encode_request,
+    MAX_PID, MAX_PIDS, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, MAX_SOCKETS, ProcessUsage,
+    ProtocolError, Reply, Request, SocketList, VERSION, decode_reply, decode_request, encode_reply,
+    encode_request,
 };
+use chibechi_helper::sockets::Found;
 
 fn read_usage(pids: &[u32]) -> Request {
     Request::ReadUsage {
@@ -375,5 +377,148 @@ fn the_app_accepts_only_the_kind_of_reply_that_answers_its_request() {
     assert_eq!(
         decode_reply(&encode_reply(&Reply::Action(Ok(()))), &read_usage(&[400])),
         Err(ProtocolError::WrongReply)
+    );
+}
+
+const READ_SOCKETS: Request = Request::ReadSockets {};
+
+/// sshd's Listening Port, as the Helper reads it.
+fn found(id: u64) -> Found {
+    Found {
+        id,
+        protocol: Protocol::Tcp(TcpState::Listen),
+        local: "0.0.0.0:22".parse().unwrap(),
+        remote: None,
+        pid: 400,
+        bytes_in: 0,
+        bytes_out: 0,
+        start_ticks: Some(1_000_000),
+        age_ticks: Some(2_000),
+    }
+}
+
+/// A socket whose every field takes as much JSON as it can.
+fn longest_found() -> Found {
+    let widest = "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535"
+        .parse()
+        .unwrap();
+    Found {
+        id: u64::MAX,
+        protocol: Protocol::Tcp(TcpState::SynReceived),
+        local: widest,
+        remote: Some(widest),
+        pid: u32::MAX,
+        bytes_in: u64::MAX,
+        bytes_out: u64::MAX,
+        start_ticks: Some(u64::MAX),
+        age_ticks: Some(u64::MAX),
+    }
+}
+
+#[test]
+fn the_helper_reads_a_socket_list_request_that_names_nothing() {
+    assert_eq!(
+        decode_request(&encode_request(&READ_SOCKETS)),
+        Ok(READ_SOCKETS)
+    );
+    assert_eq!(
+        decode_request(&message(r#"{"job":"read_sockets"}"#)),
+        Ok(READ_SOCKETS)
+    );
+    for bytes in [
+        message(r#"{"job":"read_sockets","extra":1}"#),
+        message(r#"{"job":"read_sockets","pid":1}"#),
+        message(r#"{"job":"read_sockets","uid":0}"#),
+    ] {
+        assert!(
+            malformed(decode_request(&bytes)),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+}
+
+#[test]
+fn the_app_reads_the_socket_list_the_helper_wrote() {
+    for reply in [
+        Reply::Sockets(Ok(SocketList {
+            sockets: vec![
+                found(1),
+                Found {
+                    protocol: Protocol::Tcp(TcpState::Established),
+                    remote: Some("[2a04:4e42::1]:443".parse().unwrap()),
+                    start_ticks: None,
+                    age_ticks: None,
+                    ..found(2)
+                },
+            ],
+            cut_short: false,
+        })),
+        Reply::Sockets(Ok(SocketList {
+            sockets: Vec::new(),
+            cut_short: false,
+        })),
+        Reply::Sockets(Err(Unavailable::MacOsError(
+            "connect to the network statistics: busy".into(),
+        ))),
+        Reply::Refused(ProtocolError::NotYourSockets { uid: 501 }),
+    ] {
+        assert_eq!(
+            decode_reply(&encode_reply(&reply), &READ_SOCKETS),
+            Ok(reply)
+        );
+    }
+}
+
+#[test]
+fn a_socket_list_answers_only_a_socket_list_request() {
+    let sockets = Reply::Sockets(Ok(SocketList::capped(vec![found(1)])));
+
+    assert_eq!(
+        decode_reply(&encode_reply(&sockets), &READ_DETAIL),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(&encode_reply(&Reply::Detail(None)), &READ_SOCKETS),
+        Err(ProtocolError::WrongReply)
+    );
+}
+
+#[test]
+fn a_socket_list_longer_than_the_limit_is_cut_short_and_says_so() {
+    let list = SocketList::capped(vec![found(1); MAX_SOCKETS + 1]);
+    assert_eq!(list.sockets.len(), MAX_SOCKETS);
+    assert!(list.cut_short);
+
+    let list = SocketList::capped(vec![found(1); 3]);
+    assert_eq!(list.sockets.len(), 3);
+    assert!(!list.cut_short);
+}
+
+#[test]
+fn a_full_socket_list_fits_in_one_reply() {
+    let reply = Reply::Sockets(Ok(SocketList::capped(vec![
+        longest_found();
+        MAX_SOCKETS + 1
+    ])));
+
+    let bytes = encode_reply(&reply);
+
+    assert!(bytes.len() < MAX_REPLY_BYTES, "{} bytes", bytes.len());
+    assert_eq!(decode_reply(&bytes, &READ_SOCKETS), Ok(reply));
+}
+
+#[test]
+fn the_app_refuses_a_socket_list_longer_than_the_limit() {
+    let reply = Reply::Sockets(Ok(SocketList {
+        sockets: vec![found(1); MAX_SOCKETS + 1],
+        cut_short: false,
+    }));
+
+    assert_eq!(
+        decode_reply(&encode_reply(&reply), &READ_SOCKETS),
+        Err(ProtocolError::TooManySockets {
+            count: MAX_SOCKETS + 1
+        })
     );
 }

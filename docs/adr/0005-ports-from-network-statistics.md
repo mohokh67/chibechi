@@ -13,6 +13,6 @@ Even the kernel control shows a normal app no sockets of other users (root, `_md
 ## Consequences
 
 - A private interface: a macOS update can change a layout. The reader checks every length and address family, and a layout it does not know makes the socket list `Unavailable(MacOsError)`, never wrong numbers. The live suite checks it on every CI run.
-- The acceptance rule "sockets of Protected Processes appear in Limited Mode too" (#18) cannot be met without root. The Helper (#10) must read the socket list as root and give it to the app.
-- Samples read the socket list only while the Ports page shows (`Monitor::watch_ports`), so it costs no CPU time on other pages.
+- The acceptance rule "sockets of Protected Processes appear in Limited Mode too" (#18) cannot be met without root. The Helper reads the socket list as root with the same reader (`Request::ReadSockets`) and gives it to the app. It gives it only to root or an admin, like Process Detail (ADR 0006): the list shows where every user's Processes connect. Each request opens its own connection to the control and closes it, so the Helper keeps nothing between requests; a socket's id there comes from what stays the same while it is open (protocol, addresses, PID, open time), so it stays the same from read to read. The app takes from it only the sockets of Protected Processes and keeps its own read for every other Process.
+- Samples read the socket list only while the Ports page or the network part of Process Detail shows (`Monitor::watch_ports`), and ask the Helper only while the Ports page or the network part of a Protected Process shows (`Monitor::watch_protected_ports`), so it costs no CPU time on other pages.
 - Per-Process network bytes for the Network page can come from the same control.

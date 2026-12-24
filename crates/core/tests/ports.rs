@@ -276,7 +276,8 @@ fn a_socket_with_no_port_yet_and_a_tcp_socket_that_neither_listens_nor_connects_
             listening(2, Protocol::Tcp(TcpState::Closed), "0.0.0.0:4000", 700),
         ],
     );
-    assert_eq!(ports, Ports::default());
+    assert!(ports.listening_ports.is_empty(), "{ports:#?}");
+    assert!(ports.connections.is_empty(), "{ports:#?}");
 }
 
 #[test]
