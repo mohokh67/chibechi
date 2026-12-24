@@ -5,7 +5,7 @@
 //! fail with EPERM unless the caller is root, which ChiBeChi reports as
 //! "needs the Helper" (ADR 0002).
 
-use std::ffi::c_int;
+use std::ffi::{c_char, c_int};
 use std::io;
 use std::mem::{self, size_of};
 
@@ -54,6 +54,53 @@ pub fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
     pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, &mut info)
         .ok()
         .map(|()| info)
+}
+
+/// Whether the Process `pid` runs as the same user as this program.
+pub fn is_own(pid: u32) -> bool {
+    // SAFETY: no preconditions.
+    let user = unsafe { libc::geteuid() };
+    short_info(pid).is_some_and(|info| info.pbsi_uid == user)
+}
+
+/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
+/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
+/// Process without root.
+const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
+
+#[repr(C)]
+#[allow(
+    dead_code,
+    reason = "macOS fills every field; ChiBeChi reads only the PID version"
+)]
+struct UniqueIdentifierInfo {
+    uuid: [u8; 16],
+    unique_id: u64,
+    parent_unique_id: u64,
+    id_version: i32,
+    reserved: [u32; 5],
+}
+
+/// The PID version: macOS changes it when it gives the PID to a new Process,
+/// and when the Process runs another program (`exec`).
+pub fn pid_version(pid: u32) -> Value<u32> {
+    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
+    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
+    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
+        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
+        Ok(()) => Value::Available(info.id_version as u32),
+        Err(reason) => Value::Unavailable(reason),
+    }
+}
+
+/// The text of a fixed-size C string, which may lack its closing NUL.
+pub fn c_string(chars: &[c_char]) -> String {
+    let bytes: Vec<u8> = chars
+        .iter()
+        .take_while(|&&char| char != 0)
+        .map(|&char| char as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn thread_count(pid: u32) -> Value<f64> {

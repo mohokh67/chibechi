@@ -13,6 +13,7 @@ use chibechi_core::Unavailable;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::detail::Detail;
 use crate::libproc::Usage;
 
 /// The key of the request data in an XPC message.
@@ -22,7 +23,7 @@ pub(crate) const REPLY_KEY: &CStr = c"reply";
 
 /// The version of the messages. The app and the Helper ship in one bundle, so
 /// they always match unless an old Helper still runs after an update.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The highest PID macOS gives a Process (`PID_MAX` in the kernel).
 pub const MAX_PID: u32 = 99_999;
@@ -35,19 +36,23 @@ pub const MAX_PIDS: usize = 16_384;
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 /// The largest reply the app reads, in bytes: enough for the usage of
-/// [`MAX_PIDS`] Processes.
+/// [`MAX_PIDS`] Processes. The Helper refuses to send a larger one.
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// What the app asks the Helper to do.
 ///
 /// The Helper has exactly two jobs (ADR 0002): reading Protected Process data,
-/// which is this enum today, and Process Actions on Protected Processes, which
+/// which is every variant of this enum today ([`Request::ReadUsage`] and
+/// [`Request::ReadDetail`]), and Process Actions on Protected Processes, which
 /// will be a variant of its own. It does nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     /// Read the usage of these Processes, each named once.
     ReadUsage { pids: Vec<u32> },
+    /// Read the Process Detail of exactly the Process with this PID and PID
+    /// version, which the user opened.
+    ReadDetail { pid: u32, pid_version: u32 },
 }
 
 /// The Helper's answer to one [`Request`].
@@ -57,6 +62,10 @@ pub enum Reply {
     /// The usage of each Process of a [`Request::ReadUsage`], in the order
     /// the request named them.
     Usage(Vec<ProcessUsage>),
+    /// The Process Detail of a [`Request::ReadDetail`], or `None` when the
+    /// PID names another Process by now, or the Process runs another
+    /// program.
+    Detail(Option<Detail>),
     /// The Helper did not run the request, because it broke a rule.
     Refused(ProtocolError),
 }
@@ -93,6 +102,11 @@ pub enum ProtocolError {
     },
     /// A reply that does not answer for exactly the Processes asked about.
     WrongProcesses,
+    /// A caller that is not an admin asked for the Process Detail of
+    /// another user's Process.
+    NotYourProcess {
+        pid: u32,
+    },
 }
 
 impl fmt::Display for ProtocolError {
@@ -122,6 +136,11 @@ impl fmt::Display for ProtocolError {
             ProtocolError::WrongProcesses => {
                 f.write_str("the reply is not about the Processes asked about")
             }
+            ProtocolError::NotYourProcess { pid } => write!(
+                f,
+                "only an admin may read the Process Detail of PID {pid}, \
+                 a Process of another user"
+            ),
         }
     }
 }
@@ -147,6 +166,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, ProtocolError> {
     let request = decode(bytes, MAX_REQUEST_BYTES)?;
     match &request {
         Request::ReadUsage { pids } => check_pids(pids)?,
+        Request::ReadDetail { pid, .. } => check_pids(&[*pid])?,
     }
     Ok(request)
 }
@@ -161,7 +181,7 @@ pub fn encode_reply(reply: &Reply) -> Vec<u8> {
 pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolError> {
     let reply = decode(bytes, MAX_REPLY_BYTES)?;
     match (request, &reply) {
-        (_, Reply::Refused(_)) => {}
+        (_, Reply::Refused(_)) | (Request::ReadDetail { .. }, Reply::Detail(_)) => {}
         (Request::ReadUsage { pids }, Reply::Usage(usages)) => {
             if !usages
                 .iter()
@@ -171,6 +191,8 @@ pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolEr
                 return Err(ProtocolError::WrongProcesses);
             }
         }
+        // A reply of another kind answers another request.
+        _ => return Err(ProtocolError::WrongProcesses),
     }
     Ok(reply)
 }

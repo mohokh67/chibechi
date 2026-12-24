@@ -65,6 +65,9 @@ impl MainWindow {
             loop {
                 cx.background_executor().timer(SAMPLE_INTERVAL).await;
                 let updated = this.update(cx, |this, cx| {
+                    // The user may have picked another part of Process
+                    // Detail since the last Sample.
+                    this.watch_sockets(cx);
                     this.monitor.take_sample();
                     this.processes_page.update(cx, |page, cx| {
                         page.show(this.monitor.processes(), cx);
@@ -119,12 +122,23 @@ impl MainWindow {
     fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
         self.close_detail(cx);
-        // Samples read the socket list only while the Ports page shows.
-        self.monitor.watch_ports(page == Page::Ports);
+        self.watch_sockets(cx);
         if page == Page::Ports {
             self.show_ports(cx);
         }
         cx.notify();
+    }
+
+    /// Samples read the socket list only while the Ports page or the
+    /// network part of Process Detail shows: reading it costs CPU time.
+    fn watch_sockets(&mut self, cx: &Context<Self>) {
+        let detail = self.process_detail.read(cx);
+        let watch = if detail.process().is_some() {
+            detail.shows_network()
+        } else {
+            self.page == Page::Ports
+        };
+        self.monitor.watch_ports(watch);
     }
 
     fn show_ports(&mut self, cx: &mut Context<Self>) {

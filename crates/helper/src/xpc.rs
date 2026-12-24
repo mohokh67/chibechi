@@ -55,6 +55,7 @@ unsafe extern "C" {
     fn xpc_connection_set_event_handler(connection: RawObject, handler: &Block<dyn Fn(RawObject)>);
     fn xpc_connection_resume(connection: RawObject);
     fn xpc_connection_cancel(connection: RawObject);
+    fn xpc_connection_get_euid(connection: RawObject) -> libc::uid_t;
     fn xpc_connection_send_message(connection: RawObject, message: RawObject);
     fn xpc_connection_send_message_with_reply(
         connection: RawObject,
@@ -254,6 +255,13 @@ impl ConnectionRef {
     pub(crate) fn cancel(self) {
         // SAFETY: the connection is valid; cancelling twice does nothing.
         unsafe { xpc_connection_cancel(self.0) }
+    }
+
+    /// The user the program at the other end runs as, which the kernel
+    /// gives XPC with each message: the other end cannot choose it.
+    pub(crate) fn peer_user(self) -> libc::uid_t {
+        // SAFETY: the connection is valid.
+        unsafe { xpc_connection_get_euid(self.0) }
     }
 
     /// Closes a connection that is not resumed yet, without delivering any

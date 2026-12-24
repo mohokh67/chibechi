@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use crate::client::{Client, ClientError};
 use crate::config::{APP_IDENTIFIER, HELPER_IDENTIFIER};
+use crate::libproc;
 use crate::protocol::ProtocolError;
 use crate::requirement::PeerRequirement;
 use crate::server::serve;
@@ -90,6 +91,36 @@ fn the_app_trusts_no_service_that_is_not_signed_as_the_helper() {
         app.read_usage(&[std::process::id()]),
         Err(ClientError::NotTheHelper)
     );
+}
+
+#[test]
+fn reads_the_process_detail_of_exactly_the_process_named() {
+    let helper = helper(this_program());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+    let own = std::process::id();
+    let version = *libproc::pid_version(own).available().unwrap();
+
+    let detail = app
+        .read_detail(own, version)
+        .unwrap()
+        .expect("this test program runs");
+
+    let arguments = detail.command_line.available().expect("command line");
+    assert!(!arguments.is_empty());
+    // This test program does not ship with macOS, so macOS gives its
+    // environment.
+    assert!(detail.environment.available().is_some());
+    assert!(!detail.threads.available().expect("threads").is_empty());
+    assert!(
+        !detail
+            .open_files
+            .available()
+            .expect("open files")
+            .is_empty()
+    );
+    assert!(detail.memory.available().expect("memory").footprint > 1_000_000);
+    // Another PID version names another Process: nothing is read for it.
+    assert_eq!(app.read_detail(own, version.wrapping_add(1)), Ok(None));
 }
 
 #[test]

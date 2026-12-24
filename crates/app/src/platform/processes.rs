@@ -18,7 +18,9 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{Process, Timestamp, Unavailable, Value};
 use chibechi_helper::Client;
-use chibechi_helper::libproc::{Usage, os_error, pid_info, read_usage, short_info};
+use chibechi_helper::libproc::{
+    Usage, c_string, os_error, pid_info, pid_version, read_usage, short_info,
+};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -266,36 +268,6 @@ impl Program {
     }
 }
 
-/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
-/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
-/// Process without root.
-const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
-
-#[repr(C)]
-#[allow(
-    dead_code,
-    reason = "macOS fills every field; ChiBeChi reads only the PID version"
-)]
-struct UniqueIdentifierInfo {
-    uuid: [u8; 16],
-    unique_id: u64,
-    parent_unique_id: u64,
-    id_version: i32,
-    reserved: [u32; 5],
-}
-
-/// The PID version: macOS changes it when it gives the PID to a new Process,
-/// and when the Process runs another program (`exec`).
-pub(super) fn pid_version(pid: u32) -> Value<u32> {
-    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
-    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
-    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
-        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
-        Ok(()) => Value::Available(info.id_version as u32),
-        Err(reason) => Value::Unavailable(reason),
-    }
-}
-
 /// The PID version, when the reads `before` and `after` a Process's other
 /// details agree, so every detail belongs to that one Process. Otherwise a
 /// Process Action cannot name it until the next Sample.
@@ -403,14 +375,4 @@ fn look_up_user(uid: libc::uid_t) -> String {
     unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }
         .to_string_lossy()
         .into_owned()
-}
-
-/// The text of a fixed-size C string, which may lack its closing NUL.
-pub(super) fn c_string(chars: &[c_char]) -> String {
-    let bytes: Vec<u8> = chars
-        .iter()
-        .take_while(|&&char| char != 0)
-        .map(|&char| char as u8)
-        .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
 }

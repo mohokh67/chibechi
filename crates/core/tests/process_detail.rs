@@ -1,16 +1,19 @@
 //! Process Detail through the core API with a FakePlatform: the Process, its
-//! parent/child tree and the fields the Platform reads for it, for the
-//! user's own Processes and for Protected Processes in Limited Mode. The
-//! Samples and fields are built here: a recorded environment could hold the
-//! user's passwords and keys.
+//! parent/child tree, its Listening Ports and Connections, and the fields
+//! the Platform reads for it, for the user's own Processes and for Protected
+//! Processes in Limited Mode. The Samples, sockets and fields are built
+//! here: a recorded environment could hold the user's passwords and keys,
+//! and a recorded socket list shows where the Mac connects.
 
+use std::net::SocketAddr;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionTarget, Cpu, DetailFields, Environment, FakePlatform, Monitor, OpenFile, OpenFileKind,
-    PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS,
-    PROCESS_RESIDENT_MEMORY, Process, ProcessColumn, ProcessDetail, ProcessMemory, Sample,
-    THREAD_CPU, TableRow, Thread, Timestamp, Unavailable, Value,
+    ActionTarget, Cpu, DetailFields, Environment, Exposure, FakePlatform, Monitor, OpenFile,
+    OpenFileKind, PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES, PROCESS_FOOTPRINT,
+    PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, Ports, Process, ProcessColumn, ProcessDetail,
+    ProcessMemory, Protocol, Sample, Socket, SocketId, THREAD_CPU, TableRow, TcpState, Thread,
+    Timestamp, Unavailable, Value,
 };
 
 /// A Process of the current user, started by the Process with PID `parent`.
@@ -90,6 +93,86 @@ fn sample_at(seconds: u64, processes: Vec<Process>) -> Sample {
     }
 }
 
+/// A Sample of `a_mac()` taken while the socket list is read.
+fn sample_with_sockets(seconds: u64, sockets: Value<Vec<Socket>>) -> Sample {
+    Sample {
+        sockets,
+        ..sample_at(seconds, a_mac())
+    }
+}
+
+/// A socket of `owner_pid` from `local`, connected to `remote` or not.
+fn socket(
+    number: u64,
+    protocol: Protocol,
+    local: &str,
+    remote: Option<&str>,
+    owner_pid: u32,
+) -> Socket {
+    let address = |text: &str| text.parse::<SocketAddr>().unwrap();
+    Socket {
+        id: SocketId {
+            generation: 1,
+            number,
+        },
+        protocol,
+        local: address(local),
+        remote: remote.map(address),
+        owner_pid,
+        bytes_in: Value::Available(4_000.0),
+        bytes_out: Value::Available(1_000.0),
+        opened_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
+    }
+}
+
+const LISTEN: Protocol = Protocol::Tcp(TcpState::Listen);
+const ESTABLISHED: Protocol = Protocol::Tcp(TcpState::Established);
+
+/// cargo serves its docs on this Mac only, waits for UDP messages from the
+/// network and downloads a crate; launchd and Terminal hold sockets too.
+fn sockets() -> Vec<Socket> {
+    vec![
+        socket(1, LISTEN, "127.0.0.1:8080", None, 720),
+        socket(2, Protocol::Udp, "0.0.0.0:5353", None, 720),
+        socket(
+            3,
+            ESTABLISHED,
+            "192.168.1.5:50000",
+            Some("151.101.1.1:443"),
+            720,
+        ),
+        socket(4, LISTEN, "0.0.0.0:22", None, 1),
+        socket(
+            5,
+            ESTABLISHED,
+            "192.168.1.5:50001",
+            Some("17.253.1.1:443"),
+            700,
+        ),
+    ]
+}
+
+/// The ports of `detail`'s network part, which must be available.
+fn network(detail: &ProcessDetail) -> &Ports {
+    detail
+        .network
+        .available()
+        .unwrap_or_else(|| panic!("network: {:?}", detail.network))
+}
+
+/// The local port of each Listening Port, and the remote address of each
+/// Connection.
+fn port_numbers(ports: &Ports) -> (Vec<u16>, Vec<String>) {
+    (
+        ports.listening_ports.iter().map(|port| port.port).collect(),
+        ports
+            .connections
+            .iter()
+            .map(|connection| connection.remote.to_string())
+            .collect(),
+    )
+}
+
 /// A Monitor that has taken the first of `samples`.
 fn monitor_with(platform: FakePlatform) -> Monitor<FakePlatform> {
     let mut monitor = Monitor::new(platform);
@@ -147,6 +230,7 @@ fn cargo_fields() -> DetailFields {
         },
         page_faults: Value::Available(1_234_567.0),
         context_switches: Value::Available(89_012.0),
+        sockets_hidden: None,
     }
 }
 
@@ -165,6 +249,7 @@ fn hidden_fields() -> DetailFields {
         },
         page_faults: hidden(),
         context_switches: hidden(),
+        sockets_hidden: Some(Unavailable::NeedsHelper),
     }
 }
 
@@ -560,4 +645,149 @@ fn environment_values_never_show_in_debug_text() {
 
     assert!(!text.contains("ghp_secret"), "{text}");
     assert!(text.contains("Environment(2 variables)"), "{text}");
+}
+
+#[test]
+fn process_detail_shows_the_listening_ports_with_exposure_and_connections_of_the_process_only() {
+    let cargo = find(&a_mac(), 720);
+    let platform = FakePlatform::new(vec![sample_with_sockets(0, Value::Available(sockets()))])
+        .with_detail(target(&cargo), cargo_fields());
+    let mut monitor = Monitor::new(platform);
+    monitor.watch_ports(true);
+    monitor.take_sample();
+
+    let detail = monitor.process_detail(&cargo).unwrap();
+
+    let ports = network(&detail);
+    // launchd's port 22 and Terminal's Connection belong to other Processes.
+    assert_eq!(
+        port_numbers(ports),
+        (vec![5353, 8080], vec!["151.101.1.1:443".into()])
+    );
+    let exposure: Vec<Exposure> = ports
+        .listening_ports
+        .iter()
+        .map(|port| port.exposure)
+        .collect();
+    assert_eq!(exposure, [Exposure::OpenToNetwork, Exposure::ThisMacOnly]);
+    assert_eq!(ports.listening_ports[0].protocol, Protocol::Udp);
+    let connection = &ports.connections[0];
+    assert_eq!(connection.state(), "Established");
+    assert_eq!(connection.local_port, 50000);
+    assert_eq!(connection.bytes_in, Value::Available(4_000.0));
+    for owner in ports
+        .listening_ports
+        .iter()
+        .map(|port| &port.owner)
+        .chain(ports.connections.iter().map(|connection| &connection.owner))
+    {
+        assert!(owner.process.as_ref().unwrap().is_same_process(&cargo));
+    }
+}
+
+#[test]
+fn the_network_section_follows_each_sample_live() {
+    let cargo = find(&a_mac(), 720);
+    // The download ends and cargo opens a Connection to another server.
+    let mut later = sockets();
+    later.retain(|socket| socket.id.number != 3);
+    later.push(socket(
+        6,
+        ESTABLISHED,
+        "192.168.1.5:50002",
+        Some("[2a04:4e42::1]:443"),
+        720,
+    ));
+    let platform = FakePlatform::new(vec![
+        sample_with_sockets(0, Value::Available(sockets())),
+        sample_with_sockets(1, Value::Available(later)),
+    ]);
+    let mut monitor = monitor_with(platform);
+    let first = monitor.process_detail(&cargo).unwrap();
+
+    monitor.take_sample();
+    let second = monitor.process_detail(&cargo).unwrap();
+
+    assert_eq!(port_numbers(network(&first)).1, ["151.101.1.1:443"]);
+    assert_eq!(port_numbers(network(&second)).1, ["[2a04:4e42::1]:443"]);
+    assert_eq!(port_numbers(network(&second)).0, [5353, 8080]);
+}
+
+#[test]
+fn a_process_with_no_sockets_shows_empty_lists_not_an_error() {
+    let ld = find(&a_mac(), 740);
+    let mut monitor = monitor_with(FakePlatform::new(vec![sample_with_sockets(
+        0,
+        Value::Available(sockets()),
+    )]));
+
+    let detail = monitor.process_detail(&ld).unwrap();
+
+    assert_eq!(detail.network, Value::Available(Ports::default()));
+}
+
+#[test]
+fn without_the_socket_list_the_network_section_says_why() {
+    let cargo = find(&a_mac(), 720);
+    let refused = Unavailable::MacOsError("connect: Operation not permitted".into());
+    for reason in [Unavailable::NeedsEarlierSample, refused] {
+        let mut monitor = monitor_with(FakePlatform::new(vec![sample_with_sockets(
+            0,
+            Value::Unavailable(reason.clone()),
+        )]));
+
+        let detail = monitor.process_detail(&cargo).unwrap();
+
+        assert_eq!(detail.network, Value::Unavailable(reason));
+    }
+}
+
+#[test]
+fn leaving_the_network_section_forgets_the_socket_list_at_once() {
+    let cargo = find(&a_mac(), 720);
+    let mut monitor = monitor_with(FakePlatform::new(vec![sample_with_sockets(
+        0,
+        Value::Available(sockets()),
+    )]));
+    assert!(
+        monitor
+            .process_detail(&cargo)
+            .unwrap()
+            .network
+            .available()
+            .is_some()
+    );
+
+    monitor.watch_ports(false);
+
+    assert_eq!(
+        monitor.process_detail(&cargo).unwrap().network,
+        Value::Unavailable(Unavailable::NeedsEarlierSample)
+    );
+}
+
+#[test]
+fn the_network_section_of_a_protected_process_needs_the_helper() {
+    let launchd = find(&a_mac(), 1);
+    let platform = FakePlatform::new(vec![sample_with_sockets(0, Value::Available(sockets()))])
+        .with_detail(target(&launchd), hidden_fields());
+    let mut monitor = monitor_with(platform);
+
+    let detail = monitor.process_detail(&launchd).unwrap();
+
+    // The socket list leaves out other users' sockets, so an empty list
+    // would be wrong: the Platform says why it cannot list them.
+    assert_eq!(detail.network, Value::Unavailable(Unavailable::NeedsHelper));
+}
+
+#[test]
+fn hidden_sockets_alone_do_not_promise_more_with_the_helper() {
+    // The Helper does not read the socket list, so installing it would not
+    // show them.
+    let fields = DetailFields {
+        sockets_hidden: Some(Unavailable::NeedsHelper),
+        ..cargo_fields()
+    };
+
+    assert!(!fields.needs_helper());
 }

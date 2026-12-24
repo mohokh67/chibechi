@@ -12,11 +12,10 @@ use std::ffi::c_int;
 use std::io;
 
 use chibechi_core::{ActionError, ActionTarget, ProcessAction, Signal, Value};
+use chibechi_helper::libproc::pid_version;
 use mach2::message::audit_token_t;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
-
-use super::processes::pid_version;
 
 unsafe extern "C" {
     /// Sends `sig` to the Process in `audittoken` if its PID and PID version

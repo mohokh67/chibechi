@@ -10,8 +10,8 @@ use chibechi_core::{
     Metric, Owner, Ports, Protocol, Subject, Timestamp, Unavailable, Value,
 };
 use gpui::{
-    App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
@@ -28,7 +28,7 @@ use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
 
 /// What macOS hides from ChiBeChi without the Helper.
-const LIMITED_MODE: &str = "Limited Mode: macOS shows ChiBeChi only the ports of your own \
+pub(crate) const LIMITED_MODE: &str = "Limited Mode: macOS shows ChiBeChi only the ports of your own \
     Processes. The ports of Protected Processes need the Helper.";
 
 /// The Ports page. It keeps its view, search and selection while the user is
@@ -248,9 +248,9 @@ impl PortsView {
     }
 }
 
-/// A column of either list.
+/// A column of either list, here and in Process Detail.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PortColumn {
+pub(crate) enum PortColumn {
     Port,
     LocalPort,
     Protocol,
@@ -267,7 +267,7 @@ enum PortColumn {
 }
 
 impl PortColumn {
-    fn name(self) -> &'static str {
+    pub(crate) fn name(self) -> &'static str {
         match self {
             PortColumn::Port => "Port",
             PortColumn::LocalPort => "Local port",
@@ -286,7 +286,7 @@ impl PortColumn {
     }
 
     /// One plain-words sentence, shown when the user hovers the header.
-    fn summary(self) -> &'static str {
+    pub(crate) fn summary(self) -> &'static str {
         match self {
             PortColumn::Port => "The port number on this Mac where the Process waits.",
             PortColumn::LocalPort => "The port number this Connection uses on this Mac.",
@@ -313,7 +313,7 @@ impl PortColumn {
         }
     }
 
-    fn width(self) -> f32 {
+    pub(crate) fn width(self) -> f32 {
         match self {
             PortColumn::Port | PortColumn::Pid => 70.,
             PortColumn::LocalPort | PortColumn::BytesIn | PortColumn::BytesOut => 90.,
@@ -362,7 +362,7 @@ impl Default for PortsTable {
 
 /// One row: a Listening Port or a Connection.
 #[derive(Clone)]
-enum Row {
+pub(crate) enum Row {
     Listening(ListeningPort),
     Connection(Connection),
 }
@@ -392,8 +392,50 @@ impl Row {
         }
     }
 
-    fn is_open_to_network(&self) -> bool {
+    pub(crate) fn is_open_to_network(&self) -> bool {
         matches!(self, Row::Listening(port) if port.exposure == Exposure::OpenToNetwork)
+    }
+
+    /// The cell of `column` in row `row_ix`, as either list shows it.
+    pub(crate) fn cell_element(&self, column: PortColumn, row_ix: usize, cx: &App) -> AnyElement {
+        // Each cell with a tooltip needs an id of its own.
+        let id = (column.name(), row_ix);
+        match self.cell(column) {
+            Cell::Exposure(exposure) => div()
+                .id(id)
+                .child(
+                    match exposure {
+                        Exposure::OpenToNetwork => Tag::warning(),
+                        Exposure::ThisMacOnly => Tag::secondary(),
+                    }
+                    .xsmall()
+                    .child(exposure.name()),
+                )
+                .tooltip(plain_words_tooltip(exposure.summary()))
+                .into_any_element(),
+            Cell::Text(text) => match (column, self.protocol()) {
+                (PortColumn::State, Protocol::Tcp(state)) => div()
+                    .id(id)
+                    .truncate()
+                    .child(text)
+                    .tooltip(plain_words_tooltip(state.summary()))
+                    .into_any_element(),
+                _ => div().truncate().child(text).into_any_element(),
+            },
+            Cell::Muted(text) => div()
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+                .into_any_element(),
+            // Too long for a cell: the reason is in the tooltip.
+            Cell::Unavailable(reason) => div()
+                .id(id)
+                .truncate()
+                .text_color(cx.theme().muted_foreground)
+                .child("Unavailable")
+                .tooltip(plain_words_tooltip(reason.text()))
+                .into_any_element(),
+        }
     }
 
     /// What `column` shows for the row.
@@ -616,43 +658,7 @@ impl TableDelegate for PortsTable {
         let Some(row) = self.rows.get(row_ix) else {
             return div().into_any_element();
         };
-        let column = self.view.columns()[col_ix];
-        match row.cell(column) {
-            Cell::Exposure(exposure) => div()
-                .id(("exposure", row_ix))
-                .child(
-                    match exposure {
-                        Exposure::OpenToNetwork => Tag::warning(),
-                        Exposure::ThisMacOnly => Tag::secondary(),
-                    }
-                    .xsmall()
-                    .child(exposure.name()),
-                )
-                .tooltip(plain_words_tooltip(exposure.summary()))
-                .into_any_element(),
-            Cell::Text(text) => match (column, row.protocol()) {
-                (PortColumn::State, Protocol::Tcp(state)) => div()
-                    .id(("state", row_ix))
-                    .truncate()
-                    .child(text)
-                    .tooltip(plain_words_tooltip(state.summary()))
-                    .into_any_element(),
-                _ => div().truncate().child(text).into_any_element(),
-            },
-            Cell::Muted(text) => div()
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-                .into_any_element(),
-            // Too long for a cell: the reason is in the tooltip.
-            Cell::Unavailable(reason) => div()
-                .id(("unavailable", col_ix))
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child("Unavailable")
-                .tooltip(plain_words_tooltip(reason.text()))
-                .into_any_element(),
-        }
+        row.cell_element(self.view.columns()[col_ix], row_ix, cx)
     }
 
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {

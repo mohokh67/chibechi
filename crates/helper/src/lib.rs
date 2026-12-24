@@ -7,13 +7,15 @@
 //! - the Helper's side, [`server::run`], which the `chibechi-helper` binary
 //!   runs;
 //! - the app's side, [`Client`];
-//! - the libproc reads both make ([`libproc`]): the app for the user's own
-//!   Processes, the Helper for Protected Processes.
+//! - the libproc reads both make ([`libproc`] for usage, [`detail`] for
+//!   Process Detail): the app for the user's own Processes, the Helper for
+//!   Protected Processes.
 //!
 //! Each end checks the other's code signature on every message
 //! ([`PeerRequirement`]), built from the identity in [`config`].
 
 pub mod config;
+pub mod detail;
 pub mod libproc;
 pub mod protocol;
 pub mod server;
