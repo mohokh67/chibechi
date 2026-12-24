@@ -65,10 +65,8 @@ fn memory_categories_read_like_activity_monitors_memory_summary() {
     let first = recorded_samples().remove(0);
     let monitor = monitor_with(vec![first]);
 
-    let shown = MemoryMetric::CATEGORIES.map(|metric| {
-        let metric_texts = texts(&monitor, metric);
-        (metric.metric().name, metric_texts[0].clone())
-    });
+    let shown = MemoryMetric::CATEGORIES
+        .map(|metric| (metric.metric().name, texts(&monitor, metric).remove(0)));
 
     assert_eq!(
         shown,
