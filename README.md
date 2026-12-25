@@ -68,10 +68,11 @@ cargo test --workspace
 
 Most tests replay Samples recorded on a real Mac, so they need no special hardware. The tests in `crates/app/tests/` read the Mac they run on.
 
-Slow tests are skipped by default. CI runs them all, and so does this command. It takes over a minute, because it measures ChiBeChi's own CPU use at the 1-second update rate for 60 seconds and fails above 1%:
+Slow tests are skipped by default. CI runs them all. The first command runs the slow live tests. The second measures ChiBeChi's own CPU use at the 1-second update rate for 60 seconds, in a release build because that is what users run, and fails above 1%:
 
 ```sh
-cargo test --workspace -- --include-ignored
+cargo test --workspace -- --include-ignored --skip sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu
+cargo test -p chibechi --release --test cpu_budget -- --include-ignored
 ```
 
 To record new Samples from your Mac into a test file (one Sample per second):

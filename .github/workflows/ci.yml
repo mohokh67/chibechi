@@ -54,6 +54,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-      # --include-ignored also runs the slow live tests, such as the CPU budget.
+      # --include-ignored also runs the slow live tests. The CPU budget is
+      # skipped here: the next step measures it on a release build.
       - name: Tests
-        run: cargo test --workspace --locked -- --include-ignored
+        run: cargo test --workspace --locked -- --include-ignored --skip sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu
+
+      # Users run the release build, so the CPU budget measures that one.
+      - name: CPU budget (release)
+        run: cargo test -p chibechi --release --locked --test cpu_budget -- --include-ignored

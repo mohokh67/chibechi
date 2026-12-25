@@ -17,7 +17,7 @@ const BUDGET_PERCENT: f64 = 1.0;
 const MEASURED_FOR: Duration = Duration::from_secs(60);
 
 #[test]
-#[ignore = "takes over a minute; CI runs it with --include-ignored"]
+#[ignore = "takes over a minute and measures the release build; CI runs it with --release --include-ignored"]
 fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
     let interval = UpdateRate::OneSecond.interval();
     // Like the app, record every Sample to History.

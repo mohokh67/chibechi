@@ -6,8 +6,8 @@
 //! Usage: `cargo run -p chibechi --example sample_costs -- [count]`
 //!
 //! Takes `count` Samples (default 30), one per second, after a first one
-//! that is not counted. Without `--release` it measures the build that CI
-//! runs the CPU budget test in; with it, the build that ships.
+//! that is not counted. With `--release` it measures the build that ships,
+//! which CI runs the CPU budget test in.
 
 use std::fs;
 use std::thread;
