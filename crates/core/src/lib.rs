@@ -33,7 +33,7 @@ pub use cpu::{
 pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep};
 pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
-pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
+pub use history::{HISTORY_SIZE_CAP, History, HistoryError, SavedFinding};
 pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD,
@@ -43,7 +43,7 @@ pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, RANGE_POINTS, TimeRange
 pub use network::{
     InterfaceKind, InterfaceTraffic, Network, NetworkInterface, NetworkSpeed, NetworkTotal,
 };
-pub use overview::{Tile, TileValue};
+pub use overview::{SavedOverview, Tile, TileValue};
 pub use platform::{FakePlatform, Platform};
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,

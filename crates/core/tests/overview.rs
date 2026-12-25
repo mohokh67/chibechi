@@ -16,6 +16,8 @@ const CHROME_HELPER: &str = "/Applications/Google Chrome.app/Contents/Frameworks
                              Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper";
 const SAFARI: &str = "/Applications/Safari.app/Contents/MacOS/Safari";
 const PYTHON: &str = "/opt/homebrew/bin/python3";
+const WINDOW_SERVER: &str =
+    "/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/Resources/WindowServer";
 
 const GB: f64 = 1024.0 * 1024.0 * 1024.0;
 
@@ -191,6 +193,7 @@ fn the_summary_names_the_app_that_uses_the_most_cpu_and_its_part_of_memory() {
     let monitor = monitor_after(|sample| {
         calm(sample);
         sample.cpu.total_load_percent = Value::Available(72.0);
+        sample.memory.pressure = Value::Available(MemoryPressure::Warning);
         // Google Chrome: 150% + 30% CPU and 10 + 2.16 GB, 38% of 32 GB.
         // Safari uses more CPU than either Chrome Process alone.
         sample.processes = Value::Available(browsers(
@@ -201,8 +204,49 @@ fn the_summary_names_the_app_that_uses_the_most_cpu_and_its_part_of_memory() {
 
     assert_eq!(
         monitor.summary(),
-        "The CPU is busy (72.0%). Google Chrome uses the most CPU. Google Chrome uses 38% of \
-         memory. The GPU, disk and network are idle."
+        "The CPU is busy (72.0%). Google Chrome uses the most CPU. Memory pressure is high. \
+         Google Chrome uses 38% of memory. The GPU, disk and network are idle."
+    );
+}
+
+#[test]
+fn the_biggest_memory_user_is_named_only_while_memory_pressure_is_high() {
+    let monitor = monitor_after(|sample| {
+        calm(sample);
+        // Google Chrome uses 38% of 32 GB, but memory pressure is normal.
+        sample.processes = Value::Available(browsers(
+            [(0.5, 10.0 * GB), (0.1, 2.16 * GB)],
+            (0.2, 1.0 * GB),
+        ));
+    });
+
+    assert_eq!(
+        monitor.summary(),
+        "The CPU, GPU, disk and network are idle."
+    );
+}
+
+#[test]
+fn in_limited_mode_the_cpu_user_is_named_among_the_processes_chibechi_can_read() {
+    let monitor = monitor_after(|sample| {
+        calm(sample);
+        sample.cpu.total_load_percent = Value::Available(25.0);
+        sample.processes = Value::Available(vec![
+            process(900, PYTHON, 40.0, 0.2 * GB),
+            // Without the Helper, macOS hides the CPU use of other users'
+            // Processes, and WindowServer may use more than python3.
+            Process {
+                user: "_windowserver".into(),
+                cpu_percent: Value::Unavailable(Unavailable::NeedsHelper),
+                ..process(150, WINDOW_SERVER, 0.0, 0.5 * GB)
+            },
+        ]);
+    });
+
+    assert_eq!(
+        monitor.summary(),
+        "Of the Processes ChiBeChi can read, python3 uses the most CPU. The GPU, disk and \
+         network are idle."
     );
 }
 
@@ -228,6 +272,7 @@ fn a_cpu_in_normal_use_names_its_biggest_user_without_a_level() {
 fn an_app_with_a_small_part_of_memory_is_not_named() {
     let monitor = monitor_after(|sample| {
         calm(sample);
+        sample.memory.pressure = Value::Available(MemoryPressure::Warning);
         // 3 GB is 9% of 32 GB.
         sample.processes = Value::Available(browsers(
             [(0.5, 2.0 * GB), (0.1, 1.0 * GB)],
@@ -237,7 +282,7 @@ fn an_app_with_a_small_part_of_memory_is_not_named() {
 
     assert_eq!(
         monitor.summary(),
-        "The CPU, GPU, disk and network are idle."
+        "Memory pressure is high. The CPU, GPU, disk and network are idle."
     );
 }
 
@@ -277,6 +322,19 @@ fn parts_in_normal_use_are_left_out() {
 }
 
 #[test]
+fn a_mac_in_normal_use_says_nothing_stands_out() {
+    let monitor = monitor_after(|sample| {
+        calm(sample);
+        sample.cpu.total_load_percent = Value::Available(30.0);
+        sample.gpu.load_percent = Value::Available(30.0);
+        sample.disk.write_bytes_per_second = Value::Available(5_000_000.0);
+        sample.network = wifi(400_000.0, 20_000.0);
+    });
+
+    assert_eq!(monitor.summary(), "Nothing stands out right now.");
+}
+
+#[test]
 fn an_unavailable_value_is_never_summarized_as_zero() {
     let monitor = monitor_after(|sample| {
         calm(sample);
@@ -289,8 +347,12 @@ fn an_unavailable_value_is_never_summarized_as_zero() {
         sample.memory.pressure = Value::Unavailable(Unavailable::NotReported);
     });
 
-    // Nothing is called idle: an unavailable speed is not a speed of 0.
-    assert_eq!(monitor.summary(), "Nothing stands out right now.");
+    // Nothing is called idle: an unavailable speed is not a speed of 0. Nor
+    // does a Mac that is not measured read as a calm one.
+    assert_eq!(
+        monitor.summary(),
+        "ChiBeChi has not measured the CPU, GPU, disk or network yet."
+    );
     assert_eq!(
         tiles(&monitor)[2],
         (
@@ -307,6 +369,7 @@ fn an_unavailable_value_is_never_summarized_as_zero() {
 fn an_app_whose_memory_use_is_hidden_is_never_named() {
     let monitor = monitor_after(|sample| {
         calm(sample);
+        sample.memory.pressure = Value::Available(MemoryPressure::Warning);
         let mut processes = browsers([(1.0, 20.0 * GB), (0.5, 1.0 * GB)], (0.2, 0.5 * GB));
         // macOS hides the memory of one Chrome Process, so Chrome's total is
         // unknown, and a smaller total would look like all of it.
@@ -316,6 +379,6 @@ fn an_app_whose_memory_use_is_hidden_is_never_named() {
 
     assert_eq!(
         monitor.summary(),
-        "The CPU, GPU, disk and network are idle."
+        "Memory pressure is high. The CPU, GPU, disk and network are idle."
     );
 }

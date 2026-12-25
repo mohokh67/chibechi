@@ -128,6 +128,31 @@ pub(crate) fn app_bundles(processes: &[Process]) -> Vec<Option<&str>> {
         .collect()
 }
 
+/// For each of `chosen`, some of the Processes of one Sample, the bundle path
+/// of the App it belongs to, as [`app_bundles`] tells. Only the Processes of
+/// `all`, the whole Sample, that macOS holds responsible for `chosen` are
+/// looked up, so the rest of the Sample costs nothing.
+pub(crate) fn app_bundles_of<'a>(
+    chosen: &[&'a Process],
+    all: &'a [Process],
+) -> Vec<Option<&'a str>> {
+    let mut responsible: Vec<u32> = chosen
+        .iter()
+        .filter_map(|process| process.responsible_pid.available().copied())
+        .collect();
+    responsible.sort_unstable();
+    responsible.dedup();
+    let by_pid: HashMap<u32, &Process> = all
+        .iter()
+        .filter(|process| responsible.binary_search(&process.pid).is_ok())
+        .map(|process| (process.pid, process))
+        .collect();
+    chosen
+        .iter()
+        .map(|process| app_bundle(process, &by_pid))
+        .collect()
+}
+
 /// The bundle path of the App `process` belongs to, or `None` when it
 /// belongs to no App. `by_pid` holds the Processes of the same Sample by
 /// PID; only the one macOS holds responsible for `process` is needed.

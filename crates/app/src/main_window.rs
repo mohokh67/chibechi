@@ -65,10 +65,10 @@ impl Page {
     }
 
     /// Whether the page shows only live data, whatever time range is
-    /// picked. The toolbar then says "Live only". Ports will be one: it is
-    /// never saved to History. Diagnosis looks at the last 10 minutes only,
-    /// and History does not save the Memory, GPU, Disk, Network or Sensors
-    /// metrics yet.
+    /// picked, so it changes with each Sample. The toolbar then says "Live
+    /// only". Ports will be one: it is never saved to History. Diagnosis
+    /// looks at the last 10 minutes only, and History has no past range for
+    /// the Memory, GPU, Disk, Network or Sensors charts yet.
     fn live_only(self) -> bool {
         match self {
             Page::Overview | Page::Cpu | Page::Processes => false,
@@ -79,13 +79,6 @@ impl Page {
             | Page::Network
             | Page::Sensors => true,
         }
-    }
-
-    /// Whether the page shows values of the newest Sample whatever time
-    /// range is picked, so it changes with each Sample. The Overview does:
-    /// its summary, top Finding and tiles are never from History.
-    fn shows_newest_sample(self) -> bool {
-        self.live_only() || self == Page::Overview
     }
 
     /// The page a tile of the Overview opens.
@@ -197,7 +190,7 @@ impl MainWindow {
         // Ask the range first: a page that redraws anyway still needs it to
         // read History again once a minute.
         let range_changed = self.time.needs_redraw();
-        if range_changed || self.page.shows_newest_sample() {
+        if range_changed || self.page.live_only() {
             self.show_page(cx);
             cx.notify();
         }
@@ -224,7 +217,9 @@ impl MainWindow {
     /// what they show.
     fn show_page(&mut self, cx: &mut Context<Self>) {
         match self.page {
-            Page::Overview => self.overview = Overview::read(&sampler::monitor(cx).lock()),
+            Page::Overview => {
+                self.overview = Overview::read(&sampler::monitor(cx).lock(), self.time.range());
+            }
             Page::Diagnosis => self.show_diagnosis(cx),
             Page::Processes => self.show_processes(cx),
             Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => {}
