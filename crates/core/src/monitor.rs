@@ -9,8 +9,8 @@ use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
 use crate::wifi::WiFiState;
 use crate::{
-    ActionError, History, HistoryError, Platform, Process, ProcessAction, Sample, Subject,
-    Timestamp, Unavailable, Value,
+    ActionError, History, HistoryError, Platform, Process, ProcessAction, ProcessDetail, Sample,
+    Subject, Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -223,6 +223,26 @@ impl<P: Platform> Monitor<P> {
     /// Why the newest Sample could not be recorded to History, if it could not.
     pub fn history_error(&self) -> Option<&HistoryError> {
         self.history_error.as_ref()
+    }
+
+    /// The Process Detail of `process`, which the user opened: the Process as
+    /// the newest Sample saw it, the Processes that lead to it and that it
+    /// started, and what the Platform reads about it now. The Platform reads
+    /// it again on every call, so call it only while its Process Detail
+    /// shows, once per Sample.
+    ///
+    /// `None`, with nothing read, when the newest Sample has no Process with
+    /// its PID and PID version: it has ended or runs another program, and the
+    /// detail of a later Process with its PID never shows in its place.
+    pub fn process_detail(&mut self, process: &Process) -> Option<ProcessDetail> {
+        let Value::Available(processes) = &self.processes else {
+            return None;
+        };
+        let newest = processes
+            .iter()
+            .find(|running| running.is_same_process(process))?;
+        let fields = self.platform.process_detail(ActionTarget::of(newest)?)?;
+        Some(ProcessDetail::new(processes, newest, fields))
     }
 
     /// Runs the Process Action of `request`, because the user clicked it (and

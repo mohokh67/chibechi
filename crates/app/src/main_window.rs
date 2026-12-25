@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use chibechi_core::{ActionReport, ActionRequest, Tile, TimeRange, Timestamp};
+use chibechi_core::{ActionReport, ActionRequest, Process, Tile, TimeRange, Timestamp};
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
@@ -14,6 +14,7 @@ use gpui_component::{
 use crate::diagnosis_page::DiagnosisPage;
 use crate::overview_page::{self, Overview};
 use crate::process_actions::RunAction;
+use crate::process_detail_page::ProcessDetailPage;
 use crate::processes_page::ProcessesPage;
 use crate::time_range::{self, TimeRangeView};
 use crate::{
@@ -96,8 +97,9 @@ impl Page {
 /// Overview.
 pub type OpenPage = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 
-/// The main window: the toolbar, the sidebar and the page it selects.
-/// Closing it leaves ChiBeChi running and recording; [`open`] brings it back.
+/// The main window: the toolbar, the sidebar and the page it selects, or
+/// Process Detail in place of the page while it is open. Closing it leaves
+/// ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
     page: Page,
     time: TimeRangeView,
@@ -105,8 +107,9 @@ pub struct MainWindow {
     overview: Overview,
     diagnosis_page: Entity<DiagnosisPage>,
     processes_page: Entity<ProcessesPage>,
+    process_detail: Entity<ProcessDetailPage>,
     _sample_taken: Subscription,
-    _run_actions: [Subscription; 2],
+    _run_actions: [Subscription; 3],
     _version_check_changed: Subscription,
 }
 
@@ -148,12 +151,17 @@ impl MainWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diagnosis_page = cx.new(|_| DiagnosisPage::new());
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
+        let process_detail = cx.new(|_| ProcessDetailPage::new());
         let run_actions = [
             cx.subscribe(&diagnosis_page, |_, page, RunAction(request), cx| {
                 let report = run_action(request, cx);
                 page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
             cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+            cx.subscribe(&process_detail, |_, page, RunAction(request), cx| {
                 let report = run_action(request, cx);
                 page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
@@ -174,6 +182,7 @@ impl MainWindow {
             overview: Overview::default(),
             diagnosis_page,
             processes_page,
+            process_detail,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
@@ -185,6 +194,12 @@ impl MainWindow {
     /// Redraws for the new Sample. A range from History changes only about
     /// once a minute, so it costs nothing between its reads.
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
+        // Process Detail covers the page while it is open, so only it reads.
+        if self.detail_open(cx) {
+            self.read_detail(cx);
+            cx.notify();
+            return;
+        }
         // Ask the range first: a page that redraws anyway still needs it to
         // read History again once a minute.
         let range_changed = self.time.needs_redraw();
@@ -194,8 +209,12 @@ impl MainWindow {
         }
     }
 
+    /// Shows `page`, in place of Process Detail if it is open, and starts the
+    /// page's reads.
     fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        self.process_detail
+            .update(cx, |detail, cx| detail.close(cx));
         // Wi-Fi details cost CPU time to read, so only the Network page
         // reads them.
         sampler::monitor(cx)
@@ -208,7 +227,9 @@ impl MainWindow {
 
     fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
         self.time.set_range(range);
-        self.show_page(cx);
+        if !self.detail_open(cx) {
+            self.show_page(cx);
+        }
         cx.notify();
     }
 
@@ -261,6 +282,42 @@ impl MainWindow {
             page.show_last_action(monitor.last_action(), cx)
         });
     }
+
+    /// Whether Process Detail is open, in place of the page.
+    fn detail_open(&self, cx: &App) -> bool {
+        self.process_detail.read(cx).process().is_some()
+    }
+
+    /// Opens Process Detail of `process` in place of the page, which stops
+    /// reading until it shows again.
+    pub fn open_detail(&mut self, process: Process, cx: &mut Context<Self>) {
+        sampler::monitor(cx).lock().watch_wifi(false);
+        self.process_detail
+            .update(cx, |page, cx| page.open(process, cx));
+        self.read_detail(cx);
+        cx.notify();
+    }
+
+    /// Closes Process Detail, so ChiBeChi stops reading it, and shows the
+    /// page again.
+    pub fn close_detail(&mut self, cx: &mut Context<Self>) {
+        self.open_page(self.page, cx);
+    }
+
+    /// Reads Process Detail of the open Process, and only while one is open:
+    /// the reads cost too much CPU time to do for every Process.
+    fn read_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(process) = self.process_detail.read(cx).process().cloned() else {
+            return;
+        };
+        let monitor = sampler::monitor(cx);
+        let mut monitor = monitor.lock();
+        let detail = monitor.process_detail(&process);
+        self.process_detail.update(cx, |page, cx| {
+            page.show(detail, cx);
+            page.show_last_action(monitor.last_action(), cx);
+        });
+    }
 }
 
 /// Runs a Process Action that the user clicked on a page, and returns its
@@ -279,7 +336,10 @@ impl Render for MainWindow {
                 .on_click(cx.listener(move |this, _, _, cx| this.open_page(page, cx)))
         }));
         let interval = settings::get(cx).update_rate.interval();
-        let body =
+        let detail_open = self.detail_open(cx);
+        let body = if detail_open {
+            self.process_detail.clone().into_any_element()
+        } else {
             match self.page {
                 Page::Overview => overview_page::render(
                     &self.overview,
@@ -316,10 +376,12 @@ impl Render for MainWindow {
                 Page::Sensors => sensors_page::render(&sampler::monitor(cx).lock(), interval, cx)
                     .into_any_element(),
                 Page::Processes => self.processes_page.clone().into_any_element(),
-            };
+            }
+        };
+        // Process Detail shows only what is happening now.
         let toolbar = time_range::toolbar(
             self.time.range(),
-            self.page.live_only(),
+            detail_open || self.page.live_only(),
             cx.listener(|this, range, _, cx| this.set_range(*range, cx)),
             cx,
         );

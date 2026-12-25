@@ -3,6 +3,7 @@
 mod actions;
 mod battery;
 mod cpu;
+mod detail;
 mod disk;
 mod gpu;
 pub mod helper;
@@ -17,13 +18,16 @@ mod thermal;
 
 use std::time::SystemTime;
 
-use chibechi_core::{ActionError, ActionTarget, Platform, ProcessAction, Sample, Timestamp};
+use chibechi_core::{
+    ActionError, ActionTarget, DetailFields, Platform, ProcessAction, Sample, Timestamp,
+};
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
 use mach2::traps::mach_task_self;
 
 use self::cpu::CpuReader;
+use self::detail::DetailReader;
 use self::disk::DiskReader;
 use self::gpu::GpuReader;
 use self::memory::MemoryReader;
@@ -41,6 +45,7 @@ pub struct MacPlatform {
     processes: ProcessReader,
     memory: MemoryReader,
     network: NetworkReader,
+    detail: DetailReader,
 }
 
 impl MacPlatform {
@@ -55,6 +60,7 @@ impl MacPlatform {
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
             network: NetworkReader::new(),
+            detail: DetailReader::new(),
         }
     }
 }
@@ -86,6 +92,10 @@ impl Platform for MacPlatform {
             network: self.network.read(),
             thermal_state: thermal::read(),
         }
+    }
+
+    fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
+        self.detail.read(target)
     }
 
     fn run_action(
