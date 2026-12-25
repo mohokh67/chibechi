@@ -26,7 +26,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use chibechi_core::{PortList, Protocol, TcpState, Unavailable, port_list};
 use serde::{Deserialize, Serialize};
 
-use crate::libproc;
+use crate::libproc::{self, ProcessIdentity};
 
 const CONTROL_NAME: &[u8] = b"com.apple.network.statistics";
 
@@ -62,6 +62,9 @@ const UPDATE_BYTES_IN: usize = 40;
 const UPDATE_BYTES_OUT: usize = 56;
 const UPDATE_PROVIDER: usize = 144;
 const UPDATE_DESCRIPTOR: usize = 152;
+/// In each descriptor: the unique id (`upid`) of the Process that used the
+/// socket last, the one its PID names.
+const UNIQUE_ID: usize = 0;
 /// In each descriptor: when the source opened and when the kernel wrote the
 /// descriptor, in Mach ticks of `mach_continuous_time`.
 const START_TIMESTAMP: usize = 16;
@@ -101,8 +104,10 @@ pub struct Found {
     pub local: SocketAddr,
     pub remote: Option<SocketAddr>,
     pub pid: u32,
-    /// The PID version of `pid` right after the read, or `None` when macOS
-    /// did not give it, as when the Process ended. The app gives the socket
+    /// The PID version of the Process that has `pid` right after the read,
+    /// only when it is the very Process the kernel recorded for the socket
+    /// (the same unique id). `None` when it is not, as when the PID went to
+    /// a new Process, or when macOS did not say. The app gives the socket
     /// an owner only by PID and PID version (ADR 0004).
     pub pid_version: Option<u32>,
     pub bytes_in: u64,
@@ -233,27 +238,31 @@ impl NetworkStatistics {
     }
 
     /// Every socket the network statistics follow, each with its source id
-    /// and the PID version of its PID.
+    /// and the PID version of its Process (see [`Found::pid_version`]).
     pub fn sockets(&mut self) -> Result<Vec<Found>, Unavailable> {
-        let mut sockets = Vec::new();
+        let mut found = Vec::new();
         let mut request = self.header(GET_UPDATE, 24, CONTINUATION);
         request.extend_from_slice(&ALL_SOURCES.to_ne_bytes());
         // The kernel answers in parts; each repeat of the request with the
         // same context asks for the next part.
         while self.request(&request, |message| {
             if field::<u32>(message, 8) == Some(SOURCE_UPDATE) {
-                sockets.extend(socket(message)?);
+                found.extend(socket(message)?);
             }
             Ok(())
         })? {}
         // One read per PID: many sockets share one.
-        let mut pid_versions = HashMap::new();
-        for socket in &mut sockets {
-            socket.pid_version = *pid_versions
-                .entry(socket.pid)
-                .or_insert_with(|| libproc::pid_version(socket.pid).available().copied());
-        }
-        Ok(sockets)
+        let mut holders = HashMap::new();
+        Ok(found
+            .into_iter()
+            .map(|(mut socket, unique_id)| {
+                let holder = holders
+                    .entry(socket.pid)
+                    .or_insert_with(|| libproc::process_identity(socket.pid).ok());
+                socket.pid_version = owner_pid_version(unique_id, holder.as_ref());
+                socket
+            })
+            .collect())
     }
 
     /// The header of a new request of `kind` that is `len` bytes long.
@@ -334,8 +343,19 @@ fn set_option<T>(socket: &OwnedFd, option: libc::c_int, value: &T) -> Result<(),
     }
 }
 
-/// The socket in a source update, or `None` when it has no local address.
-fn socket(update: &[u8]) -> Result<Option<Found>, Unavailable> {
+/// The PID version of `holder`, the Process that has a socket's PID now,
+/// when it is the Process the kernel recorded for the socket with
+/// `unique_id`. Else `None`: the PID went to another Process since, or
+/// macOS did not say, so the socket gets no owner rather than the wrong one.
+fn owner_pid_version(unique_id: u64, holder: Option<&ProcessIdentity>) -> Option<u32> {
+    holder
+        .filter(|holder| unique_id != 0 && holder.unique_id == unique_id)
+        .map(|holder| holder.pid_version)
+}
+
+/// The socket in a source update, with the unique id of the Process the
+/// kernel recorded for it, or `None` when it has no local address.
+fn socket(update: &[u8]) -> Result<Option<(Found, u64)>, Unavailable> {
     let layout = match field::<u32>(update, UPDATE_PROVIDER) {
         Some(TCP_KERNEL | TCP_USERLAND) => &TCP,
         Some(UDP_KERNEL | UDP_USERLAND) => &UDP,
@@ -356,20 +376,22 @@ fn socket(update: &[u8]) -> Result<Option<Found>, Unavailable> {
     let start = field::<u64>(descriptor, START_TIMESTAMP).ok_or_else(layout_error)?;
     let start_ticks = (start != 0).then_some(start);
     let now = field::<u64>(descriptor, TIMESTAMP).ok_or_else(layout_error)?;
-    Ok(Some(Found {
+    let unique_id = field::<u64>(descriptor, UNIQUE_ID).ok_or_else(layout_error)?;
+    let found = Found {
         id: field(update, UPDATE_SOURCE_ID).ok_or_else(layout_error)?,
         protocol,
         local,
         remote: socket_address(descriptor, layout.remote)?
             .filter(|remote| remote.port() != 0 || !remote.ip().is_unspecified()),
         pid: field(descriptor, layout.pid).ok_or_else(layout_error)?,
-        // `NetworkStatistics::sockets` reads it once per PID.
+        // `NetworkStatistics::sockets` sets it from `unique_id`.
         pid_version: None,
         bytes_in: field(update, UPDATE_BYTES_IN).ok_or_else(layout_error)?,
         bytes_out: field(update, UPDATE_BYTES_OUT).ok_or_else(layout_error)?,
         start_ticks,
         age_ticks: start_ticks.and_then(|start| now.checked_sub(start)),
-    }))
+    };
+    Ok(Some((found, unique_id)))
 }
 
 /// The `sockaddr_in` or `sockaddr_in6` at `offset`, or `None` when it is
@@ -452,4 +474,32 @@ fn layout_error() -> Unavailable {
 
 fn os_error(call: &str) -> Unavailable {
     Unavailable::MacOsError(format!("{call}: {}", std::io::Error::last_os_error()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOLDER: ProcessIdentity = ProcessIdentity {
+        unique_id: 7_001,
+        pid_version: 42,
+    };
+
+    #[test]
+    fn a_socket_gets_the_pid_version_only_of_the_process_the_kernel_recorded() {
+        assert_eq!(owner_pid_version(7_001, Some(&HOLDER)), Some(42));
+    }
+
+    #[test]
+    fn a_socket_of_a_process_whose_pid_went_to_another_gets_no_pid_version() {
+        // The kernel recorded another Process for the socket than the one
+        // that has its PID now.
+        assert_eq!(owner_pid_version(6_999, Some(&HOLDER)), None);
+    }
+
+    #[test]
+    fn without_both_unique_ids_a_socket_gets_no_pid_version() {
+        assert_eq!(owner_pid_version(0, Some(&HOLDER)), None);
+        assert_eq!(owner_pid_version(7_001, None), None);
+    }
 }

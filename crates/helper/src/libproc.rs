@@ -72,7 +72,7 @@ const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
 #[repr(C)]
 #[allow(
     dead_code,
-    reason = "macOS fills every field; ChiBeChi reads only the PID version"
+    reason = "macOS fills every field; ChiBeChi reads only the unique id and PID version"
 )]
 struct UniqueIdentifierInfo {
     uuid: [u8; 16],
@@ -82,14 +82,32 @@ struct UniqueIdentifierInfo {
     reserved: [u32; 5],
 }
 
+/// Which Process has a PID now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcessIdentity {
+    /// The Process's unique id: macOS gives it to no other Process until
+    /// the Mac restarts.
+    pub unique_id: u64,
+    pub pid_version: u32,
+}
+
+/// Which Process has `pid` now. One call reads both ids from one Process.
+pub fn process_identity(pid: u32) -> Result<ProcessIdentity, Unavailable> {
+    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
+    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
+    pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info)?;
+    Ok(ProcessIdentity {
+        unique_id: info.unique_id,
+        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
+        pid_version: info.id_version as u32,
+    })
+}
+
 /// The PID version: macOS changes it when it gives the PID to a new Process,
 /// and when the Process runs another program (`exec`).
 pub fn pid_version(pid: u32) -> Value<u32> {
-    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
-    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
-    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
-        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
-        Ok(()) => Value::Available(info.id_version as u32),
+    match process_identity(pid) {
+        Ok(identity) => Value::Available(identity.pid_version),
         Err(reason) => Value::Unavailable(reason),
     }
 }
