@@ -11,12 +11,6 @@ on:
     types: [submitted]
   workflow_dispatch:
 
-# No cancel-in-progress: a skipped run (a draft, or a review that does not
-# approve) must not cancel a real run of the same PR.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
-
 permissions:
   contents: read
 
@@ -32,6 +26,13 @@ jobs:
       github.event_name == 'workflow_dispatch'
       || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
       || (github.event_name == 'pull_request_review' && github.event.review.state == 'approved')
+    # Job-level, not workflow-level: a workflow-level group takes in every run,
+    # even one whose job the `if` above skips (a draft, or a review that does
+    # not approve), and a newer run replaces a pending one. A skipped job never
+    # joins this group, so only a newer real run cancels an older one.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
     # macos-26 is an arm64 (Apple Silicon) runner.
     runs-on: macos-26
     timeout-minutes: 60
