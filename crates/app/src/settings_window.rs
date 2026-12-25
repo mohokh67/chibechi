@@ -1,0 +1,148 @@
+use chibechi_core::UpdateRate;
+use gpui::{
+    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+};
+use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
+
+use crate::{settings, windows};
+
+/// The settings window: the update rate, the version check, open at login and
+/// record mode.
+pub struct SettingsWindow {
+    _settings_changed: Subscription,
+}
+
+impl SettingsWindow {
+    fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            _settings_changed: settings::observe(cx, |_, cx| cx.notify()),
+        }
+    }
+}
+
+/// Opens the settings window, or brings it to the front when it is open.
+pub fn open(cx: &mut App) {
+    if windows::activate::<SettingsWindow>(cx) {
+        return;
+    }
+
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("Settings".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(760.)), cx)),
+        is_resizable: false,
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        let settings_window = cx.new(SettingsWindow::new);
+        cx.new(|cx| Root::new(settings_window, window, cx))
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = window.await {
+            eprintln!("ChiBeChi could not open the settings window: {error}");
+        }
+    })
+    .detach();
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = settings::get(cx);
+
+        v_flex()
+            .size_full()
+            .p_6()
+            .gap_3()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(div().font_semibold().child("Update rate"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "How often ChiBeChi takes a Sample and redraws its window. \
+                         A faster rate shows more detail but uses more CPU.",
+                    ),
+            )
+            .child(
+                RadioGroup::vertical("update-rate")
+                    .children(UpdateRate::ALL.map(|rate| rate.to_string()))
+                    .selected_index(
+                        UpdateRate::ALL
+                            .iter()
+                            .position(|rate| *rate == current.update_rate),
+                    )
+                    .on_change(|index, _, cx| {
+                        settings::update(cx, |settings| {
+                            settings.update_rate = UpdateRate::ALL[*index];
+                        });
+                    }),
+            )
+            .child(div().pt_3().font_semibold().child("New versions"))
+            .child(
+                Switch::new("check-for-new-versions")
+                    .label("Check for a new version once a day")
+                    .checked(current.check_for_new_versions)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.check_for_new_versions = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "ChiBeChi asks GitHub once a day if a newer version exists, and shows \
+                         a notice with a link. It never downloads or installs anything, and \
+                         it sends no data about you or your Mac. With this off, ChiBeChi \
+                         makes no network requests.",
+                    ),
+            )
+            .child(div().pt_3().font_semibold().child("History"))
+            .child(
+                Switch::new("open-at-login")
+                    .label("Open at login (hidden)")
+                    .checked(current.open_at_login)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.open_at_login = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "ChiBeChi saves History only while it runs. Closing its window \
+                         keeps it running and recording; Cmd-Q stops it. With this on, \
+                         ChiBeChi starts without a window when you log in, so History \
+                         starts then. Click its Dock icon to see the window.",
+                    ),
+            )
+            .child(div().pt_3().font_semibold().child("Developer"))
+            .child(
+                Switch::new("record-samples")
+                    .label("Record mode: save every Sample to a file")
+                    .checked(current.record_samples)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.record_samples = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "For contributors: each time you turn this on, ChiBeChi saves every \
+                         Sample to a new file in ~/Library/Application Support/ChiBeChi/\
+                         Recordings, so a real slowdown can become a Diagnosis test. At the \
+                         1-second update rate a file grows by about 1.7 GB an hour. It holds \
+                         the name, path and user of every Process: remove what is private \
+                         before you share it.",
+                    ),
+            )
+    }
+}
