@@ -15,8 +15,8 @@
 
 use chibechi_core::Level;
 use gpui::{
-    App, Background, Div, Hsla, ParentElement, Styled, Window, checkerboard, div, pattern_slash,
-    rgb,
+    App, Background, Div, Hsla, ParentElement, Styled, Window, canvas, checkerboard, div, fill,
+    pattern_slash, rgb,
 };
 use gpui_component::{Theme, ThemeColor};
 
@@ -25,6 +25,13 @@ const TINT_OPACITY: f32 = 0.35;
 
 /// How strongly a Level's pattern covers its tint.
 const PATTERN_OPACITY: f32 = 0.6;
+
+/// The yellow pattern's diagonal lines, and the gaps between them, in points.
+const LINE_WIDTH: f32 = 1.;
+const LINE_GAP: f32 = 3.;
+
+/// The side of a square of the red pattern's check, in points.
+const CHECK_SIZE: f32 = 2.;
 
 /// The color of `level`, without its pattern: only for something that also
 /// gives the Level's name in text, such as a Level chip. Elsewhere use
@@ -38,11 +45,25 @@ pub fn level_color(level: Level) -> Hsla {
 /// apart without color: none for green, diagonal lines for yellow and a
 /// fine check for red.
 pub fn level_area(level: Level) -> Div {
+    // Painted, not a background, because only painting knows the screen's
+    // scale, which the pattern sizes need.
+    let pattern = pattern_color(level).is_some().then(|| {
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                if let Some(pattern) = level_pattern(level, window.scale_factor()) {
+                    window.paint_quad(fill(bounds, pattern));
+                }
+            },
+        )
+        .absolute()
+        .inset_0()
+    });
     div()
         .relative()
         .overflow_hidden()
         .bg(level_color(level))
-        .children(level_pattern(level).map(|pattern| div().absolute().inset_0().bg(pattern)))
+        .children(pattern)
 }
 
 fn base(level: Level) -> u32 {
@@ -64,14 +85,15 @@ fn pattern_color(level: Level) -> Option<Hsla> {
     Some(rgb(shade).alpha(PATTERN_OPACITY).into())
 }
 
-/// `level`'s pattern. gpui draws pattern sizes in device pixels, two to a
-/// point on a Retina display.
-fn level_pattern(level: Level) -> Option<Background> {
+/// `level`'s pattern on a screen with `scale` device pixels to a point (2 on
+/// a Retina display). gpui draws pattern sizes in device pixels, so they are
+/// scaled here to look the same on every screen.
+fn level_pattern(level: Level, scale: f32) -> Option<Background> {
     let color = pattern_color(level)?;
     match level {
         Level::Green => None,
-        Level::Yellow => Some(pattern_slash(color, 2., 6.)),
-        Level::Red => Some(checkerboard(color, 3.)),
+        Level::Yellow => Some(pattern_slash(color, LINE_WIDTH * scale, LINE_GAP * scale)),
+        Level::Red => Some(checkerboard(color, CHECK_SIZE * scale)),
     }
 }
 
@@ -212,13 +234,23 @@ mod tests {
     #[test]
     fn level_patterns_differ() {
         let patterns =
-            LEVELS.map(|level| level_pattern(level).map(|pattern| format!("{pattern:?}")));
+            LEVELS.map(|level| level_pattern(level, 1.).map(|pattern| format!("{pattern:?}")));
         assert_eq!(patterns[0], None, "green has no pattern");
         assert!(patterns[1].is_some() && patterns[2].is_some());
         assert_ne!(
             patterns[1], patterns[2],
             "yellow and red need different patterns"
         );
+    }
+
+    /// gpui sizes patterns in device pixels, so a pattern must grow with the
+    /// screen's scale to keep its size in points.
+    #[test]
+    fn level_patterns_follow_the_screen_scale() {
+        for level in [Level::Yellow, Level::Red] {
+            let pattern = |scale| format!("{:?}", level_pattern(level, scale));
+            assert_ne!(pattern(1.), pattern(2.), "{level:?} on a Retina display");
+        }
     }
 
     /// Level chips and legends write text on the tint, and charts draw their
