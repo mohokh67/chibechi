@@ -5,9 +5,10 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, ProcessColumn, ProcessSort, ProcessView, QUIT_WAIT, Sample, Signal, SortOrder,
-    Subject, TableRow, Timestamp, Unavailable, Value, check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, Disk, FakePlatform, Gpu,
+    Memory, Monitor, Network, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView,
+    ProgramVolume, QUIT_WAIT, Sample, Signal, SortOrder, Subject, TableRow, Timestamp, Unavailable,
+    Value, check_app_action, process_table,
 };
 
 const SAFARI: &str = "/Applications/Safari.app/Contents/MacOS/Safari";
@@ -31,6 +32,7 @@ fn process(pid: u32, path: &str) -> Process {
         name: name.into(),
         user: "alice".into(),
         protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -38,7 +40,12 @@ fn process(pid: u32, path: &str) -> Process {
         started_at: second(pid.into()),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -152,7 +159,15 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
+        gpu: Gpu::default(),
+        disk: Disk::default(),
         processes: Value::Available(processes),
+        memory: Memory::default(),
+        network: Network::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
+        thermal_state: Value::default(),
+        sockets: Value::default(),
     }
 }
 
@@ -409,6 +424,39 @@ fn an_app_total_is_unavailable_when_a_process_hides_its_value() {
         ProcessColumn::User.subject_text(&chrome),
         Value::Available("alice, root".into())
     );
+}
+
+#[test]
+fn an_app_is_a_system_process_only_when_all_its_processes_are_and_protected_when_any_is() {
+    let on_system_volume = |process: Process| Process {
+        volume: Value::Available(ProgramVolume::System),
+        ..process
+    };
+    let updater = protected(started_by(1, process(800, CHROME_HELPER)));
+    let monitor = monitor_with(vec![vec![
+        safari(),
+        on_system_volume(web_content()),
+        on_system_volume(terminal()),
+        on_system_volume(zsh()),
+        chrome(),
+        updater,
+    ]]);
+    let rows = table(&monitor, ProcessView::ByApp, "");
+    let labels = |name: &str| {
+        let app = Subject::App(app_row(&rows, name));
+        [
+            ProcessColumn::SystemProcess.subject_text(&app),
+            ProcessColumn::ProtectedProcess.subject_text(&app),
+        ]
+    };
+    let yes = || Value::Available("Yes".to_owned());
+    let no = || Value::Available("No".to_owned());
+
+    // Safari here is not from macOS, though its web pages are.
+    assert_eq!(labels("Safari"), [no(), no()]);
+    assert_eq!(labels("Terminal"), [yes(), no()]);
+    // Acting on all of Chrome needs admin rights for its root updater.
+    assert_eq!(labels("Google Chrome"), [no(), yes()]);
 }
 
 #[test]

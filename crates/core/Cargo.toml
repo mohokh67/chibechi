@@ -9,3 +9,6 @@ publish.workspace = true
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+# History. Links the SQLite that ships with macOS, so the build compiles no
+# SQLite of its own.
+rusqlite = { version = "0.44", default-features = false, features = ["cache"] }

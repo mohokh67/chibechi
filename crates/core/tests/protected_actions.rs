@@ -11,7 +11,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, Sample, Signal, Timestamp, Unavailable, Value, apps, check_action,
+    ProcessAction, ProgramVolume, Sample, Signal, Timestamp, Unavailable, Value, apps, check_action,
     check_app_action, read_sample_file,
 };
 
@@ -30,6 +30,7 @@ fn own(pid: u32, path: &str) -> Process {
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
         protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -37,7 +38,12 @@ fn own(pid: u32, path: &str) -> Process {
         started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(10_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -106,7 +112,15 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_millis(millis)),
         cpu: Cpu::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(processes),
+        memory: Default::default(),
+        network: Default::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
+        thermal_state: Default::default(),
+        sockets: Default::default(),
     }
 }
 

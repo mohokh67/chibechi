@@ -13,7 +13,7 @@
 //!
 //! Each end checks the other's code signature on every message
 //! ([`PeerRequirement`]), built from the identity in [`config`]. The Helper
-//! also runs a Process Action only for an admin (ADR 0006).
+//! also runs a Process Action only for an admin (ADR 0007).
 
 pub mod config;
 pub mod libproc;

@@ -103,7 +103,7 @@ fn confirm<T: EventEmitter<RunAction>>(
 
 /// Whether `action` on `subject` runs at once, needs confirmation or is
 /// blocked. An action on an App goes to every Process of the App.
-fn check(subject: &Subject, action: ProcessAction) -> ActionCheck {
+pub fn check(subject: &Subject, action: ProcessAction) -> ActionCheck {
     match subject {
         Subject::App(app) => check_app_action(app, action),
         Subject::Process(process) => check_action(process, action),
