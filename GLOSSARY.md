@@ -113,3 +113,7 @@ _Avoid_: Temperature, throttling level
 **Sensor**:
 A hardware reading on the Mac: a temperature, a fan speed, or the power draw of one component.
 _Avoid_: Probe, gauge
+
+**Network Interface**:
+One way the Mac connects to a network, such as Wi-Fi, Ethernet or a VPN. ChiBeChi shows the ones that are connected, by the name System Settings gives them.
+_Avoid_: Adapter, NIC, link

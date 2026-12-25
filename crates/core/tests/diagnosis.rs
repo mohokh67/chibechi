@@ -28,9 +28,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionTarget, Check, DiskMetric, Evidence, FakePlatform, Finding, GpuMetric,
-    Level, MemoryMetric, MemoryPressure, Monitor, NextStep, Process, ProcessAction, SPACE_USED,
-    Sample, SettingsPane, Subject, THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp, Unavailable,
-    Value, check_action, check_app_action, read_sample_file, write_sample_line,
+    Level, MemoryMetric, MemoryPressure, Monitor, NextStep, Process, ProcessAction, ProgramVolume,
+    SPACE_USED, Sample, SettingsPane, Subject, THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp,
+    Unavailable, Value, check_action, check_app_action, read_sample_file, write_sample_line,
 };
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -136,6 +136,8 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -149,6 +151,8 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         disk_read_bytes_per_second: Value::Available(0.0),
         disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(8.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 

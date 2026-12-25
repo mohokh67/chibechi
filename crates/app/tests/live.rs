@@ -1,42 +1,43 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionCheck, ActionError, ActionResult, App, ClusterKind, CpuDetail, DiskMetric, GpuMetric,
-    MemoryMetric, Monitor, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, Signal,
-    SortOrder, Subject, TableRow, TimeRange, Unavailable, Value, apps, check_action,
-    check_app_action, process_table,
+    ActionCheck, ActionError, ActionResult, App, BatteryDetail, ClusterKind, CpuDetail, DiskMetric,
+    GpuMetric, InterfaceKind, LocationPermission, MemoryMetric, Monitor, NetworkName, NetworkSpeed,
+    NetworkTotal, Point, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView,
+    ProgramVolume, Sensor, Signal, SortOrder, Subject, TableRow, TimeRange, Unavailable, Value,
+    apps, check_action, check_app_action, process_table,
 };
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
-    // macOS rate-limits host_statistics to a few calls per second for each
-    // process, and the other test here samples too. Past the limit it repeats
-    // the last answer, which makes the load unmeasurable. A second apart, the
-    // second call is always fresh.
-    thread::sleep(Duration::from_millis(1100));
-    monitor.take_sample();
+    // macOS adds CPU ticks in bursts, with gaps of up to about a second, so
+    // a Sample right after another may have no ticks to measure yet.
+    let percent = (0..30)
+        .find_map(|_| {
+            thread::sleep(Duration::from_millis(100));
+            monitor.take_sample();
+            let points = monitor.total_cpu(TimeRange::Live).unwrap();
+            points.last().unwrap().value.available().copied()
+        })
+        .expect("a later Sample measures total CPU load");
 
     let points = monitor.total_cpu(TimeRange::Live).unwrap();
 
-    assert_eq!(points.len(), 2);
     assert_eq!(
         points[0].value,
         Value::Unavailable(Unavailable::NeedsEarlierSample)
     );
-    let percent = *points[1]
-        .value
-        .available()
-        .expect("the second Sample measures total CPU load");
     assert!(
         (0.0..=100.0).contains(&percent),
         "{percent}% is out of range"
@@ -146,6 +147,57 @@ fn memory_is_measured_without_the_helper() {
 }
 
 #[test]
+fn every_sensor_is_measured_without_root_or_says_why() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+    let newest = |points: Vec<Point>| points.last().unwrap().value.clone();
+
+    let fans = match monitor.fan_count() {
+        Value::Available(fans) => fans,
+        Value::Unavailable(reason) => {
+            assert_ne!(reason, Unavailable::NotRecorded);
+            0
+        }
+    };
+    let sensors = Sensor::TEMPERATURES
+        .into_iter()
+        .chain(Sensor::POWER)
+        .chain((0..fans).map(Sensor::FanSpeed));
+    for sensor in sensors {
+        match newest(monitor.sensor(sensor, TimeRange::Live).unwrap()) {
+            Value::Available(value) => assert!(
+                value >= 0.0
+                    && sensor
+                        .metric()
+                        .unit
+                        .full_scale()
+                        .is_none_or(|top| value < 2.0 * top),
+                "{sensor:?} reads {value}"
+            ),
+            Value::Unavailable(reason) => assert!(
+                !matches!(
+                    reason,
+                    Unavailable::NotRecorded | Unavailable::NeedsEarlierSample
+                ),
+                "{sensor:?}: {reason}"
+            ),
+        }
+    }
+
+    // A Mac mini or a CI runner has no battery; a laptop has a charge.
+    match newest(
+        monitor
+            .battery(BatteryDetail::Charge, TimeRange::Live)
+            .unwrap(),
+    ) {
+        Value::Available(percent) => assert!((0.0..=100.0).contains(&percent), "{percent}%"),
+        Value::Unavailable(reason) => assert_eq!(reason, Unavailable::NoBattery),
+    }
+}
+
+#[test]
 fn the_thermal_state_is_read_without_the_helper() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
@@ -191,6 +243,9 @@ fn every_running_process_appears_including_protected_processes() {
     ] {
         assert!(*value.available().expect("own disk use is measured") >= 0.0);
     }
+    for value in [&own.download_bytes_per_second, &own.upload_bytes_per_second] {
+        assert!(*value.available().expect("own network use is measured") >= 0.0);
+    }
 
     // launchd is a Protected Process: its name, user and path are known, but
     // macOS hides its usage without the Helper.
@@ -207,6 +262,8 @@ fn every_running_process_appears_including_protected_processes() {
         &launchd.disk_read_bytes_per_second,
         &launchd.disk_write_bytes_per_second,
         &launchd.threads,
+        &launchd.download_bytes_per_second,
+        &launchd.upload_bytes_per_second,
     ] {
         assert_eq!(value, &Value::Unavailable(Unavailable::NeedsHelper));
     }
@@ -218,6 +275,191 @@ fn every_running_process_appears_including_protected_processes() {
 
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+/// Whether `value` is in `range`, or unavailable because this Mac has no
+/// such counter (a virtual Mac, such as a CI runner, may have no GPU
+/// counters). Never 0 for a missing value.
+fn measured_or_not_reported(value: &Value<f64>, range: std::ops::RangeInclusive<f64>) -> bool {
+    match value {
+        Value::Available(value) => range.contains(value),
+        Value::Unavailable(reason) => *reason == Unavailable::NotReported,
+    }
+}
+
+#[test]
+fn gpu_is_measured_from_the_second_sample() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    for (metric, range) in [
+        (GpuMetric::Load, 0.0..=100.0),
+        (GpuMetric::ClockSpeed, 0.0..=5_000.0),
+        (GpuMetric::Power, 0.0..=500.0),
+    ] {
+        let points = monitor.gpu(metric, TimeRange::Live).unwrap();
+        assert!(
+            matches!(
+                points[0].value,
+                Value::Unavailable(Unavailable::NeedsEarlierSample | Unavailable::NotReported)
+            ),
+            "{metric:?}: {:?}",
+            points[0].value
+        );
+        assert!(
+            measured_or_not_reported(&points[1].value, range),
+            "{metric:?}: {:?}",
+            points[1].value
+        );
+    }
+
+    // launchd is a Protected Process, but its GPU use needs no Helper.
+    let launchd = monitor
+        .processes()
+        .unwrap()
+        .iter()
+        .find(|process| process.pid == 1)
+        .unwrap();
+    assert!(
+        measured_or_not_reported(&launchd.gpu_percent, 0.0..=100.0),
+        "{:?}",
+        launchd.gpu_percent
+    );
+}
+
+/// A CUPS filter that ships with macOS, in a folder on the data volume.
+const CUPS_FILTER: &str = "/usr/libexec/cups/filter/gziptoany";
+
+#[test]
+fn labels_follow_the_real_program_file_and_its_user() {
+    // A copy of sleep outside the system volume, started through a path
+    // that begins with /usr. macOS runs a copied system program only after
+    // it is signed again.
+    let folder = std::env::temp_dir().join(format!("chibechi-labels-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let copy = folder.join("sleep");
+    signed_copy("/bin/sleep", &copy);
+    let disguised = format!("/usr/bin/../..{}", copy.display());
+    let copied_sleep = Child::start(Command::new(&disguised).arg("30"));
+    let system_sleep = Child::start(Command::new("/bin/sleep").arg("30"));
+    // A CUPS filter: macOS links /usr/libexec/cups to the writable data
+    // volume. With no file named, it waits for its input.
+    let cups_filter = Child::start(
+        Command::new(CUPS_FILTER)
+            .args(["1", "alice", "title", "1", ""])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    let find = |pid: u32| -> &Process {
+        processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .unwrap_or_else(|| panic!("PID {pid} is missing"))
+    };
+    let labels = |process: &Process| (process.is_system_process(), process.protected.clone());
+    let yes = || Value::Available(true);
+    let no = || Value::Available(false);
+
+    // macOS gives the real place of the copy, so ".." cannot fake a System
+    // Process.
+    let copied = find(copied_sleep.pid());
+    let real_path = std::fs::canonicalize(&copy).unwrap();
+    assert_eq!(
+        copied.path,
+        Value::Available(real_path.to_string_lossy().into_owned())
+    );
+    assert_eq!(labels(copied), (no(), no()));
+    // The same program in /bin is a System Process run by this user.
+    assert_eq!(labels(find(system_sleep.pid())), (yes(), no()));
+    // launchd ships with macOS and runs as root.
+    let launchd = find(1);
+    assert_eq!(launchd.volume, Value::Available(ProgramVolume::System));
+    assert_eq!(labels(launchd), (yes(), yes()));
+    // A program under /usr on the data volume is not a System Process.
+    let cups = find(cups_filter.pid());
+    assert_eq!(cups.path, Value::Available(CUPS_FILTER.to_owned()));
+    assert_eq!(cups.volume, Value::Available(ProgramVolume::Other));
+    assert_eq!(labels(cups), (no(), no()));
+    // This test's own program, built by cargo, is neither.
+    assert_eq!(labels(find(std::process::id())), (no(), no()));
+    // Safari and WebKit run from cryptexes of macOS, when they run at all.
+    let in_cryptex = |path: &String| {
+        ["OS", "App"].iter().any(|cryptex| {
+            path.starts_with(&format!("/System/Volumes/Preboot/Cryptexes/{cryptex}/"))
+        })
+    };
+    for process in processes
+        .iter()
+        .filter(|process| process.path.available().is_some_and(in_cryptex))
+    {
+        assert_eq!(
+            process.volume,
+            Value::Available(ProgramVolume::Cryptex),
+            "{process:?}"
+        );
+        assert_eq!(process.is_system_process(), yes(), "{process:?}");
+    }
+
+    drop((copied_sleep, system_sleep, cups_filter));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
+    let folder = std::env::temp_dir().join(format!("chibechi-symlink-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("program");
+    signed_copy("/bin/dash", &program);
+    // The program says when it runs, then waits for a line that never comes.
+    let mut child = Child::start(
+        Command::new(&program)
+            .args(["-c", "echo running; read line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
+    let mut running = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut running)
+        .unwrap();
+    // macOS still reads the file while the program starts, so only now does
+    // the file make way for a symlink to launchd's.
+    std::fs::remove_file(&program).unwrap();
+    std::os::unix::fs::symlink("/sbin/launchd", &program).unwrap();
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let process = wait_for(&mut monitor, child.pid(), |_| true);
+
+    assert_ne!(
+        process.volume,
+        Value::Available(ProgramVolume::System),
+        "{process:?}"
+    );
+    assert_ne!(
+        process.is_system_process(),
+        Value::Available(true),
+        "{process:?}"
+    );
+    drop(child);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Copies the macOS program at `from` to `to` and signs the copy again, as
+/// macOS runs a copy of its own program only then.
+fn signed_copy(from: &str, to: &std::path::Path) {
+    std::fs::copy(from, to).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
 }
 
 /// A child Process this test starts. It is the only kind of Process the live
@@ -596,58 +838,6 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
-/// Whether `value` is in `range`, or unavailable because this Mac has no
-/// such counter (a virtual Mac, such as a CI runner, may have no GPU
-/// counters). Never 0 for a missing value.
-fn measured_or_not_reported(value: &Value<f64>, range: std::ops::RangeInclusive<f64>) -> bool {
-    match value {
-        Value::Available(value) => range.contains(value),
-        Value::Unavailable(reason) => *reason == Unavailable::NotReported,
-    }
-}
-
-#[test]
-fn gpu_is_measured_from_the_second_sample() {
-    let mut monitor = Monitor::new(MacPlatform::new());
-    monitor.take_sample();
-    thread::sleep(Duration::from_millis(200));
-    monitor.take_sample();
-
-    for (metric, range) in [
-        (GpuMetric::Load, 0.0..=100.0),
-        (GpuMetric::ClockSpeed, 0.0..=5_000.0),
-        (GpuMetric::Power, 0.0..=500.0),
-    ] {
-        let points = monitor.gpu(metric, TimeRange::Live).unwrap();
-        assert!(
-            matches!(
-                points[0].value,
-                Value::Unavailable(Unavailable::NeedsEarlierSample | Unavailable::NotReported)
-            ),
-            "{metric:?}: {:?}",
-            points[0].value
-        );
-        assert!(
-            measured_or_not_reported(&points[1].value, range),
-            "{metric:?}: {:?}",
-            points[1].value
-        );
-    }
-
-    // launchd is a Protected Process, but its GPU use needs no Helper.
-    let launchd = monitor
-        .processes()
-        .unwrap()
-        .iter()
-        .find(|process| process.pid == 1)
-        .unwrap();
-    assert!(
-        measured_or_not_reported(&launchd.gpu_percent, 0.0..=100.0),
-        "{:?}",
-        launchd.gpu_percent
-    );
-}
-
 #[test]
 fn disk_speed_volumes_and_ssd_health_are_read_without_the_helper() {
     let mut monitor = Monitor::new(MacPlatform::new());
@@ -691,4 +881,150 @@ fn disk_speed_volumes_and_ssd_health_are_read_without_the_helper() {
         }
         Err(reason) => assert_eq!(reason, Unavailable::NotReported),
     }
+}
+
+#[test]
+fn connected_network_interfaces_show_their_speed_from_the_second_sample_without_loopback() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    let interfaces = monitor.network_interfaces().unwrap();
+
+    for traffic in &interfaces {
+        let interface = traffic.interface;
+        assert!(
+            !interface.id.starts_with("lo"),
+            "{} is loopback",
+            interface.id
+        );
+        assert!(!interface.name.is_empty());
+        for speed in NetworkSpeed::ALL {
+            let value = traffic.speed(speed).available().copied();
+            assert!(
+                value.is_some_and(|value| value >= 0.0),
+                "{}: {value:?}",
+                interface.id
+            );
+        }
+        for total in NetworkTotal::ALL {
+            assert!(
+                traffic.total(total).available().is_some(),
+                "{}",
+                interface.id
+            );
+        }
+    }
+    for total in NetworkTotal::ALL {
+        assert!(monitor.network_total(total).available().is_some());
+    }
+}
+
+#[test]
+fn own_process_upload_counts_what_it_sends_to_the_network_but_not_loopback() {
+    const LOOPBACK_BYTES: usize = 1_000_000;
+    const NETWORK_BYTES: usize = 64_000;
+    let started = Instant::now();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+
+    // 1 MB to another socket of this Process, over loopback.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    let writer = thread::spawn(move || client.write_all(&vec![0; LOOPBACK_BYTES]).unwrap());
+    let mut received = Vec::new();
+    server.read_to_end(&mut received).unwrap();
+    writer.join().unwrap();
+    assert_eq!(received.len(), LOOPBACK_BYTES);
+    // 64 KB over the network, to TEST-NET-1 (RFC 5737), which no host
+    // answers. It fails on a Mac with no network.
+    let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let sent_to_network =
+        (0..NETWORK_BYTES / 8_000).all(|_| udp.send_to(&[0; 8_000], "192.0.2.1:9").is_ok());
+    thread::sleep(Duration::from_millis(300));
+    monitor.take_sample();
+    let elapsed = started.elapsed().as_secs_f64();
+
+    let processes = monitor.processes().unwrap();
+    let own = processes
+        .iter()
+        .find(|process| process.pid == std::process::id())
+        .unwrap();
+    let upload = *own.upload_bytes_per_second.available().unwrap();
+    // The speed is over the time between the two Samples, which is shorter
+    // than `elapsed`, so this is the most it can have counted.
+    let counted = upload * elapsed;
+    assert!(
+        counted < LOOPBACK_BYTES as f64,
+        "loopback was counted: {counted}"
+    );
+    if sent_to_network {
+        assert!(counted >= NETWORK_BYTES as f64, "{counted} bytes counted");
+    }
+}
+
+/// Reads Wi-Fi but never opens the network-name section, so it only reads
+/// whether ChiBeChi may use Location and never asks: macOS shows no dialog.
+/// The messages never print the Wi-Fi details, which hold personal data.
+#[test]
+fn wifi_details_are_read_only_while_watched_and_the_name_waits_for_location_permission() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
+
+    monitor.watch_wifi(true);
+    monitor.take_sample();
+    let Some(wifi) = monitor.wifi().unwrap().cloned() else {
+        // Wi-Fi is off or not connected on this Mac: the section is hidden.
+        assert_eq!(monitor.network_name(), None);
+        return;
+    };
+
+    let signal = *wifi.signal_dbm.available().expect("signal strength");
+    assert!((-120.0..0.0).contains(&signal), "{signal} dBm");
+    if let Some(noise) = wifi.noise_dbm.available() {
+        assert!((-130.0..0.0).contains(noise), "{noise} dBm");
+    }
+    if let Some(speed) = wifi.link_speed_mbps.available() {
+        assert!(*speed > 0.0, "{speed} Mbps");
+    }
+    assert!(wifi.channel.available().expect("channel").number > 0);
+    let interfaces = monitor.network_interfaces().unwrap();
+    if let Some(traffic) = interfaces
+        .iter()
+        .find(|traffic| traffic.interface.id == wifi.interface_id)
+    {
+        assert_eq!(traffic.interface.kind, InterfaceKind::WiFi);
+        let addresses = wifi.ip_addresses.available().expect("IP addresses");
+        assert!(
+            !addresses.is_empty(),
+            "a connected interface has an address"
+        );
+        assert!(addresses.iter().all(|ip| !ip.is_loopback()));
+    }
+    if wifi.location_permission != LocationPermission::Allowed {
+        assert_eq!(
+            wifi.network_name,
+            Value::Unavailable(Unavailable::NeedsLocationPermission)
+        );
+    }
+    assert!(
+        matches!(monitor.network_name(), Some(NetworkName::Closed { .. })),
+        "the section stays closed until the user opens it"
+    );
+
+    // Read at most every few seconds: a Sample right after shows the same
+    // reading.
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+    assert!(
+        monitor.wifi().unwrap() == Some(&wifi),
+        "read again too soon"
+    );
+
+    monitor.watch_wifi(false);
+    monitor.take_sample();
+    assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
 }

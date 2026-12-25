@@ -77,7 +77,8 @@ fn live_total_cpu_keeps_only_the_last_60_seconds() {
 }
 
 #[test]
-fn other_time_ranges_are_not_available_yet() {
+fn past_time_ranges_need_history() {
+    // A Monitor without History, as when ChiBeChi cannot open it.
     let mut monitor = Monitor::new(FakePlatform::new(recorded_samples()));
     monitor.take_sample();
 
@@ -87,8 +88,8 @@ fn other_time_ranges_are_not_available_yet() {
         TimeRange::ThirtyDays,
     ] {
         let error = monitor.total_cpu(range).unwrap_err();
-        assert_eq!(error, QueryError::NotAvailableYet(range));
-        assert!(error.to_string().contains("not available yet"), "{error}");
+        assert_eq!(error, QueryError::NoHistory);
+        assert!(error.to_string().contains("Live data only"), "{error}");
     }
 }
 

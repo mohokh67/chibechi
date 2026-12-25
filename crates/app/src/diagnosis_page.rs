@@ -381,7 +381,7 @@ fn next_step_button(
                 .label(step.label())
                 .small()
                 .tooltip(format!(
-                    "Opens {} in System Settings. Nothing changes until you change it there.",
+                    "Opens {} settings in System Settings. Nothing changes until you change it there.",
                     pane.name()
                 ))
                 .on_click(move |_, _, cx| cx.open_url(url))

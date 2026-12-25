@@ -19,8 +19,8 @@ use std::time::Duration;
 use crate::app::{app_bundle, app_bundles, app_name};
 use crate::{
     ActionTarget, App, ClusterKind, CpuCluster, DiskMetric, GpuMetric, Level, MemoryMetric, Metric,
-    Monitor, Platform, Point, Process, ProcessAction, Resource, SPACE_USED, Sample, Subject,
-    THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp, Unit, Value, Volume,
+    Monitor, Platform, Point, Process, ProcessAction, Resource, SPACE_USED, Sample, SettingsPane,
+    Subject, THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp, Unit, Value, Volume,
 };
 
 /// How far back from the newest Sample each check looks.
@@ -185,50 +185,7 @@ impl NextStep {
                 };
                 format!("{} {name}", action.name())
             }
-            NextStep::OpenSettings(pane) => format!("Open {}", pane.name()),
-        }
-    }
-}
-
-/// A pane of System Settings that a next step can open. A next step names a
-/// URL only through this list, so it can open nothing else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SettingsPane {
-    /// General > Storage: what takes up the disk, and ways to free space.
-    Storage,
-    /// Spotlight: which folders Spotlight leaves out of its search.
-    Spotlight,
-    /// Time Machine: backup progress, and skipping a backup.
-    TimeMachine,
-    /// General > Software Update: what macOS downloads and installs.
-    SoftwareUpdate,
-}
-
-impl SettingsPane {
-    /// Its name as the user reads it, such as "Storage settings".
-    pub fn name(self) -> &'static str {
-        match self {
-            SettingsPane::Storage => "Storage settings",
-            SettingsPane::Spotlight => "Spotlight settings",
-            SettingsPane::TimeMachine => "Time Machine settings",
-            SettingsPane::SoftwareUpdate => "Software Update settings",
-        }
-    }
-
-    /// The URL that opens it: the bundle ID of its System Settings extension
-    /// (checked on macOS 27.3) after `x-apple.systempreferences:`.
-    pub fn url(self) -> &'static str {
-        match self {
-            SettingsPane::Storage => "x-apple.systempreferences:com.apple.settings.Storage",
-            SettingsPane::Spotlight => {
-                "x-apple.systempreferences:com.apple.Spotlight-Settings.extension"
-            }
-            SettingsPane::TimeMachine => {
-                "x-apple.systempreferences:com.apple.Time-Machine-Settings.extension"
-            }
-            SettingsPane::SoftwareUpdate => {
-                "x-apple.systempreferences:com.apple.Software-Update-Settings.extension"
-            }
+            NextStep::OpenSettings(pane) => format!("Open {} settings", pane.name()),
         }
     }
 }
