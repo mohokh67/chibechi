@@ -17,7 +17,7 @@ actions!(chibechi, [FocusSearch, ChooseRow, OpenRow, CloseRow]);
 /// The key context of [`table`].
 const TABLE: &str = "RowTable";
 
-/// The shortcuts every Mac app has, with the meaning they have everywhere.
+/// The shortcuts every Mac App has, with the meaning they have everywhere.
 const QUIT: &str = "cmd-q";
 const SETTINGS: &str = "cmd-,";
 const CLOSE_WINDOW: &str = "cmd-w";
@@ -90,7 +90,7 @@ mod tests {
     use super::*;
 
     /// Shortcuts macOS keeps for itself, or that mean one thing in every Mac
-    /// app (System Settings > Keyboard > Keyboard Shortcuts, and Apple's
+    /// App (System Settings > Keyboard > Keyboard Shortcuts, and Apple's
     /// "Mac keyboard shortcuts" list).
     const MACOS: &[&str] = &[
         // App and window switching, Spotlight, input sources, emoji.
@@ -139,7 +139,7 @@ mod tests {
         "ctrl-f7",
         "ctrl-f8",
         "cmd-shift-/",
-        // Every app: quit, settings, hide, minimize, close, editing.
+        // Every App: Quit, settings, hide, minimize, close, editing.
         "cmd-q",
         "cmd-,",
         "cmd-h",
