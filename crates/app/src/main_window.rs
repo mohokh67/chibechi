@@ -1,126 +1,302 @@
-use std::time::Duration;
+use std::rc::Rc;
 
-use chibechi::platform::MacPlatform;
-use chibechi_core::{ActionRequest, Monitor};
+use chibechi_core::{ActionReport, ActionRequest, Tile, TimeRange, Timestamp};
 use gpui::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
-    Window, div, px,
+    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme, h_flex,
+    ActiveTheme, Root, Theme, h_flex,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    v_flex,
 };
 
-use crate::cpu_page;
+use crate::diagnosis_page::DiagnosisPage;
+use crate::overview_page::{self, Overview};
 use crate::ports_page::PortsPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
-
-/// How often ChiBeChi takes a Sample.
-const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+use crate::time_range::{self, TimeRangeView};
+use crate::{
+    cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, sensors_page, settings,
+    version_check, windows,
+};
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page {
+pub enum Page {
+    Overview,
+    Diagnosis,
     Cpu,
+    Memory,
+    Gpu,
+    Disk,
+    Network,
     Ports,
+    Sensors,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 3] = [Page::Cpu, Page::Ports, Page::Processes];
+    const ALL: [Page; 10] = [
+        Page::Overview,
+        Page::Diagnosis,
+        Page::Cpu,
+        Page::Memory,
+        Page::Gpu,
+        Page::Disk,
+        Page::Network,
+        Page::Ports,
+        Page::Sensors,
+        Page::Processes,
+    ];
 
     fn name(self) -> &'static str {
         match self {
+            Page::Overview => "Overview",
+            Page::Diagnosis => "Diagnosis",
             Page::Cpu => "CPU",
+            Page::Memory => "Memory",
+            Page::Gpu => "GPU",
+            Page::Disk => "Disk",
+            Page::Network => "Network",
             Page::Ports => "Ports",
+            Page::Sensors => "Sensors",
             Page::Processes => "Processes",
         }
     }
+
+    /// Whether the page shows only live data, whatever time range is
+    /// picked, so it changes with each Sample. The toolbar then says "Live
+    /// only". Ports is one: it is never saved to History. Diagnosis looks at
+    /// the last 10 minutes only, and History has no past range for the
+    /// Memory, GPU, Disk, Network or Sensors charts yet.
+    fn live_only(self) -> bool {
+        match self {
+            Page::Overview | Page::Cpu | Page::Processes => false,
+            Page::Diagnosis
+            | Page::Memory
+            | Page::Gpu
+            | Page::Disk
+            | Page::Network
+            | Page::Ports
+            | Page::Sensors => true,
+        }
+    }
+
+    /// The page a tile of the Overview opens.
+    pub fn of(tile: Tile) -> Page {
+        match tile {
+            Tile::Cpu => Page::Cpu,
+            Tile::Memory => Page::Memory,
+            Tile::Gpu => Page::Gpu,
+            Tile::Disk => Page::Disk,
+            Tile::Network => Page::Network,
+            Tile::Sensors => Page::Sensors,
+        }
+    }
 }
 
-/// The main window: the sidebar and the page it selects.
+/// What to do when the user clicks a link to a page, such as a tile of the
+/// Overview.
+pub type OpenPage = Rc<dyn Fn(Page, &mut Window, &mut App)>;
+
+/// The main window: the toolbar, the sidebar and the page it selects.
+/// Closing it leaves ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
-    monitor: Monitor<MacPlatform>,
     page: Page,
-    processes_page: Entity<ProcessesPage>,
+    time: TimeRangeView,
+    open_page: OpenPage,
+    overview: Overview,
+    diagnosis_page: Entity<DiagnosisPage>,
     ports_page: Entity<PortsPage>,
-    _sampling: Task<()>,
-    _run_actions: [Subscription; 2],
+    processes_page: Entity<ProcessesPage>,
+    _sample_taken: Subscription,
+    _run_actions: [Subscription; 3],
+    _version_check_changed: Subscription,
+}
+
+/// Opens the main window, or brings it to the front when it is open.
+pub fn open(cx: &mut App) {
+    if windows::activate::<MainWindow>(cx) {
+        return;
+    }
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions {
+            title: Some("ChiBeChi".into()),
+            ..Default::default()
+        }),
+        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
+        ..Default::default()
+    };
+    let window = cx.open_window(options, |window, cx| {
+        // Follow the system dark or light appearance, now and whenever it
+        // changes.
+        Theme::sync_system_appearance(Some(window), cx);
+        window
+            .observe_window_appearance(|window, cx| {
+                Theme::sync_system_appearance(Some(window), cx);
+            })
+            .detach();
+        let main_window = cx.new(|cx| MainWindow::new(window, cx));
+        cx.new(|cx| Root::new(main_window, window, cx))
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = window.await {
+            eprintln!("ChiBeChi could not open its window: {error}");
+        }
+    })
+    .detach();
+    cx.activate(true);
 }
 
 impl MainWindow {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut monitor = Monitor::new(MacPlatform::new());
-        monitor.take_sample();
-        let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
-        processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diagnosis_page = cx.new(|_| DiagnosisPage::new());
         let ports_page = cx.new(|cx| PortsPage::new(window, cx));
-
-        let sampling = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(SAMPLE_INTERVAL).await;
-                let updated = this.update(cx, |this, cx| {
-                    this.monitor.take_sample();
-                    this.processes_page.update(cx, |page, cx| {
-                        page.show(this.monitor.processes(), cx);
-                        page.show_last_action(this.monitor.last_action(), cx);
-                    });
-                    if this.page == Page::Ports {
-                        this.show_ports(cx);
-                    }
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        });
-
-        // The only place a Process Action runs: after the user clicked it.
+        let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         let run_actions = [
-            cx.subscribe(&processes_page, |this, _, RunAction(request), cx| {
-                this.run_action(request, cx);
+            cx.subscribe(&diagnosis_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
-            cx.subscribe(&ports_page, |this, _, RunAction(request), cx| {
-                this.run_action(request, cx);
+            cx.subscribe(&ports_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+            cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
         ];
-
-        Self {
-            monitor,
-            page: Page::Cpu,
-            processes_page,
+        let this = cx.weak_entity();
+        let on_pick = Rc::new(move |moment: Timestamp, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.pick_moment(moment, cx))
+                .ok();
+        });
+        let this = cx.weak_entity();
+        let open_page = Rc::new(move |page: Page, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.open_page(page, cx)).ok();
+        });
+        let mut main_window = Self {
+            page: Page::Overview,
+            time: TimeRangeView::new(on_pick),
+            open_page,
+            overview: Overview::default(),
+            diagnosis_page,
             ports_page,
-            _sampling: sampling,
+            processes_page,
+            _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
+            _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
+        };
+        main_window.sample_taken(cx);
+        main_window
+    }
+
+    /// Redraws for the new Sample. A range from History changes only about
+    /// once a minute, so it costs nothing between its reads.
+    fn sample_taken(&mut self, cx: &mut Context<Self>) {
+        // Ask the range first: a page that redraws anyway still needs it to
+        // read History again once a minute.
+        let range_changed = self.time.needs_redraw();
+        if range_changed || self.page.live_only() {
+            self.show_page(cx);
+            cx.notify();
         }
     }
 
-    fn run_action(&mut self, request: &ActionRequest, cx: &mut Context<Self>) {
-        let report = self.monitor.run_action(request.clone());
-        self.processes_page
-            .update(cx, |page, cx| page.show_last_action(Some(report), cx));
-        self.ports_page
-            .update(cx, |page, cx| page.show_last_action(Some(report), cx));
-    }
-
-    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+    fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        // Samples read the socket list only while the Ports page shows.
-        self.monitor.watch_ports(page == Page::Ports);
-        if page == Page::Ports {
-            self.show_ports(cx);
+        // Wi-Fi details and the socket list cost CPU time to read, so only
+        // the Network page and the Ports page read them.
+        {
+            let monitor = sampler::monitor(cx);
+            let mut monitor = monitor.lock();
+            monitor.watch_wifi(page == Page::Network);
+            monitor.watch_ports(page == Page::Ports);
         }
+        // Fill the page now, as after a Sample.
+        self.show_page(cx);
         cx.notify();
     }
 
-    fn show_ports(&mut self, cx: &mut Context<Self>) {
-        self.ports_page.update(cx, |page, cx| {
-            page.show(self.monitor.ports(), cx);
-            page.show_last_action(self.monitor.last_action(), cx);
+    fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
+        self.time.set_range(range);
+        self.show_page(cx);
+        cx.notify();
+    }
+
+    fn pick_moment(&mut self, moment: Timestamp, cx: &mut Context<Self>) {
+        self.time.pick(moment);
+        cx.notify();
+    }
+
+    /// Fills the page on show, for the pages that keep their own copy of
+    /// what they show.
+    fn show_page(&mut self, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Overview => {
+                self.overview = Overview::read(&sampler::monitor(cx).lock(), self.time.range());
+            }
+            Page::Diagnosis => self.show_diagnosis(cx),
+            Page::Ports => self.show_ports(cx),
+            Page::Processes => self.show_processes(cx),
+            Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => {}
+        }
+    }
+
+    /// Fills the Diagnosis page with the newest Diagnosis and the newest
+    /// Process Action's result. The checks run only while the page is on
+    /// show.
+    fn show_diagnosis(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        self.diagnosis_page.update(cx, |page, cx| {
+            page.show(monitor.diagnosis(), monitor.diagnosis_covers(), cx);
+            page.show_last_action(monitor.last_action(), cx);
         });
     }
+
+    /// Fills the Ports page with the newest Sample's Listening Ports and
+    /// Connections and the newest Process Action's result. Samples read the
+    /// socket list only while the page is on show.
+    fn show_ports(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        self.ports_page.update(cx, |page, cx| {
+            page.show(monitor.ports(), cx);
+            page.show_last_action(monitor.last_action(), cx);
+        });
+    }
+
+    /// Fills the Processes page with the newest Sample's Processes, or with
+    /// those History saved for the picked moment, and the newest Process
+    /// Action's result. Only the page on show is kept up to date, because
+    /// each update copies and sorts every Process.
+    fn show_processes(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        if self.time.range() == TimeRange::Live {
+            self.processes_page
+                .update(cx, |page, cx| page.show(monitor.processes(), cx));
+        } else {
+            let saved = self.time.saved_processes(&monitor);
+            self.processes_page
+                .update(cx, |page, cx| page.show_saved(saved, cx));
+        }
+        self.processes_page.update(cx, |page, cx| {
+            page.show_last_action(monitor.last_action(), cx)
+        });
+    }
+}
+
+/// Runs a Process Action that the user clicked on a page, and returns its
+/// result. The only place a Process Action runs.
+fn run_action(request: &ActionRequest, cx: &App) -> ActionReport {
+    let monitor = sampler::monitor(cx);
+    let mut monitor = monitor.lock();
+    monitor.run_action(request.clone()).clone()
 }
 
 impl Render for MainWindow {
@@ -128,13 +304,54 @@ impl Render for MainWindow {
         let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
             SidebarMenuItem::new(page.name())
                 .active(page == self.page)
-                .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.open_page(page, cx)))
         }));
-        let body = match self.page {
-            Page::Cpu => cpu_page::render(&self.monitor, SAMPLE_INTERVAL, cx).into_any_element(),
-            Page::Ports => self.ports_page.clone().into_any_element(),
-            Page::Processes => self.processes_page.clone().into_any_element(),
-        };
+        let interval = settings::get(cx).update_rate.interval();
+        let body =
+            match self.page {
+                Page::Overview => overview_page::render(
+                    &self.overview,
+                    &sampler::monitor(cx).lock(),
+                    &mut self.time,
+                    &self.open_page,
+                    cx,
+                )
+                .into_any_element(),
+                Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
+                Page::Cpu => cpu_page::render(&sampler::monitor(cx).lock(), &mut self.time, cx)
+                    .into_any_element(),
+                Page::Memory => memory_page::render(&sampler::monitor(cx).lock(), interval, cx)
+                    .into_any_element(),
+                Page::Gpu => {
+                    gpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
+                }
+                Page::Disk => {
+                    disk_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
+                }
+                Page::Network => {
+                    let show_network_name = cx.listener(|_, show: &bool, _, cx| {
+                        sampler::monitor(cx).lock().show_network_name(*show);
+                        cx.notify();
+                    });
+                    network_page::render(
+                        &sampler::monitor(cx).lock(),
+                        interval,
+                        show_network_name,
+                        cx,
+                    )
+                    .into_any_element()
+                }
+                Page::Ports => self.ports_page.clone().into_any_element(),
+                Page::Sensors => sensors_page::render(&sampler::monitor(cx).lock(), interval, cx)
+                    .into_any_element(),
+                Page::Processes => self.processes_page.clone().into_any_element(),
+            };
+        let toolbar = time_range::toolbar(
+            self.time.range(),
+            self.page.live_only(),
+            cx.listener(|this, range, _, cx| this.set_range(*range, cx)),
+            cx,
+        );
 
         h_flex()
             .size_full()
@@ -145,6 +362,14 @@ impl Render for MainWindow {
                     .w(px(200.))
                     .child(SidebarGroup::new("Pages").child(menu)),
             )
-            .child(div().flex_1().h_full().min_w_0().child(body))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .child(toolbar)
+                    .children(version_check::notice(cx))
+                    .child(div().flex_1().min_h_0().child(body)),
+            )
     }
 }
