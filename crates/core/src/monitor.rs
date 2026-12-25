@@ -5,6 +5,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
+use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
 use crate::wifi::WiFiState;
 use crate::{
@@ -15,6 +16,11 @@ use crate::{
 /// How far back the Live range reaches from the newest Sample.
 pub const LIVE_SPAN: Duration = Duration::from_secs(60);
 
+/// How many points a chart of a range from History has: enough for a
+/// smooth line, few enough to draw quickly. Each point covers 10 seconds of
+/// the 1 hour range, 4 minutes of 24 hours and 2 hours of 30 days.
+pub const RANGE_POINTS: usize = 360;
+
 /// The time range a chart query covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TimeRange {
@@ -23,6 +29,27 @@ pub enum TimeRange {
     OneHour,
     TwentyFourHours,
     ThirtyDays,
+}
+
+impl TimeRange {
+    /// Every range, in the order the toolbar shows them.
+    pub const ALL: [TimeRange; 4] = [
+        TimeRange::Live,
+        TimeRange::OneHour,
+        TimeRange::TwentyFourHours,
+        TimeRange::ThirtyDays,
+    ];
+
+    /// How far back the range reaches from the newest Sample.
+    pub fn span(self) -> Duration {
+        const HOUR: u64 = 60 * 60;
+        match self {
+            TimeRange::Live => LIVE_SPAN,
+            TimeRange::OneHour => Duration::from_secs(HOUR),
+            TimeRange::TwentyFourHours => Duration::from_secs(24 * HOUR),
+            TimeRange::ThirtyDays => Duration::from_secs(30 * 24 * HOUR),
+        }
+    }
 }
 
 impl fmt::Display for TimeRange {
@@ -39,8 +66,13 @@ impl fmt::Display for TimeRange {
 /// Why a chart query has no answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueryError {
-    /// The range needs History, which ChiBeChi does not save yet.
+    /// History does not save this metric yet, so only the Live range has it.
     NotAvailableYet(TimeRange),
+    /// The query needs History, which this Monitor does not record to,
+    /// because ChiBeChi could not open it.
+    NoHistory,
+    /// History could not be read.
+    History(HistoryError),
 }
 
 impl fmt::Display for QueryError {
@@ -48,13 +80,24 @@ impl fmt::Display for QueryError {
         match self {
             QueryError::NotAvailableYet(range) => write!(
                 f,
-                "The {range} range is not available yet. ChiBeChi shows Live data only for now."
+                "The {range} range is not available yet for this metric: \
+                 ChiBeChi does not save it to History yet."
             ),
+            QueryError::NoHistory => {
+                f.write_str("ChiBeChi could not open its History, so it shows Live data only.")
+            }
+            QueryError::History(error) => write!(f, "ChiBeChi could not read its History: {error}"),
         }
     }
 }
 
 impl std::error::Error for QueryError {}
+
+impl From<HistoryError> for QueryError {
+    fn from(error: HistoryError) -> Self {
+        QueryError::History(error)
+    }
+}
 
 /// One point of a chart series.
 #[derive(Debug, Clone, PartialEq)]
@@ -77,6 +120,8 @@ pub struct Monitor<P> {
     /// The Processes of the newest Sample. Older Samples drop theirs: no
     /// query reads them, and a minute of every Process would take megabytes.
     processes: Value<Vec<Process>>,
+    /// What the Diagnosis checks keep of the last 10 minutes of Samples.
+    recent: Recent,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
     /// What the network moved since the first Sample.
@@ -94,6 +139,7 @@ impl<P: Platform> Monitor<P> {
             history_error: None,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            recent: Recent::default(),
             last_action: None,
             network_totals: NetworkTotals::default(),
             wifi: WiFiState::default(),
@@ -108,12 +154,19 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    /// Takes a new Sample from the Platform, and records it to History.
+    /// Takes a new Sample from the Platform, and records it to History. The
+    /// first Sample of a minute also saves the top Finding at the end of the
+    /// minute before, so the Diagnosis runs about once a minute here.
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
-        if let Some(history) = &mut self.history {
-            self.history_error = history.record(&newest).err();
+        // Taken out while it records, so it can ask this Monitor, which
+        // still holds the previous Sample, for the Diagnosis.
+        if let Some(mut history) = self.history.take() {
+            let recorded = history.record(&newest, || self.diagnosis().into_iter().next());
+            self.history_error = recorded.err();
+            self.history = Some(history);
         }
+        self.recent.record(&newest);
         self.processes = std::mem::take(&mut newest.processes);
         self.network_totals.add(&newest.network);
         self.wifi.take(&mut newest.network, &mut self.platform);
@@ -129,9 +182,23 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    /// Total CPU load in percent over `range`, oldest point first.
+    /// Total CPU load in percent over `range`, oldest point first. Live
+    /// gives every Sample of the last minute. Another range gives
+    /// [`RANGE_POINTS`] points from History, each the average of an equal
+    /// stretch of the range; a stretch with no Sample is unavailable, never 0.
     pub fn total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, QueryError> {
-        self.series(range, |sample| sample.cpu.total_load_percent.clone())
+        match range {
+            TimeRange::Live => self.series(range, |sample| sample.cpu.total_load_percent.clone()),
+            _ => self.saved_series(range, History::total_cpu_averages),
+        }
+    }
+
+    /// The Processes History saved for the minute that holds `moment`: the
+    /// top Processes for each resource, averaged over that minute, in PID
+    /// order. Empty when History has nothing for that minute.
+    pub fn processes_at(&self, moment: Timestamp) -> Result<Vec<Process>, QueryError> {
+        let history = self.history.as_ref().ok_or(QueryError::NoHistory)?;
+        Ok(history.processes_at(moment)?)
     }
 
     /// Every Process that was running at the newest Sample, in no set order,
@@ -221,9 +288,22 @@ impl<P: Platform> Monitor<P> {
         &self.platform
     }
 
+    /// The newest Sample with its Processes, as the Platform took it, for
+    /// record mode to save.
+    pub fn newest_sample(&self) -> Option<Sample> {
+        let mut sample = self.live.back()?.clone();
+        sample.processes = self.processes.clone();
+        Some(sample)
+    }
+
     /// The newest Sample, if any.
     pub(crate) fn newest(&self) -> Option<&Sample> {
         self.live.back()
+    }
+
+    /// What the Diagnosis checks keep of the last 10 minutes of Samples.
+    pub(crate) fn recent(&self) -> &Recent {
+        &self.recent
     }
 
     /// One metric over `range`, oldest point first.
@@ -243,5 +323,22 @@ impl<P: Platform> Monitor<P> {
                 .collect()),
             other => Err(QueryError::NotAvailableYet(other)),
         }
+    }
+
+    /// One metric over a range from History, as [`RANGE_POINTS`] averages
+    /// that end at the newest Sample. `read` is the metric's History query
+    /// (to, every, count). Empty before the first Sample.
+    fn saved_series(
+        &self,
+        range: TimeRange,
+        read: impl FnOnce(&History, Timestamp, Duration, usize) -> Result<Vec<Point>, HistoryError>,
+    ) -> Result<Vec<Point>, QueryError> {
+        let history = self.history.as_ref().ok_or(QueryError::NoHistory)?;
+        // "Now" is the newest Sample's time, never the clock.
+        let Some(newest) = self.live.back() else {
+            return Ok(Vec::new());
+        };
+        let every = range.span() / RANGE_POINTS as u32;
+        Ok(read(history, newest.timestamp, every, RANGE_POINTS)?)
     }
 }

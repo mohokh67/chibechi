@@ -14,9 +14,32 @@ use chibechi_core::{
     CpuDetail, DiskMetric, Environment, GpuMetric, InterfaceKind, LocationPermission, MemoryMetric,
     Monitor, NetworkName, NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point, Process,
     ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume, Sensor, Signal,
-    SortOrder, Subject, TableRow, TimeRange, Unavailable, Value, apps, check_action,
+    SortOrder, Subject, TableRow, Tile, TimeRange, Unavailable, Value, apps, check_action,
     check_app_action, process_table,
 };
+
+#[test]
+fn the_overview_describes_this_mac_from_the_second_sample() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    // A second apart, as in total_cpu_is_measured_from_the_second_sample.
+    thread::sleep(Duration::from_millis(1100));
+    monitor.take_sample();
+
+    for tile in [Tile::Cpu, Tile::Memory] {
+        for shown in monitor.tile(tile) {
+            assert!(
+                shown.value.available().is_some(),
+                "{}: {:?}",
+                shown.metric.name,
+                shown.value
+            );
+        }
+    }
+    let summary = monitor.summary();
+    assert!(summary.ends_with('.'), "{summary}");
+    assert_ne!(summary, "ChiBeChi has not taken a Sample yet.");
+}
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
@@ -196,6 +219,19 @@ fn every_sensor_is_measured_without_root_or_says_why() {
         Value::Available(percent) => assert!((0.0..=100.0).contains(&percent), "{percent}%"),
         Value::Unavailable(reason) => assert_eq!(reason, Unavailable::NoBattery),
     }
+}
+
+#[test]
+fn the_thermal_state_is_read_without_the_helper() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+
+    let sample = monitor.newest_sample().unwrap();
+    assert!(
+        sample.thermal_state.available().is_some(),
+        "{:?}",
+        sample.thermal_state
+    );
 }
 
 #[test]

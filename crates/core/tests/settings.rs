@@ -1,7 +1,7 @@
 //! Settings through the core API: the update rates on offer, the version
-//! check and open at login switches, the Processes page's "Hide System
-//! Processes" toggle and the settings file that keeps the user's choices
-//! between launches.
+//! check, open at login and record mode switches, the Processes page's "Hide
+//! System Processes" toggle and the settings file that keeps the user's
+//! choices between launches.
 
 use std::time::Duration;
 
@@ -127,6 +127,28 @@ fn open_at_login_is_off_by_default_and_in_older_files() {
 fn open_at_login_turned_on_stays_on_after_saving() {
     let settings = Settings {
         open_at_login: true,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn record_mode_is_off_by_default_and_in_older_files() {
+    assert!(!Settings::default().record_samples);
+    assert!(
+        !read_settings_file(&br#"{"open_at_login": true}"#[..])
+            .unwrap()
+            .record_samples
+    );
+}
+
+#[test]
+fn record_mode_turned_on_stays_on_after_saving() {
+    let settings = Settings {
+        record_samples: true,
         ..Settings::default()
     };
     let mut file = Vec::new();

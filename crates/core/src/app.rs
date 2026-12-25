@@ -146,12 +146,7 @@ pub fn apps(processes: &[Process]) -> Vec<App> {
 }
 
 /// For each of `processes`, the bundle path of the App it belongs to, or
-/// `None` when it belongs to no App.
-///
-/// A Process belongs to the App that macOS holds responsible for it. When
-/// macOS gives no answer, or names a Process outside any `.app` bundle, it
-/// belongs to the `.app` bundle that holds its own program file. A Process
-/// with neither belongs to no App.
+/// `None` when it belongs to no App, as [`app_bundle`] tells.
 pub(crate) fn app_bundles(processes: &[Process]) -> Vec<Option<&str>> {
     let by_pid: HashMap<u32, &Process> = processes
         .iter()
@@ -159,12 +154,50 @@ pub(crate) fn app_bundles(processes: &[Process]) -> Vec<Option<&str>> {
         .collect();
     processes
         .iter()
-        .map(|process| {
-            responsible(process, &by_pid)
-                .and_then(bundle_path)
-                .or_else(|| bundle_path(process))
-        })
+        .map(|process| app_bundle(process, &by_pid))
         .collect()
+}
+
+/// For each of `chosen`, some of the Processes of one Sample, the bundle path
+/// of the App it belongs to, as [`app_bundles`] tells. Only the Processes of
+/// `all`, the whole Sample, that macOS holds responsible for `chosen` are
+/// looked up, so the rest of the Sample costs nothing.
+pub(crate) fn app_bundles_of<'a>(
+    chosen: &[&'a Process],
+    all: &'a [Process],
+) -> Vec<Option<&'a str>> {
+    let mut responsible: Vec<u32> = chosen
+        .iter()
+        .filter_map(|process| process.responsible_pid.available().copied())
+        .collect();
+    responsible.sort_unstable();
+    responsible.dedup();
+    let by_pid: HashMap<u32, &Process> = all
+        .iter()
+        .filter(|process| responsible.binary_search(&process.pid).is_ok())
+        .map(|process| (process.pid, process))
+        .collect();
+    chosen
+        .iter()
+        .map(|process| app_bundle(process, &by_pid))
+        .collect()
+}
+
+/// The bundle path of the App `process` belongs to, or `None` when it
+/// belongs to no App. `by_pid` holds the Processes of the same Sample by
+/// PID; only the one macOS holds responsible for `process` is needed.
+///
+/// A Process belongs to the App that macOS holds responsible for it. When
+/// macOS gives no answer, or names a Process outside any `.app` bundle, it
+/// belongs to the `.app` bundle that holds its own program file. A Process
+/// with neither belongs to no App.
+pub(crate) fn app_bundle<'a>(
+    process: &'a Process,
+    by_pid: &HashMap<u32, &'a Process>,
+) -> Option<&'a str> {
+    responsible(process, by_pid)
+        .and_then(bundle_path)
+        .or_else(|| bundle_path(process))
 }
 
 /// The App's name: its bundle's file name without ".app".
