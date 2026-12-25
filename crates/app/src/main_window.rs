@@ -1,4 +1,6 @@
-use chibechi_core::{ActionReport, ActionRequest};
+use std::rc::Rc;
+
+use chibechi_core::{ActionReport, ActionRequest, TimeRange, Timestamp};
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
@@ -11,6 +13,7 @@ use gpui_component::{
 
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
+use crate::time_range::{self, TimeRangeView};
 use crate::{
     cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, sensors_page, settings,
     version_check, windows,
@@ -50,12 +53,24 @@ impl Page {
             Page::Processes => "Processes",
         }
     }
+
+    /// Whether the page shows only live data, whatever time range is
+    /// picked. The toolbar then says "Live only". Ports will be one: it is
+    /// never saved to History. History does not save the Memory, GPU, Disk,
+    /// Network or Sensors metrics yet.
+    fn live_only(self) -> bool {
+        match self {
+            Page::Cpu | Page::Processes => false,
+            Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => true,
+        }
+    }
 }
 
-/// The main window: the sidebar and the page it selects. Closing it leaves
-/// ChiBeChi running and recording; [`open`] brings it back.
+/// The main window: the toolbar, the sidebar and the page it selects.
+/// Closing it leaves ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
     page: Page,
+    time: TimeRangeView,
     processes_page: Entity<ProcessesPage>,
     _sample_taken: Subscription,
     _run_actions: Subscription,
@@ -103,8 +118,14 @@ impl MainWindow {
             let report = run_action(request, cx);
             page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
         });
+        let this = cx.weak_entity();
+        let on_pick = Rc::new(move |moment: Timestamp, _: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.pick_moment(moment, cx))
+                .ok();
+        });
         let mut main_window = Self {
             page: Page::Cpu,
+            time: TimeRangeView::new(on_pick),
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
@@ -114,22 +135,50 @@ impl MainWindow {
         main_window
     }
 
+    /// Redraws for the new Sample. A range from History changes only about
+    /// once a minute, so it costs nothing between its reads.
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
+        // Ask the range first: a page that redraws anyway still needs it to
+        // read History again once a minute.
+        let range_changed = self.time.needs_redraw();
+        if range_changed || self.page.live_only() {
+            if self.page == Page::Processes {
+                self.show_processes(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
+        self.time.set_range(range);
         if self.page == Page::Processes {
             self.show_processes(cx);
         }
         cx.notify();
     }
 
-    /// Fills the Processes page with the newest Sample's Processes and the
-    /// newest Process Action's result. Only the page on show is kept up to
-    /// date, because each update copies and sorts every Process.
+    fn pick_moment(&mut self, moment: Timestamp, cx: &mut Context<Self>) {
+        self.time.pick(moment);
+        cx.notify();
+    }
+
+    /// Fills the Processes page with the newest Sample's Processes, or with
+    /// those History saved for the picked moment, and the newest Process
+    /// Action's result. Only the page on show is kept up to date, because
+    /// each update copies and sorts every Process.
     fn show_processes(&mut self, cx: &mut Context<Self>) {
         let monitor = sampler::monitor(cx);
         let monitor = monitor.lock();
+        if self.time.range() == TimeRange::Live {
+            self.processes_page
+                .update(cx, |page, cx| page.show(monitor.processes(), cx));
+        } else {
+            let saved = self.time.saved_processes(&monitor);
+            self.processes_page
+                .update(cx, |page, cx| page.show_saved(saved, cx));
+        }
         self.processes_page.update(cx, |page, cx| {
-            page.show(monitor.processes(), cx);
-            page.show_last_action(monitor.last_action(), cx);
+            page.show_last_action(monitor.last_action(), cx)
         });
     }
 }
@@ -163,9 +212,8 @@ impl Render for MainWindow {
         let interval = settings::get(cx).update_rate.interval();
         let body =
             match self.page {
-                Page::Cpu => {
-                    cpu_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
-                }
+                Page::Cpu => cpu_page::render(&sampler::monitor(cx).lock(), &mut self.time, cx)
+                    .into_any_element(),
                 Page::Memory => memory_page::render(&sampler::monitor(cx).lock(), interval, cx)
                     .into_any_element(),
                 Page::Gpu => {
@@ -191,6 +239,12 @@ impl Render for MainWindow {
                     .into_any_element(),
                 Page::Processes => self.processes_page.clone().into_any_element(),
             };
+        let toolbar = time_range::toolbar(
+            self.time.range(),
+            self.page.live_only(),
+            cx.listener(|this, range, _, cx| this.set_range(*range, cx)),
+            cx,
+        );
 
         h_flex()
             .size_full()
@@ -206,6 +260,7 @@ impl Render for MainWindow {
                     .flex_1()
                     .h_full()
                     .min_w_0()
+                    .child(toolbar)
                     .children(version_check::notice(cx))
                     .child(div().flex_1().min_h_0().child(body)),
             )

@@ -40,7 +40,7 @@ pub use metric::{
     Level, Levels, Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD,
     PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, TOTAL_CPU, Unit,
 };
-pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, TimeRange};
+pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, RANGE_POINTS, TimeRange};
 pub use network::{
     InterfaceKind, InterfaceTraffic, Network, NetworkInterface, NetworkSpeed, NetworkTotal,
 };

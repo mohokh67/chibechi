@@ -1,16 +1,19 @@
 //! Shows any core Metric the same way on every page: its name with a
 //! plain-words tooltip, a "?" button that opens the longer explanation, the
-//! current value and Level, and a live chart with Level bands and a legend.
-//! A page shows a new metric by defining it in the core and passing it to
-//! [`live_chart`], [`value_card`], [`value_rows`], [`level_bars`] or, for a
-//! Level that macOS reports itself, [`level_timeline`].
+//! current value and Level, and a chart with Level bands and a legend, live
+//! ([`live_chart`]) or over a range from History ([`range_chart`]). A page
+//! shows a new metric by defining it in the core and passing it to these,
+//! [`value_card`], [`value_rows`], [`level_bars`] or, for a Level that macOS
+//! reports itself, [`level_timeline`].
 
+use std::rc::Rc;
 use std::time::Duration;
 
-use chibechi_core::{LIVE_SPAN, Level, Metric, Point, Timestamp, Unit, Value};
+use chibechi_core::{LIVE_SPAN, Level, Metric, Point, TimeRange, Timestamp, Unit, Value};
 use gpui::{
-    AnyView, App, Div, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Window, div, px, relative,
+    AnyView, App, CursorStyle, Div, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
+    Window, canvas, div, px, relative,
 };
 use gpui_component::{
     ActiveTheme, Sizable, StyledExt,
@@ -38,6 +41,35 @@ const X_AXIS_GAP: f32 = TEXT_SIZE + TEXT_GAP * 4.;
 /// The height of a bar in [`level_bars`].
 const BAR_HEIGHT: f32 = 96.;
 
+/// One point of a chart over a range from History, with the labels it
+/// shows. They are made once for each read of History, not for every frame.
+#[derive(Clone)]
+pub struct RangePoint {
+    pub point: Point,
+    /// The x-axis label, such as "14:00".
+    pub label: SharedString,
+    /// The stretch of time the point averages, in full, such as
+    /// "Tue 23 Dec 02:00 to 04:00".
+    pub when: SharedString,
+}
+
+/// What a chart draws one point from.
+trait Datum: 'static {
+    fn point(&self) -> &Point;
+}
+
+impl Datum for Point {
+    fn point(&self) -> &Point {
+        self
+    }
+}
+
+impl Datum for RangePoint {
+    fn point(&self) -> &Point {
+        &self.point
+    }
+}
+
 /// A card with `metric`'s name, current value and Level, and a live chart of
 /// `points` with Level bands and a legend.
 pub fn live_chart(
@@ -49,16 +81,52 @@ pub fn live_chart(
     let current = points.last().map(|point| point.value.clone());
 
     card(metric, cx)
-        .child(header(metric, current.as_ref()))
+        .child(header(metric, current.as_ref(), None, cx))
         .child(chart(metric, points, sample_interval, cx))
         .children(legend(metric, cx))
+}
+
+/// A card with `metric` over a `range` from History: the value and Level at
+/// the `picked` moment (or at the newest point), a chart of `points` with
+/// Level bands and a mark at the picked moment, and a legend. A click on the
+/// chart picks the moment of the nearest point and passes it to `on_pick`.
+pub fn range_chart(
+    metric: &Metric,
+    points: &[RangePoint],
+    range: TimeRange,
+    picked: Option<Timestamp>,
+    on_pick: impl Fn(Timestamp, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let picked = picked.and_then(|moment| {
+        points
+            .iter()
+            .position(|point| point.point.timestamp == moment)
+    });
+    let shown = picked.map(|index| &points[index]).or(points.last());
+
+    card(metric, cx)
+        .child(header(
+            metric,
+            shown.map(|point| &point.point.value),
+            shown.map(|point| point.when.clone()),
+            cx,
+        ))
+        .child(range_plot(metric, points, range, picked, on_pick, cx))
+        .children(legend(metric, cx))
+        .child(
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child("Click the chart to see the top Processes at that moment."),
+        )
 }
 
 /// A card with `metric`'s name, current value and Level, and its legend, for
 /// a value shown without a chart, such as a battery's cycle count.
 pub fn value_card(metric: &Metric, current: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
     card(metric, cx)
-        .child(header(metric, current))
+        .child(header(metric, current, None, cx))
         .children(legend(metric, cx))
 }
 
@@ -111,7 +179,7 @@ pub fn level_bars(
     };
 
     card(metric, cx)
-        .child(header(metric, Some(current)))
+        .child(header(metric, Some(current), None, cx))
         .child(body)
         .children(legend(metric, cx))
 }
@@ -144,7 +212,7 @@ pub fn level_timeline(metric: &Metric, points: Vec<Point>, cx: &App) -> impl Int
     });
 
     card(metric, cx)
-        .child(header(metric, current.as_ref()))
+        .child(header(metric, current.as_ref(), None, cx))
         .child(
             v_flex()
                 .gap_1()
@@ -173,13 +241,28 @@ fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
         .rounded(cx.theme().radius)
 }
 
-/// The name and "?" button, and the current value and Level.
-fn header(metric: &Metric, current: Option<&Value<f64>>) -> impl IntoElement {
+/// The name and "?" button, and the current value and Level. `when` names
+/// the stretch of time a value from History averages.
+fn header(
+    metric: &Metric,
+    current: Option<&Value<f64>>,
+    when: Option<SharedString>,
+    cx: &App,
+) -> impl IntoElement {
     h_flex()
         .justify_between()
         .gap_4()
         .child(title(metric))
-        .child(reading(metric, current))
+        .child(
+            h_flex()
+                .gap_2()
+                .child(reading(metric, current))
+                .children(when.map(|when| {
+                    div()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(format!("from {when}"))
+                })),
+        )
 }
 
 /// The name, which shows the one-sentence summary on hover, and the "?"
@@ -317,16 +400,69 @@ fn chart(
     sample_interval: Duration,
     cx: &App,
 ) -> impl IntoElement {
-    let metric = *metric;
     let newest = points.last().map(|point| point.timestamp);
     let point_count = (LIVE_SPAN.as_millis() / sample_interval.as_millis()) as usize + 1;
 
-    let line = LineChart::new(points)
+    let line = line(metric, points, cx)
+        .x(move |point: &Point| age(newest, point.timestamp))
+        .point_count(point_count)
+        .x_tick_count(3)
+        .accessibility_label(format!(
+            "{}, last {} seconds",
+            metric.name,
+            LIVE_SPAN.as_secs()
+        ));
+
+    plot(metric).child(line)
+}
+
+/// The chart of a range from History: the line over the green, yellow and
+/// red bands, a mark at the `picked` point, and a clear layer on top that
+/// picks the point the user clicks.
+fn range_plot(
+    metric: &Metric,
+    points: &[RangePoint],
+    range: TimeRange,
+    picked: Option<usize>,
+    on_pick: impl Fn(Timestamp, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let line = line(metric, points.to_vec(), cx)
+        .x(|point: &RangePoint| point.label.clone())
+        .tooltip_title(|point| point.when.clone())
+        .x_tick_count(3)
+        .accessibility_label(format!("{}, last {range}", metric.name));
+    // The points sit evenly from the left edge of the plot to its right edge.
+    let last = points.len().saturating_sub(1).max(1) as f32;
+    let mark = picked.map(|index| {
+        plot_area().child(
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(relative(index as f32 / last))
+                .ml(px(-1.))
+                .w(px(2.))
+                .bg(cx.theme().foreground),
+        )
+    });
+    let moments = points.iter().map(|point| point.point.timestamp).collect();
+
+    plot(metric)
+        .child(line)
+        .children(mark)
+        .child(plot_area().child(pick_layer(moments, on_pick).size_full()))
+}
+
+/// A line chart of `metric` with the look every chart shares. The caller
+/// sets its x axis.
+fn line<T: Datum>(metric: &Metric, data: Vec<T>, cx: &App) -> LineChart<T, SharedString, f64> {
+    let metric = *metric;
+    let line = LineChart::new(data)
         .id("chart")
-        .x(move |point| age(newest, point.timestamp))
         // An unavailable point is NaN, which the chart leaves out instead of
         // drawing it as 0.
-        .y(|point| point.value.available().copied().unwrap_or(f64::NAN))
+        .y(|datum: &T| datum.point().value.available().copied().unwrap_or(f64::NAN))
         // No headroom above the top and the labels inside the plot, so the
         // plot fills the chart above the x axis, where the Level bands are.
         .y_padding(0., 0.)
@@ -334,28 +470,64 @@ fn chart(
         .y_axis_label_placement(AxisLabelPlacement::Inside)
         .y_tick_format(move |value| metric.unit.format_scale(value))
         .stroke(cx.theme().foreground)
-        .point_count(point_count)
-        .x_tick_count(3)
         .linear()
         .appear(false)
         .name(metric.name)
-        .tooltip_value(move |point, _| value_and_level(&metric, &point.value).into())
-        .accessibility_label(format!(
-            "{}, last {} seconds",
-            metric.name,
-            LIVE_SPAN.as_secs()
-        ));
+        .tooltip_value(move |datum: &T, _| value_and_level(&metric, &datum.point().value).into());
     // A unit with no fixed top lets the chart scale to its data.
-    let line = match metric.unit.full_scale() {
+    match metric.unit.full_scale() {
         Some(top) => line.y_domain(0., top),
         None => line,
-    };
+    }
+}
 
+/// The box a chart draws in, with the Level bands behind the plot.
+fn plot(metric: &Metric) -> Div {
     div()
         .relative()
         .h(px(CHART_HEIGHT))
-        .children(level_bands(&metric))
-        .child(line)
+        .children(level_bands(metric))
+}
+
+/// The plot of a chart: all of it above the x-axis labels.
+fn plot_area() -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        .bottom(px(X_AXIS_GAP))
+}
+
+/// A clear layer over the plot. A click on it picks the nearest of the
+/// evenly spaced `moments` and passes it to `on_pick`.
+fn pick_layer(
+    moments: Rc<[Timestamp]>,
+    on_pick: impl Fn(Timestamp, &mut Window, &mut App) + 'static,
+) -> impl IntoElement + Styled {
+    canvas(
+        // Normal, not blocking, so the chart under it still shows its
+        // tooltip.
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |bounds, hitbox, window, _| {
+            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+            window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
+                let Some(last) = moments.len().checked_sub(1) else {
+                    return;
+                };
+                if !phase.bubble()
+                    || event.button != MouseButton::Left
+                    || !hitbox.is_hovered(window)
+                {
+                    return;
+                }
+                let fraction =
+                    ((event.position.x - bounds.left()) / bounds.size.width).clamp(0., 1.);
+                let index = (fraction * last as f32).round() as usize;
+                on_pick(moments[index], window, cx);
+            });
+        },
+    )
 }
 
 /// The green, yellow and red bands behind the plot, each covering the values
@@ -366,21 +538,15 @@ fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
     // Each band's highest and lowest value, top band first.
     let bands = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
 
-    let bands = div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .right_0()
-        .bottom(px(X_AXIS_GAP))
-        .children(bands.map(|(level, high, low)| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(relative(((top - high) / top) as f32))
-                .h(relative(((high - low) / top) as f32))
-                .bg(level_color(level))
-        }));
+    let bands = plot_area().children(bands.map(|(level, high, low)| {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(relative(((top - high) / top) as f32))
+            .h(relative(((high - low) / top) as f32))
+            .bg(level_color(level))
+    }));
     Some(bands)
 }
 
