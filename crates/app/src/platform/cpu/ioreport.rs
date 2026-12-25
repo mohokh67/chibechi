@@ -173,9 +173,10 @@ impl Counters {
         // SAFETY: IOReportCreateSamples follows the Create rule.
         let samples = unsafe { CFDictionary::wrap_under_create_rule(samples) };
         let counts = self.parse(&samples);
-        let change = self.previous.as_ref().map(|(earlier, then)| {
-            counts.since(earlier, now.duration_since(*then).as_secs_f64())
-        });
+        let change = self
+            .previous
+            .as_ref()
+            .map(|(earlier, then)| counts.since(earlier, now.duration_since(*then).as_secs_f64()));
         self.previous = Some((counts, now));
         change.ok_or(Unavailable::NeedsEarlierSample)
     }
