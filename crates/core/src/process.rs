@@ -142,8 +142,8 @@ impl ProcessColumn {
         }
     }
 
-    /// The note a cell of this column shows for `processes` (one Process, or
-    /// every Process of an App) when its value can be up to
+    /// The note a value of this column shows when it counts `processes` (one
+    /// Process, every Process of an App, or all of them) and can be up to
     /// [`IDLE_READ_INTERVAL`] old, because one of them is idle
     /// ([`Process::idle_read_at`]). `None` when the value is from the newest
     /// Sample.
@@ -162,9 +162,9 @@ impl ProcessColumn {
         (read_less_often && idle).then(|| {
             let seconds = IDLE_READ_INTERVAL.as_secs();
             format!(
-                "From an earlier read: ChiBeChi reads a Process whose CPU time has not grown for \
-                 {seconds} seconds only once every {seconds} seconds, to save CPU time. This \
-                 value can be up to {seconds} seconds old."
+                "Counts a Process read less often: ChiBeChi reads a Process whose CPU time has \
+                 not grown for {seconds} seconds only once every {seconds} seconds, to save CPU \
+                 time, so this can be up to {seconds} seconds old."
             )
         })
     }

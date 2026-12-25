@@ -25,6 +25,9 @@ pub struct Settings {
     /// Whether the Processes page hides System Processes. Off by default, so
     /// the list is complete.
     pub processes_page_hides_system_processes: bool,
+    /// Record mode, a developer setting: whether ChiBeChi saves every live
+    /// Sample to a Sample file, so a real slowdown can become test data.
+    pub record_samples: bool,
 }
 
 impl Default for Settings {
@@ -34,6 +37,7 @@ impl Default for Settings {
             check_for_new_versions: true,
             open_at_login: false,
             processes_page_hides_system_processes: false,
+            record_samples: false,
         }
     }
 }

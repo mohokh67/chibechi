@@ -13,6 +13,7 @@ mod network;
 mod processes;
 mod sensors;
 mod smc;
+mod thermal;
 
 use std::time::{Duration, SystemTime};
 
@@ -102,6 +103,7 @@ impl MacPlatform {
             processes: timed("Processes", &mut spent, || self.processes.read(timestamp)),
             memory: timed("Memory", &mut spent, || self.memory.read(self.host)),
             network: timed("Network", &mut spent, || self.network.read()),
+            thermal_state: timed("Thermal state", &mut spent, thermal::read),
         }
     }
 }

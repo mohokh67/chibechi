@@ -48,6 +48,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # scripts/ci-local.sh runs every one-line `run: cargo ...` step below on
+      # a local Mac, in order. Keep each check a one-line cargo step.
       - name: Format
         run: cargo fmt --all --check
 
@@ -56,8 +58,10 @@ jobs:
 
       # --include-ignored also runs the slow live tests. The CPU budget is
       # skipped here: the next step measures it on a release build.
+      # --no-fail-fast runs every test program even after one fails, so one run
+      # shows every failure.
       - name: Tests
-        run: cargo test --workspace --locked -- --include-ignored --skip sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu
+        run: cargo test --workspace --locked --no-fail-fast -- --include-ignored --skip sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu
 
       # Users run the release build, so the CPU budget measures that one.
       - name: CPU budget (release)

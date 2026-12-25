@@ -198,6 +198,19 @@ fn every_sensor_is_measured_without_root_or_says_why() {
 }
 
 #[test]
+fn the_thermal_state_is_read_without_the_helper() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+
+    let sample = monitor.newest_sample().unwrap();
+    assert!(
+        sample.thermal_state.available().is_some(),
+        "{:?}",
+        sample.thermal_state
+    );
+}
+
+#[test]
 fn every_running_process_appears_including_protected_processes() {
     let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
     let mut monitor = Monitor::new(MacPlatform::new());
