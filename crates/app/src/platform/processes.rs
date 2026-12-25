@@ -33,6 +33,7 @@ use chibechi_helper::Client;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
+use rustc_hash::FxHashMap;
 
 use super::gpu::GpuTimeReader;
 use super::network::TrafficReader;
@@ -50,7 +51,7 @@ pub(super) struct ProcessReader {
     /// When the previous Sample was read.
     previous_read: Option<Instant>,
     /// What the previous Sample learned about each Process, by PID.
-    known: HashMap<u32, Known>,
+    known: FxHashMap<u32, Known>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
     /// The user ID ChiBeChi runs as. A Process of any other user is a
@@ -155,7 +156,7 @@ impl ProcessReader {
             gpu_times: GpuTimeReader::new(),
             nanos_per_tick,
             previous_read: None,
-            known: HashMap::new(),
+            known: FxHashMap::default(),
             users: HashMap::new(),
             // SAFETY: no preconditions; geteuid always succeeds.
             own_uid: unsafe { libc::geteuid() },
@@ -227,7 +228,7 @@ impl ProcessReader {
         }
         let mut helper_usages = self.ask_helper(&found);
 
-        let mut known = HashMap::with_capacity(found.len());
+        let mut known = FxHashMap::with_capacity_and_hasher(found.len(), Default::default());
         let mut processes = Vec::with_capacity(found.len());
         for found in found {
             let refused = found.refused();

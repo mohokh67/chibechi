@@ -20,6 +20,11 @@ objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
+# A fast hasher for the maps keyed by PID that each Sample looks up for every
+# Process. SipHash, the standard one, costs far more in debug builds, which
+# the CPU budget test runs in. PIDs come from the kernel, so a hasher that
+# resists crafted keys buys nothing here.
+rustc-hash = "2"
 # For the version check only. native-tls uses macOS's own TLS and trusted
 # certificates, so the build needs no extra crypto library.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }

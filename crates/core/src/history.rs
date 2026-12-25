@@ -10,13 +10,13 @@
 //! History saves only the values in this file's tables. Ports, Connections
 //! and remote addresses are never saved.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, Transaction, params};
+use rustc_hash::FxHashMap;
 
 use crate::{Point, Process, Resource, Sample, Timestamp, Unavailable, Value, top_processes};
 
@@ -229,7 +229,7 @@ struct MinuteAverages {
     start: i64,
     total_cpu: Average,
     /// Each Process seen in the minute, by PID.
-    processes: HashMap<u32, ProcessAverages>,
+    processes: FxHashMap<u32, ProcessAverages>,
 }
 
 /// One Process's averages over the Samples of a minute it appears in.
@@ -246,7 +246,7 @@ impl MinuteAverages {
         let mut minute = Self {
             start,
             total_cpu: Average::default(),
-            processes: HashMap::new(),
+            processes: FxHashMap::default(),
         };
         minute.add(sample);
         minute

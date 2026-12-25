@@ -25,6 +25,7 @@ use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use mach2::kern_return::{KERN_SUCCESS, kern_return_t};
 use mach2::port::{MACH_PORT_NULL, mach_port_t};
+use rustc_hash::FxHashMap;
 
 use super::ioreport::{Subscription, channels, channels_in_group, states_since};
 
@@ -393,7 +394,7 @@ fn gpu_percent(gpu_nanos: u64, elapsed: Duration) -> f64 {
 
 /// Each Process's GPU use since the previous Sample, or why it is
 /// unavailable.
-pub(super) struct GpuTimes(Result<HashMap<u32, f64>, Unavailable>);
+pub(super) struct GpuTimes(Result<FxHashMap<u32, f64>, Unavailable>);
 
 impl GpuTimes {
     /// The GPU use of `pid` in percent of the whole GPU. A Process with no
@@ -427,7 +428,7 @@ impl GpuTimeReader {
         };
         let now = Instant::now();
         let mut clients = HashMap::with_capacity(self.clients.len());
-        let mut percents: HashMap<u32, f64> = HashMap::new();
+        let mut percents: FxHashMap<u32, f64> = FxHashMap::default();
         for child in iterators.into_iter().flatten() {
             // For a known client, `child` is a second right to the entry the
             // client holds, released at the end of this loop.

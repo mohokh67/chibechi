@@ -12,3 +12,7 @@ serde_json.workspace = true
 # History. Links the SQLite that ships with macOS, so the build compiles no
 # SQLite of its own.
 rusqlite = { version = "0.44", default-features = false, features = ["cache"] }
+# A fast hasher for History's per-minute map of Processes by PID, which every
+# Sample updates for every Process. SipHash costs far more in debug builds,
+# which the CPU budget test runs in.
+rustc-hash = "2"

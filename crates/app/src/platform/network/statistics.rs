@@ -22,6 +22,7 @@ use core_foundation::base::{CFType, TCFType};
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::number::CFNumber;
 use core_foundation::string::CFStringRef;
+use rustc_hash::FxHashMap;
 
 const FRAMEWORK_PATH: &CStr =
     c"/System/Library/PrivateFrameworks/NetworkStatistics.framework/NetworkStatistics";
@@ -53,7 +54,7 @@ pub(in crate::platform) struct TrafficReader {
 /// The network speed of each Process since the previous Sample, or why it is
 /// unknown.
 pub(in crate::platform) struct ProcessTraffic {
-    speeds: Result<HashMap<u32, Speeds>, Unavailable>,
+    speeds: Result<FxHashMap<u32, Speeds>, Unavailable>,
     own_uid: libc::uid_t,
 }
 
@@ -93,7 +94,7 @@ impl TrafficReader {
 fn speeds(
     watch: &Watch,
     previous: &mut Option<Instant>,
-) -> Result<HashMap<u32, Speeds>, Unavailable> {
+) -> Result<FxHashMap<u32, Speeds>, Unavailable> {
     let moved = watch.query()?;
     let now = Instant::now();
     let Some(then) = previous.replace(now) else {
