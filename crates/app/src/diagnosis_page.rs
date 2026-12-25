@@ -220,7 +220,7 @@ fn finding_card(
 }
 
 /// How much the Finding slows the Mac, as a chip in its Level color.
-fn impact(level: Level) -> impl IntoElement {
+pub fn impact(level: Level) -> impl IntoElement {
     let text = match level {
         Level::Red => "Slows the Mac a lot",
         Level::Yellow => "Slows the Mac",
@@ -239,7 +239,7 @@ fn evidence_row(evidence: &Evidence) -> impl IntoElement {
 
 /// When the slowness started and how long it has lasted: "Slow since 14:02,
 /// for 4 minutes".
-fn slow_since(finding: &Finding) -> String {
+pub fn slow_since(finding: &Finding) -> String {
     let newest = finding
         .chart
         .points
@@ -253,7 +253,7 @@ fn slow_since(finding: &Finding) -> String {
 }
 
 /// A time span in words: "45 seconds", "1 minute", "4 minutes".
-fn duration_text(duration: Duration) -> String {
+pub fn duration_text(duration: Duration) -> String {
     match duration.as_secs() {
         1 => String::from("1 second"),
         seconds @ 0..60 => format!("{seconds} seconds"),
@@ -422,7 +422,7 @@ fn process_action_button(
         .children(blocked.map(|reason| muted(reason, cx)))
 }
 
-fn muted(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+pub fn muted(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
     div()
         .text_sm()
         .text_color(cx.theme().muted_foreground)

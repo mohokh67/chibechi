@@ -3,8 +3,8 @@
 //! current value and Level, and a chart with Level bands and a legend, live
 //! ([`live_chart`]) or over a range from History ([`range_chart`]). A page
 //! shows a new metric by defining it in the core and passing it to these,
-//! [`value_card`], [`value_rows`], [`level_bars`] or, for a Level that macOS
-//! reports itself, [`level_timeline`].
+//! [`value_card`], [`value_rows`], [`value_line`], [`level_bars`] or, for a
+//! Level that macOS reports itself, [`level_timeline`].
 
 use std::rc::Rc;
 use std::time::Duration;
@@ -149,6 +149,23 @@ pub fn value_rows(
                 .child(reading(metric, Some(&value)))
         }))
         .children(legend(metric, cx))
+}
+
+/// One line with `metric`'s name and its value and Level, for a short list
+/// of different metrics such as an Overview tile. Both show the metric's
+/// one-sentence summary on hover.
+pub fn value_line(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
+    h_flex()
+        .id(metric.name)
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .id("name")
+                .child(metric.name)
+                .tooltip(plain_words_tooltip(metric.summary)),
+        )
+        .child(reading(metric, Some(value)))
 }
 
 /// A card with `metric`'s name, `current` value and Level, one bar per item

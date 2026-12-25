@@ -177,7 +177,7 @@ impl TimeRangeView {
             read_at.get_or_insert_with(Instant::now);
             monitor.processes_at(moment)
         });
-        let minute = local_time(moment.into(), &TimeZone::system(), MOMENT_FORMAT);
+        let minute = moment_text(moment);
         match processes {
             Ok(processes) if !processes.is_empty() => Ok((minute, processes)),
             Ok(_) => Err(format!(
@@ -264,6 +264,11 @@ fn range_points(points: Vec<Point>, range: TimeRange) -> Vec<RangePoint> {
             }
         })
         .collect()
+}
+
+/// A moment from History as the user reads it, such as "Tue 23 Dec 03:04".
+pub fn moment_text(moment: Timestamp) -> String {
+    local_time(moment.into(), &TimeZone::system(), MOMENT_FORMAT)
 }
 
 /// `time` in the Mac's time zone, written with the strftime `format`.

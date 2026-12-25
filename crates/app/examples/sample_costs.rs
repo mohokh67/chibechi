@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use chibechi::platform::{MacPlatform, thread_cpu_time};
 use chibechi_core::{
-    ActionError, ActionTarget, HISTORY_SIZE_CAP, History, Monitor, Platform, ProcessAction, Sample,
-    TimeRange, UpdateRate,
+    ActionError, ActionTarget, HISTORY_SIZE_CAP, History, Monitor, Platform, ProcessAction,
+    Resource, Sample, Tile, TimeRange, UpdateRate, top_processes,
 };
 
 const USAGE: &str = "usage: sample_costs [count] [traffic]";
@@ -119,9 +119,15 @@ fn main() {
         }
         let platform_spent: Duration = parts.iter().map(|(_, spent)| *spent).sum();
         costs.add("History and Monitor", whole.saturating_sub(platform_spent));
-        // The queries the start page makes for each Sample.
-        costs.time("Total CPU chart", || {
+        // The queries the start page, the Overview, makes for each Sample.
+        costs.time("Overview queries", || {
+            monitor.summary();
+            monitor.diagnosis();
+            for tile in Tile::ALL {
+                monitor.tile(tile);
+            }
             monitor.total_cpu(TimeRange::Live).unwrap();
+            top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);
         });
     }
     let elapsed = started.elapsed();

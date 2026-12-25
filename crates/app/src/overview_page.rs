@@ -1,0 +1,215 @@
+//! The Overview, the page ChiBeChi opens on: what the Mac is doing in plain
+//! sentences, the top Finding of the Diagnosis, a tile for each part of the
+//! Mac that opens its page, and total CPU load and the top Processes. All of
+//! it follows the picked time range: Live shows the newest Sample, a past
+//! range what History saved for it.
+
+use std::time::Duration;
+
+use chibechi_core::{
+    Finding, Level, Monitor, Platform, Resource, SavedFinding, TOTAL_CPU, Tile, TileValue,
+    TimeRange,
+};
+use gpui::{
+    AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
+    StatefulInteractiveElement, Styled, div,
+};
+use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
+
+use crate::diagnosis_page::{duration_text, impact, muted, slow_since};
+use crate::main_window::{OpenPage, Page};
+use crate::metric_view;
+use crate::time_range::{TimeRangeView, moment_text};
+
+/// The parts of the Overview that take work to find: the summary, the tiles
+/// and the top Finding. `MainWindow` reads them again after each Sample
+/// while the Overview is on show, Live, or about once a minute for a past
+/// range, as it reads History again. Never for each frame.
+#[derive(Default)]
+pub struct Overview {
+    summary: String,
+    /// The values of each tile, in the order of `Tile::ALL`. Empty when
+    /// History could not be read.
+    tiles: Vec<Vec<TileValue>>,
+    /// `None` when History could not be read.
+    finding: Option<TopFinding>,
+}
+
+/// The top Finding of the range on show.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "the Overview holds only one, so boxing it would only add an allocation"
+)]
+enum TopFinding {
+    /// The newest Diagnosis's, if it found any.
+    Live(Option<Finding>),
+    /// The one History saved that slowed the Mac the most in a past range,
+    /// if any.
+    Saved(TimeRange, Option<SavedFinding>),
+}
+
+impl Overview {
+    pub fn read(monitor: &Monitor<impl Platform>, range: TimeRange) -> Self {
+        if range == TimeRange::Live {
+            return Self {
+                summary: monitor.summary(),
+                tiles: Tile::ALL.map(|tile| monitor.tile(tile)).into(),
+                finding: Some(TopFinding::Live(monitor.diagnosis().into_iter().next())),
+            };
+        }
+        match monitor.saved_overview(range) {
+            Ok(saved) => Self {
+                summary: saved.summary,
+                tiles: saved.tiles,
+                finding: Some(TopFinding::Saved(range, saved.finding)),
+            },
+            Err(error) => Self {
+                summary: error.to_string(),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+/// The Overview page. A click on a tile or on the live top Finding passes
+/// its page to `open`.
+pub fn render(
+    overview: &Overview,
+    monitor: &Monitor<impl Platform>,
+    time: &mut TimeRangeView,
+    open: &OpenPage,
+    cx: &App,
+) -> impl IntoElement {
+    let range = time.range();
+    let note = (range != TimeRange::Live).then(|| {
+        muted(
+            format!(
+                "The summary and tiles show averages over the last {range}, and the top \
+                 Finding is the one that slowed the Mac the most in that time."
+            ),
+            cx,
+        )
+    });
+
+    v_flex()
+        .id("overview-page")
+        .size_full()
+        .p_6()
+        .gap_4()
+        .child(div().text_2xl().child("Overview"))
+        .child(div().text_lg().child(overview.summary.clone()))
+        .children(
+            overview
+                .finding
+                .as_ref()
+                .map(|finding| top_finding(finding, open, cx)),
+        )
+        .children(note)
+        .child(
+            div()
+                .grid()
+                .grid_cols(3)
+                .gap_4()
+                .children(Tile::ALL.iter().enumerate().map(|(index, &tile)| {
+                    let values = overview.tiles.get(index).map_or(&[][..], Vec::as_slice);
+                    tile_card(tile, values, open, cx)
+                })),
+        )
+        .child(time.chart(&TOTAL_CPU, |range| monitor.total_cpu(range), cx))
+        .child(time.top_list(Resource::Cpu, monitor, cx))
+        .overflow_y_scrollbar()
+}
+
+/// The Finding that slows the Mac the most, or a line that says the
+/// Diagnosis found none. Live, it opens the Diagnosis page. A Finding of a
+/// past range does not: that page shows only the last 10 minutes.
+fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
+    match finding {
+        TopFinding::Live(None) => {
+            muted("The Diagnosis found nothing that slows this Mac down.", cx).into_any_element()
+        }
+        TopFinding::Live(Some(finding)) => finding_card(
+            clickable("top-finding", Page::Diagnosis, open, cx),
+            finding.level,
+            &finding.title,
+            slow_since(finding),
+            cx,
+        )
+        .child(div().child(finding.explanation.clone()))
+        .children(finding.idle_note.clone().map(|note| muted(note, cx)))
+        .into_any_element(),
+        TopFinding::Saved(range, None) => muted(
+            format!("The Diagnosis found nothing that slowed this Mac down in the last {range}."),
+            cx,
+        )
+        .into_any_element(),
+        TopFinding::Saved(range, Some(finding)) => finding_card(
+            card("top-finding", cx),
+            finding.level,
+            &finding.title,
+            format!(
+                "For about {} of the last {range}, last at {}",
+                duration_text(Duration::from_secs(u64::from(finding.minutes) * 60)),
+                moment_text(finding.last)
+            ),
+            cx,
+        )
+        .into_any_element(),
+    }
+}
+
+/// `card` with a Finding's Level, title and when it slowed the Mac.
+fn finding_card(
+    card: Stateful<Div>,
+    level: Level,
+    title: &str,
+    when: String,
+    cx: &App,
+) -> Stateful<Div> {
+    card.gap_2().child(
+        h_flex()
+            .justify_between()
+            .items_start()
+            .gap_4()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(impact(level))
+                    .child(div().text_lg().font_semibold().child(title.to_owned())),
+            )
+            .child(muted(when, cx)),
+    )
+}
+
+/// A tile with `values`, the main values of one part of the Mac, which
+/// opens its page.
+fn tile_card(tile: Tile, values: &[TileValue], open: &OpenPage, cx: &App) -> impl IntoElement {
+    clickable(tile.name(), Page::of(tile), open, cx)
+        .gap_2()
+        .child(div().text_lg().font_semibold().child(tile.name()))
+        .children(
+            values
+                .iter()
+                .map(|shown| metric_view::value_line(shown.metric, &shown.value)),
+        )
+}
+
+/// A bordered box.
+fn card(id: &'static str, cx: &App) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .p_4()
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(cx.theme().radius)
+}
+
+/// A bordered box that opens `page` when clicked.
+fn clickable(id: &'static str, page: Page, open: &OpenPage, cx: &App) -> Stateful<Div> {
+    let open = open.clone();
+    let hover = cx.theme().list_hover;
+    card(id, cx)
+        .cursor_pointer()
+        .hover(move |style| style.bg(hover))
+        .on_click(move |_, window, cx| open(page, window, cx))
+}

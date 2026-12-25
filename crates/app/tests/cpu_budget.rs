@@ -7,7 +7,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{HISTORY_SIZE_CAP, History, Monitor, TimeRange, UpdateRate};
+use chibechi_core::{
+    HISTORY_SIZE_CAP, History, Monitor, Resource, Tile, TimeRange, UpdateRate, top_processes,
+};
 
 /// The most CPU ChiBeChi may use at the 1-second update rate, in percent of
 /// one core (as Activity Monitor counts it).
@@ -33,8 +35,16 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
     while started.elapsed() < MEASURED_FOR {
         thread::sleep(interval);
         monitor.take_sample();
-        // The query the CPU page makes for each redraw.
+        // What the Overview, the page ChiBeChi opens on, reads for each
+        // Sample: its summary, top Finding, tiles, total CPU load chart and
+        // top Processes.
+        monitor.summary();
+        monitor.diagnosis();
+        for tile in Tile::ALL {
+            monitor.tile(tile);
+        }
         monitor.total_cpu(TimeRange::Live).unwrap();
+        top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);
         samples += 1;
     }
     let cpu_used = own_cpu_time() - cpu_before;

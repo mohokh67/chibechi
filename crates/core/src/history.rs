@@ -1,10 +1,11 @@
 //! History: the Samples ChiBeChi saves to disk, so past moments can be looked
 //! at again.
 //!
-//! History is one SQLite file. It keeps every Sample for 24 hours and
-//! 1-minute averages for 30 days. For each minute it also keeps the top 20
-//! Processes for each [`Resource`], with their averages over that minute (an
-//! idle Process's over its reads, [`Process::idle_read_at`]).
+//! History is one SQLite file. It keeps total CPU load of every Sample for
+//! 24 hours, and 1-minute averages of each [`SavedMetric`] for 30 days. For
+//! each minute it also keeps the top 20 Processes for each [`Resource`], with
+//! their averages over that minute (an idle Process's over its reads,
+//! [`Process::idle_read_at`]), and the top Finding at the minute's end.
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!
@@ -16,10 +17,14 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
 use rustc_hash::FxHashMap;
 
-use crate::{Point, Process, Resource, Sample, Timestamp, Unavailable, Value, top_processes};
+use crate::diagnosis::rank;
+use crate::{
+    DiskMetric, Finding, GpuMetric, Level, MemoryMetric, Metric, NetworkSpeed, Point, Process,
+    Resource, Sample, Sensor, TOTAL_CPU, Timestamp, Unavailable, Value, top_processes,
+};
 
 /// About how much disk History may use: 500 MB.
 pub const HISTORY_SIZE_CAP: u64 = 500_000_000;
@@ -32,13 +37,15 @@ const AVERAGE_SPAN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const TOP_COUNT: usize = 20;
 const MINUTE_MILLIS: i64 = 60_000;
 
-/// The version of the table layout below, kept in the file's `user_version`.
-/// A change to the tables needs a new version and a migration.
-const SCHEMA_VERSION: i64 = 1;
+/// The version of the table layout, kept in the file's `user_version`. A
+/// change to the tables needs a new version and a migration in
+/// [`MIGRATIONS`].
+const SCHEMA_VERSION: i64 = 2;
 
-/// `samples` holds every Sample, `minutes` the 1-minute averages, and
-/// `minute_processes` the top Processes of each minute. Times are
-/// milliseconds since the Unix epoch; a minute is named by its start.
+/// The tables of layout 1: `samples` holds every Sample, `minutes` the
+/// 1-minute averages, and `minute_processes` the top Processes of each
+/// minute. Times are milliseconds since the Unix epoch; a minute is named by
+/// its start. [`MIGRATIONS`] bring them up to [`SCHEMA_VERSION`].
 ///
 /// Every metric column holds one `Value`, as [`stored`] writes it. SQL's
 /// `avg` would count an unavailable value as 0, so averages are made in Rust.
@@ -63,6 +70,133 @@ const SCHEMA: &str = "
         PRIMARY KEY (minute, pid)
     ) STRICT, WITHOUT ROWID;
 ";
+
+/// What turns each layout into the next: the first turns layout 1 into 2. A
+/// new file gets [`SCHEMA`] and then every migration, so it has the same
+/// tables as a migrated one.
+///
+/// Layout 2 gives `minutes` a column for each [`SavedMetric`] besides total
+/// CPU load, and the Level and title of the top Finding at the minute's end
+/// (NULL when there was none). Minutes saved before read those metrics as
+/// [`Unavailable::NotRecorded`].
+const MIGRATIONS: [&str; 1] = ["
+    ALTER TABLE minutes ADD COLUMN memory_pressure ANY;
+    ALTER TABLE minutes ADD COLUMN memory_used ANY;
+    ALTER TABLE minutes ADD COLUMN gpu_load ANY;
+    ALTER TABLE minutes ADD COLUMN disk_read ANY;
+    ALTER TABLE minutes ADD COLUMN disk_write ANY;
+    ALTER TABLE minutes ADD COLUMN download ANY;
+    ALTER TABLE minutes ADD COLUMN upload ANY;
+    ALTER TABLE minutes ADD COLUMN chip_temperature ANY;
+    ALTER TABLE minutes ADD COLUMN system_power ANY;
+    ALTER TABLE minutes ADD COLUMN finding_level INTEGER;
+    ALTER TABLE minutes ADD COLUMN finding_title TEXT;
+"];
+
+/// A metric of the whole Mac that History saves as 1-minute averages: the
+/// values the Overview's tiles show. Total CPU load is also saved for every
+/// Sample.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum SavedMetric {
+    TotalCpu,
+    MemoryPressure,
+    MemoryUsed,
+    GpuLoad,
+    DiskRead,
+    DiskWrite,
+    Download,
+    Upload,
+    ChipTemperature,
+    SystemPower,
+}
+
+impl SavedMetric {
+    /// Every saved metric, in the order they are declared, which
+    /// [`Averages::get`] counts on.
+    pub(crate) const ALL: [SavedMetric; 10] = [
+        SavedMetric::TotalCpu,
+        SavedMetric::MemoryPressure,
+        SavedMetric::MemoryUsed,
+        SavedMetric::GpuLoad,
+        SavedMetric::DiskRead,
+        SavedMetric::DiskWrite,
+        SavedMetric::Download,
+        SavedMetric::Upload,
+        SavedMetric::ChipTemperature,
+        SavedMetric::SystemPower,
+    ];
+
+    /// Its column in `minutes`.
+    fn column(self) -> &'static str {
+        match self {
+            SavedMetric::TotalCpu => "total_cpu",
+            SavedMetric::MemoryPressure => "memory_pressure",
+            SavedMetric::MemoryUsed => "memory_used",
+            SavedMetric::GpuLoad => "gpu_load",
+            SavedMetric::DiskRead => "disk_read",
+            SavedMetric::DiskWrite => "disk_write",
+            SavedMetric::Download => "download",
+            SavedMetric::Upload => "upload",
+            SavedMetric::ChipTemperature => "chip_temperature",
+            SavedMetric::SystemPower => "system_power",
+        }
+    }
+
+    pub(crate) fn metric(self) -> &'static Metric {
+        match self {
+            SavedMetric::TotalCpu => &TOTAL_CPU,
+            SavedMetric::MemoryPressure => MemoryMetric::Pressure.metric(),
+            SavedMetric::MemoryUsed => MemoryMetric::Used.metric(),
+            SavedMetric::GpuLoad => GpuMetric::Load.metric(),
+            SavedMetric::DiskRead => DiskMetric::ReadSpeed.metric(),
+            SavedMetric::DiskWrite => DiskMetric::WriteSpeed.metric(),
+            SavedMetric::Download => NetworkSpeed::Download.metric(),
+            SavedMetric::Upload => NetworkSpeed::Upload.metric(),
+            SavedMetric::ChipTemperature => Sensor::ChipTemperature.metric(),
+            SavedMetric::SystemPower => Sensor::SystemPower.metric(),
+        }
+    }
+
+    /// Its value in `sample`.
+    pub(crate) fn value(self, sample: &Sample) -> Value<f64> {
+        match self {
+            SavedMetric::TotalCpu => sample.cpu.total_load_percent.clone(),
+            SavedMetric::MemoryPressure => MemoryMetric::Pressure.value(&sample.memory),
+            SavedMetric::MemoryUsed => MemoryMetric::Used.value(&sample.memory),
+            SavedMetric::GpuLoad => GpuMetric::Load.value(&sample.gpu),
+            SavedMetric::DiskRead => DiskMetric::ReadSpeed.value(&sample.disk),
+            SavedMetric::DiskWrite => DiskMetric::WriteSpeed.value(&sample.disk),
+            SavedMetric::Download => NetworkSpeed::Download.of_mac(&sample.network),
+            SavedMetric::Upload => NetworkSpeed::Upload.of_mac(&sample.network),
+            SavedMetric::ChipTemperature => Sensor::ChipTemperature.value(&sample.sensors),
+            SavedMetric::SystemPower => Sensor::SystemPower.value(&sample.sensors),
+        }
+    }
+}
+
+/// The average of each [`SavedMetric`] over a stretch of time.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Averages([Value<f64>; SavedMetric::ALL.len()]);
+
+impl Averages {
+    pub(crate) fn get(&self, metric: SavedMetric) -> &Value<f64> {
+        &self.0[metric as usize]
+    }
+}
+
+/// The Finding that slowed the Mac the most in a stretch of History. Each
+/// minute, History saves the Level and title of the top Finding at the
+/// minute's end.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SavedFinding {
+    pub level: Level,
+    /// Such as "Google Chrome uses most of the CPU".
+    pub title: String,
+    /// How many minutes of the stretch ended with it as the top Finding.
+    pub minutes: u32,
+    /// The start of the newest of those minutes.
+    pub last: Timestamp,
+}
 
 /// Why History could not open, save or read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,10 +238,8 @@ impl History {
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match version {
-            0 => connection.execute_batch(&format!(
-                "BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"
-            ))?,
             SCHEMA_VERSION => {}
+            0..SCHEMA_VERSION => connection.execute_batch(&upgrade(version))?,
             newer => {
                 return Err(HistoryError(format!(
                     "{} was saved by a newer version of ChiBeChi (layout {newer})",
@@ -123,9 +255,14 @@ impl History {
     }
 
     /// Saves `sample`. The first Sample of a new minute also saves the
-    /// averages and top Processes of the minute before, then deletes data
-    /// past its age and past the size cap.
-    pub fn record(&mut self, sample: &Sample) -> Result<(), HistoryError> {
+    /// averages, top Processes and top Finding of the minute before, then
+    /// deletes data past its age and past the size cap. `top_finding` gives
+    /// the top Finding at the end of that minute; it runs only then.
+    pub fn record(
+        &mut self,
+        sample: &Sample,
+        top_finding: impl FnOnce() -> Option<Finding>,
+    ) -> Result<(), HistoryError> {
         let now = millis(sample.timestamp);
         let minute_start = start_of_minute(now);
         let transaction = self.connection.transaction()?;
@@ -140,7 +277,7 @@ impl History {
                 let new_minute = MinuteAverages::new(minute_start, sample);
                 if let Some(finished) = self.minute.replace(new_minute) {
                     let finished_start = finished.start;
-                    save_minute(&transaction, finished)?;
+                    save_minute(&transaction, finished, top_finding().as_ref())?;
                     delete_old_data(&transaction, now)?;
                     keep_under_size_cap(&transaction, self.size_cap, finished_start)?;
                 }
@@ -151,14 +288,14 @@ impl History {
     }
 
     /// Saves the averages and top Processes of the minute in progress, from
-    /// the Samples it has so far. Call it before ChiBeChi quits, so that
-    /// minute keeps its average after its Samples are deleted.
+    /// the Samples it has so far, without a Finding. Call it before ChiBeChi
+    /// quits, so that minute keeps its average after its Samples are deleted.
     pub fn save_minute_in_progress(&mut self) -> Result<(), HistoryError> {
         let Some(minute) = self.minute.take() else {
             return Ok(());
         };
         let transaction = self.connection.transaction()?;
-        save_minute(&transaction, minute)?;
+        save_minute(&transaction, minute, None)?;
         transaction.commit()?;
         Ok(())
     }
@@ -231,7 +368,10 @@ impl History {
                 add(row.get(0)?, &read_number(row.get_ref(1)?));
             }
             if let Some(minute) = &self.minute {
-                add(minute.start, &minute.total_cpu.value());
+                add(
+                    minute.start,
+                    &minute.metrics[SavedMetric::TotalCpu as usize].value(),
+                );
             }
         }
         Ok(averages
@@ -242,6 +382,71 @@ impl History {
                 value: average.value(),
             })
             .collect())
+    }
+
+    /// The average of each [`SavedMetric`] over the `span` that ends at `to`:
+    /// the average of the 1-minute averages in that time, the minute in
+    /// progress with its Samples so far, so each minute counts once. A metric
+    /// with no saved value is unavailable ([`Unavailable::NoSample`]), never
+    /// 0.
+    pub(crate) fn averages(&self, to: Timestamp, span: Duration) -> Result<Averages, HistoryError> {
+        let (from, to) = (millis(to) - span_millis(span), millis(to));
+        let in_progress = self.minute.as_ref().map(|minute| minute.start);
+        let mut averages: [Average; SavedMetric::ALL.len()] = Default::default();
+        let mut statement = self.connection.prepare_cached(&format!(
+            // A minute saved at Quit can be in progress again after a
+            // restart: count it once.
+            "SELECT {} FROM minutes WHERE minute BETWEEN ?1 AND ?2 AND minute IS NOT ?3",
+            metric_columns()
+        ))?;
+        let mut rows = statement.query(params![from, to, in_progress])?;
+        while let Some(row) = rows.next()? {
+            for (index, average) in averages.iter_mut().enumerate() {
+                average.add(&read_number(row.get_ref(index)?));
+            }
+        }
+        if let Some(minute) = &self.minute
+            && (from..=to).contains(&minute.start)
+        {
+            for (average, minute_average) in averages.iter_mut().zip(&minute.metrics) {
+                average.add(&minute_average.value());
+            }
+        }
+        Ok(Averages(averages.map(|average| average.value())))
+    }
+
+    /// The Finding that slowed the Mac the most in the `span` that ends at
+    /// `to`, of those saved at the end of each minute: a red one before a
+    /// yellow one, then the one that ended the most minutes, then the newest.
+    /// `None` when no minute in that time ended with a Finding. The minute in
+    /// progress has none yet.
+    pub(crate) fn top_finding(
+        &self,
+        to: Timestamp,
+        span: Duration,
+    ) -> Result<Option<SavedFinding>, HistoryError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT finding_level, finding_title, count(*), max(minute) FROM minutes
+             WHERE minute BETWEEN ?1 AND ?2 AND finding_title IS NOT NULL
+             GROUP BY finding_level, finding_title
+             ORDER BY finding_level DESC, count(*) DESC, max(minute) DESC
+             LIMIT 1",
+        )?;
+        let finding = statement
+            .query_row(params![millis(to) - span_millis(span), millis(to)], |row| {
+                Ok(SavedFinding {
+                    level: if row.get::<_, u8>(0)? == rank(Level::Red) {
+                        Level::Red
+                    } else {
+                        Level::Yellow
+                    },
+                    title: row.get(1)?,
+                    minutes: row.get(2)?,
+                    last: timestamp(row.get(3)?),
+                })
+            })
+            .optional()?;
+        Ok(finding)
     }
 
     /// The Processes saved for the minute that holds `moment`, in PID order:
@@ -288,7 +493,8 @@ impl History {
 /// The running averages of one minute's Samples.
 struct MinuteAverages {
     start: i64,
-    total_cpu: Average,
+    /// Each [`SavedMetric`]'s average, in the order of [`SavedMetric::ALL`].
+    metrics: [Average; SavedMetric::ALL.len()],
     /// Each Process seen in the minute, by PID.
     processes: FxHashMap<u32, ProcessAverages>,
 }
@@ -306,7 +512,7 @@ impl MinuteAverages {
     fn new(start: i64, sample: &Sample) -> Self {
         let mut minute = Self {
             start,
-            total_cpu: Average::default(),
+            metrics: Default::default(),
             processes: FxHashMap::default(),
         };
         minute.add(sample);
@@ -314,7 +520,9 @@ impl MinuteAverages {
     }
 
     fn add(&mut self, sample: &Sample) {
-        self.total_cpu.add(&sample.cpu.total_load_percent);
+        for (average, metric) in self.metrics.iter_mut().zip(SavedMetric::ALL) {
+            average.add(&metric.value(sample));
+        }
         let Value::Available(processes) = &sample.processes else {
             return;
         };
@@ -392,12 +600,39 @@ impl Average {
     }
 }
 
-/// Saves a finished minute: its averages, and the top Processes for each
-/// resource (each Process once, even when it tops several).
-fn save_minute(transaction: &Transaction, minute: MinuteAverages) -> rusqlite::Result<()> {
+/// Saves a finished minute: its averages, the Level and title of
+/// `top_finding`, and the top Processes for each resource (each Process
+/// once, even when it tops several).
+fn save_minute(
+    transaction: &Transaction,
+    minute: MinuteAverages,
+    top_finding: Option<&Finding>,
+) -> rusqlite::Result<()> {
+    let placeholders: Vec<String> = (1..=SavedMetric::ALL.len() + 3)
+        .map(|index| format!("?{index}"))
+        .collect();
+    let values = [SqlValue::from(minute.start)]
+        .into_iter()
+        .chain(
+            minute
+                .metrics
+                .iter()
+                .map(|average| stored(&average.value())),
+        )
+        .chain([
+            top_finding.map_or(SqlValue::Null, |finding| {
+                i64::from(rank(finding.level)).into()
+            }),
+            top_finding.map_or(SqlValue::Null, |finding| finding.title.clone().into()),
+        ]);
     transaction
-        .prepare_cached("INSERT OR REPLACE INTO minutes (minute, total_cpu) VALUES (?1, ?2)")?
-        .execute(params![minute.start, stored(&minute.total_cpu.value())])?;
+        .prepare_cached(&format!(
+            "INSERT OR REPLACE INTO minutes (minute, {}, finding_level, finding_title)
+             VALUES ({})",
+            metric_columns(),
+            placeholders.join(", ")
+        ))?
+        .execute(params_from_iter(values))?;
 
     let processes: Vec<Process> = minute
         .processes
@@ -484,6 +719,27 @@ fn keep_under_size_cap(
         transaction.execute("DELETE FROM minutes WHERE minute < ?1", [end])?;
         transaction.execute("DELETE FROM minute_processes WHERE minute < ?1", [end])?;
     }
+}
+
+/// The SQL that brings a file of layout `version` (0 for a new, empty file)
+/// up to [`SCHEMA_VERSION`], in one transaction.
+fn upgrade(version: i64) -> String {
+    let mut sql = String::from("BEGIN;");
+    if version == 0 {
+        sql.push_str(SCHEMA);
+    }
+    let done = usize::try_from(version.max(1) - 1).unwrap_or(0);
+    for migration in &MIGRATIONS[done..] {
+        sql.push_str(migration);
+    }
+    sql.push_str(&format!("PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;"));
+    sql
+}
+
+/// The column of each [`SavedMetric`] in `minutes`, in the order of
+/// [`SavedMetric::ALL`]: "total_cpu, memory_pressure, ...".
+fn metric_columns() -> String {
+    SavedMetric::ALL.map(SavedMetric::column).join(", ")
 }
 
 /// A value as History stores it: the value itself when available, or the
