@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, Memory, Monitor, Network, Point,
-    Process, QueryError, RANGE_POINTS, Resource, Sample, TimeRange, Timestamp, Unavailable, Value,
-    top_processes,
+    Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, InterfaceKind, Level, Memory,
+    MemoryPressure, Monitor, Network, NetworkInterface, Point, Process, QueryError, RANGE_POINTS,
+    Resource, Sample, SavedFinding, TimeRange, Timestamp, Unavailable, Value, top_processes,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -658,4 +658,226 @@ fn saved_names(file: &Path) -> Vec<String> {
         .unwrap()
         .flat_map(|names: rusqlite::Result<[String; 2]>| names.unwrap())
         .collect()
+}
+
+const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+
+/// A Sample `seconds` after [`START`] of a Mac with 32 GB of memory and
+/// every value the Overview shows measured, with `change` made to it.
+fn mac_sample(seconds: u64, change: impl FnOnce(&mut Sample)) -> Sample {
+    let mut sample = sample(seconds, cpu(5.0), vec![]);
+    sample.memory.physical_bytes = Value::Available(32.0 * GB);
+    sample.memory.app_bytes = Value::Available(8.0 * GB);
+    sample.memory.wired_bytes = Value::Available(3.0 * GB);
+    sample.memory.compressed_bytes = Value::Available(1.0 * GB);
+    sample.memory.pressure = Value::Available(MemoryPressure::Normal);
+    sample.gpu.load_percent = Value::Available(1.0);
+    sample.disk.read_bytes_per_second = Value::Available(200_000.0);
+    sample.disk.write_bytes_per_second = Value::Available(300_000.0);
+    sample.network = Network {
+        interfaces: Value::Available(vec![NetworkInterface {
+            id: "en0".into(),
+            name: "Wi-Fi".into(),
+            kind: InterfaceKind::WiFi,
+            received_bytes: Value::Available(1e9),
+            sent_bytes: Value::Available(1e8),
+            download_bytes_per_second: Value::Available(20_000.0),
+            upload_bytes_per_second: Value::Available(5_000.0),
+        }]),
+        ..Default::default()
+    };
+    sample.sensors.chip_temperature = Value::Available(45.0);
+    sample.sensors.system_power = Value::Available(6.5);
+    change(&mut sample);
+    sample
+}
+
+/// Every value the tiles of a past range show, by metric name.
+fn saved_tiles(monitor: &Monitor<FakePlatform>, range: TimeRange) -> Vec<(&str, Value<f64>)> {
+    monitor
+        .saved_overview(range)
+        .unwrap()
+        .tiles
+        .into_iter()
+        .flatten()
+        .map(|shown| (shown.metric.name, shown.value))
+        .collect()
+}
+
+#[test]
+fn a_past_range_overview_shows_each_tile_value_averaged_over_the_range() {
+    let folder = TempFolder::new("overview-tiles");
+    let now = 3 * 60 * MINUTE;
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            // Two hours ago: in the 30 day range, not in the 1 hour range.
+            mac_sample(now - 120 * MINUTE, |sample| {
+                sample.cpu.total_load_percent = cpu(99.0);
+            }),
+            // One minute averages 10% and 30% to 20%. Its GPU load is 40%:
+            // the unavailable value is left out, never counted as 0.
+            mac_sample(now - 2 * MINUTE, |sample| {
+                sample.cpu.total_load_percent = cpu(10.0);
+                sample.gpu.load_percent = Value::Available(40.0);
+                sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+            }),
+            mac_sample(now - 2 * MINUTE + 30, |sample| {
+                sample.cpu.total_load_percent = cpu(30.0);
+                sample.gpu.load_percent = Value::Unavailable(Unavailable::NotReported);
+            }),
+            // The minute in progress counts with its Samples so far, and each
+            // minute counts once.
+            mac_sample(now, |sample| {
+                sample.cpu.total_load_percent = cpu(50.0);
+                sample.gpu.load_percent = Value::Available(20.0);
+            }),
+        ],
+    );
+
+    assert_eq!(
+        saved_tiles(&monitor, TimeRange::OneHour),
+        vec![
+            ("Total CPU load", cpu(35.0)),
+            // The Level numbers of Warning (1) and Normal (0), averaged.
+            ("Memory pressure", Value::Available(0.25)),
+            ("Memory used", Value::Available(12.0 * GB)),
+            ("GPU load", Value::Available(30.0)),
+            ("Disk read speed", Value::Available(200_000.0)),
+            ("Disk write speed", Value::Available(300_000.0)),
+            ("Download speed", Value::Available(20_000.0)),
+            ("Upload speed", Value::Available(5_000.0)),
+            ("Chip temperature", Value::Available(45.0)),
+            ("Whole Mac power", Value::Available(6.5)),
+        ]
+    );
+    assert_eq!(
+        saved_tiles(&monitor, TimeRange::ThirtyDays)[0],
+        ("Total CPU load", cpu((99.0 + 20.0 + 50.0) / 3.0))
+    );
+}
+
+#[test]
+fn a_past_range_summary_sums_up_its_averages_in_the_past_tense() {
+    let folder = TempFolder::new("overview-summary");
+    let now = 60 * MINUTE;
+    let busy = |seconds, load| {
+        mac_sample(seconds, |sample| {
+            sample.cpu.total_load_percent = cpu(load);
+            sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+            // History keeps only each minute's top Processes, so a past
+            // range names none.
+            sample.processes = Value::Available(vec![own_process(9, 300.0, 1e9)]);
+        })
+    };
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            busy(now - MINUTE, 64.0),
+            busy(now - MINUTE + 30, 80.0),
+            busy(now, 72.0),
+        ],
+    );
+
+    assert_eq!(
+        monitor.saved_overview(TimeRange::OneHour).unwrap().summary,
+        "The CPU was busy (72.0%). Memory pressure was high. The GPU, disk and network were \
+         idle."
+    );
+}
+
+#[test]
+fn a_past_range_with_nothing_measured_says_so() {
+    let folder = TempFolder::new("overview-nothing");
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![sample(
+            0,
+            Value::Unavailable(Unavailable::NotReported),
+            vec![],
+        )],
+    );
+
+    assert_eq!(
+        monitor
+            .saved_overview(TimeRange::TwentyFourHours)
+            .unwrap()
+            .summary,
+        "History has no values for the CPU, GPU, disk or network from the last 24 hours."
+    );
+    assert_eq!(
+        Monitor::new(FakePlatform::new(vec![])).saved_overview(TimeRange::OneHour),
+        Err(QueryError::NoHistory)
+    );
+}
+
+#[test]
+fn a_past_range_shows_the_finding_that_slowed_the_mac_the_most() {
+    let folder = TempFolder::new("overview-finding");
+    let mut samples = Vec::new();
+    // Three minutes of high memory pressure (a yellow Finding), then two
+    // minutes with the CPU at its limit (a red one).
+    for seconds in (0..3 * MINUTE).step_by(10) {
+        samples.push(mac_sample(seconds, |sample| {
+            sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+        }));
+    }
+    for seconds in (3 * MINUTE..5 * MINUTE).step_by(10) {
+        samples.push(mac_sample(seconds, |sample| {
+            sample.cpu.total_load_percent = cpu(99.0);
+        }));
+    }
+    samples.push(mac_sample(5 * MINUTE, |_| {}));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+
+    // A red Finding ranks above a yellow one that lasted longer.
+    assert_eq!(
+        monitor.saved_overview(TimeRange::OneHour).unwrap().finding,
+        Some(SavedFinding {
+            level: Level::Red,
+            title: String::from("The CPU is at its limit"),
+            minutes: 2,
+            last: at(4 * MINUTE),
+        })
+    );
+}
+
+/// The tables of History layout 1, before the Overview's metrics.
+const LAYOUT_1: &str = "
+    CREATE TABLE samples (timestamp INTEGER PRIMARY KEY, total_cpu ANY) STRICT;
+    CREATE TABLE minutes (minute INTEGER PRIMARY KEY, total_cpu ANY) STRICT;
+    CREATE TABLE minute_processes (
+        minute INTEGER NOT NULL, pid INTEGER NOT NULL, name TEXT NOT NULL,
+        user TEXT NOT NULL, path ANY, cpu ANY, memory ANY, threads ANY,
+        PRIMARY KEY (minute, pid)
+    ) STRICT, WITHOUT ROWID;
+    PRAGMA user_version = 1;
+";
+
+#[test]
+fn a_history_file_of_layout_1_keeps_its_minutes_and_gains_the_overview_metrics() {
+    let folder = TempFolder::new("layout-1");
+    let connection = rusqlite::Connection::open(folder.history_file()).unwrap();
+    connection.execute_batch(LAYOUT_1).unwrap();
+    connection
+        .execute(
+            "INSERT INTO minutes (minute, total_cpu) VALUES (?1, 20.0)",
+            [START as i64 * 1000],
+        )
+        .unwrap();
+    drop(connection);
+
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![mac_sample(2 * MINUTE, |sample| {
+            sample.cpu.total_load_percent = cpu(50.0);
+            sample.gpu.load_percent = Value::Available(30.0);
+        })],
+    );
+
+    // The old minute still counts for total CPU load. It has no GPU load,
+    // which is left out, never read as 0.
+    let tiles = saved_tiles(&monitor, TimeRange::OneHour);
+    assert_eq!(tiles[0], ("Total CPU load", cpu(35.0)));
+    assert_eq!(tiles[3], ("GPU load", Value::Available(30.0)));
 }

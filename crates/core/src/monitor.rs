@@ -154,11 +154,17 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
-    /// Takes a new Sample from the Platform, and records it to History.
+    /// Takes a new Sample from the Platform, and records it to History. The
+    /// first Sample of a minute also saves the top Finding at the end of the
+    /// minute before, so the Diagnosis runs about once a minute here.
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
-        if let Some(history) = &mut self.history {
-            self.history_error = history.record(&newest).err();
+        // Taken out while it records, so it can ask this Monitor, which
+        // still holds the previous Sample, for the Diagnosis.
+        if let Some(mut history) = self.history.take() {
+            let recorded = history.record(&newest, || self.diagnosis().into_iter().next());
+            self.history_error = recorded.err();
+            self.history = Some(history);
         }
         self.recent.record(&newest);
         self.processes = std::mem::take(&mut newest.processes);
