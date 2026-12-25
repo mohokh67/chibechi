@@ -5,10 +5,10 @@ use std::fs::File;
 use std::io::BufReader;
 
 use chibechi_core::{
-    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, DiskMetric, FakePlatform, GpuMetric, Level, Metric, Monitor, NetworkSpeed, NetworkTotal,
-    PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD, PROCESS_GPU,
-    PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, SPACE_USED, SsdMetric, TOTAL_CPU, TimeRange,
-    Unavailable, Unit, Value, read_sample_file,
+    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, DiskMetric, FakePlatform, GpuMetric, Level, Metric,
+    Monitor, NetworkSpeed, NetworkTotal, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE,
+    PROCESS_DOWNLOAD, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, SPACE_USED,
+    SsdMetric, TOTAL_CPU, TimeRange, Unavailable, Unit, Value, read_sample_file,
 };
 
 #[test]

@@ -13,7 +13,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -25,6 +25,7 @@ use gpui_component::{
 
 use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
+use crate::process_detail_page;
 use crate::settings;
 
 /// The order of the rows while no column is sorted.
@@ -86,7 +87,7 @@ impl ProcessesPage {
         });
         // The action bar follows the selected row.
         let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
-        let row_double_clicked = cx.subscribe(&table, |_, table, event, cx| {
+        let row_double_clicked = cx.subscribe_in(&table, window, |_, table, event, window, cx| {
             if let TableEvent::DoubleClickedRow(row) = event {
                 let subject = table
                     .read(cx)
@@ -94,8 +95,14 @@ impl ProcessesPage {
                     .rows
                     .get(*row)
                     .map(|row| row.subject.clone());
-                if let Some(subject) = subject {
-                    table.update(cx, |table, cx| toggle(table, &subject, cx));
+                // A Process opens its Process Detail; an App opens or closes
+                // its row.
+                match subject {
+                    Some(Subject::Process(process)) => {
+                        process_detail_page::open(&process, window, cx);
+                    }
+                    Some(subject) => table.update(cx, |table, cx| toggle(table, &subject, cx)),
+                    None => {}
                 }
             }
         });
@@ -184,6 +191,21 @@ impl Render for ProcessesPage {
             .and_then(|row| rows.rows.get(row))
             .map(|row| &row.subject);
         let action_bar = process_actions::action_bar(selected, &cx.weak_entity(), cx);
+        let selected_process = match selected {
+            Some(Subject::Process(process)) => Some(process.clone()),
+            _ => None,
+        };
+        let detail = Button::new("process-detail")
+            .small()
+            .icon(IconName::Info)
+            .label("Process Detail")
+            .tooltip("Shows everything ChiBeChi can read about the selected Process.")
+            .disabled(selected_process.is_none())
+            .on_click(move |_, window, cx| {
+                if let Some(process) = &selected_process {
+                    process_detail_page::open(process, window, cx);
+                }
+            });
         let views = ButtonGroup::new("process-view")
             .small()
             .outline()
@@ -272,7 +294,8 @@ impl Render for ProcessesPage {
                                     .cleanable(true)
                                     .w(px(320.)),
                             )
-                            .child(views),
+                            .child(views)
+                            .child(detail),
                     )
                     .child(action_bar),
             )

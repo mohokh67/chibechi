@@ -18,6 +18,7 @@ mod overview;
 mod platform;
 mod ports;
 mod process;
+mod process_detail;
 mod process_view;
 mod sample;
 mod sensor;
@@ -42,9 +43,10 @@ pub use history::{HISTORY_SIZE_CAP, History, HistoryError, SavedFinding};
 pub use labels::{ProgramVolume, SYSTEM_FOLDERS, without_system_processes};
 pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
-    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_CPU,
-    PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD, PROCESS_GPU, PROCESS_MEMORY,
-    PROCESS_THREADS, PROCESS_UPLOAD, TOTAL_CPU, Unit,
+    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_COMPRESSED_MEMORY,
+    PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD,
+    PROCESS_FOOTPRINT, PROCESS_GPU, PROCESS_MEMORY, PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY,
+    PROCESS_THREADS, PROCESS_UPLOAD, THREAD_CPU, TOTAL_CPU, Unit,
 };
 pub use monitor::{LIVE_SPAN, Monitor, Point, QueryError, RANGE_POINTS, TimeRange};
 pub use network::{
@@ -57,6 +59,9 @@ pub use ports::{
 };
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
+};
+pub use process_detail::{
+    DetailFields, Environment, OpenFile, OpenFileKind, ProcessDetail, ProcessMemory, Thread,
 };
 pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{

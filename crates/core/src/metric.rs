@@ -164,6 +164,84 @@ pub const CONNECTION_BYTES_OUT: Metric = Metric {
     levels: None,
 };
 
+/// How much CPU time one thread of a Process used.
+pub const THREAD_CPU: Metric = Metric {
+    name: "CPU",
+    summary: "How much processor time this thread used in the last moment, where 100% is one \
+        core busy all the time.",
+    explanation: "A thread is one line of work inside a Process, and one core of the processor \
+        runs one thread at a time. This number is how much of one core's time the thread used \
+        since the last Sample, so it never goes above 100%. The busiest threads show what the \
+        Process is working on.",
+    unit: Unit::Percent,
+    levels: None,
+};
+
+/// The memory only one Process uses, in Process Detail's memory breakdown.
+pub const PROCESS_FOOTPRINT: Metric = Metric {
+    name: "Footprint",
+    summary: "The memory only this Process uses, including memory macOS compressed for it, as in \
+        the Memory column.",
+    explanation: "The footprint is the real memory cost of a Process: the memory only it uses, \
+        whether it is in RAM now or compressed. Memory it shares with other Processes, such as \
+        parts of macOS itself, is not counted. Quitting the Process frees about this much \
+        memory.",
+    unit: Unit::MemorySize,
+    levels: None,
+};
+
+/// How much of one Process's memory is in RAM.
+pub const PROCESS_RESIDENT_MEMORY: Metric = Metric {
+    name: "Resident memory",
+    summary: "How much of this Process's memory is in RAM now, including memory it shares with \
+        other Processes.",
+    explanation: "Resident memory is the part of a Process's memory that sits in RAM at this \
+        moment. It counts memory the Process shares with other Processes, such as parts of \
+        macOS, so it can be larger than the footprint. It leaves out memory that macOS has \
+        compressed, so it can also be smaller.",
+    unit: Unit::MemorySize,
+    levels: None,
+};
+
+/// How much of one Process's memory macOS has compressed.
+pub const PROCESS_COMPRESSED_MEMORY: Metric = Metric {
+    name: "Compressed memory",
+    summary: "How much of this Process's memory macOS has compressed to save space.",
+    explanation: "When RAM gets full, macOS packs memory that a Process has not used for a while \
+        into less space instead of moving it to the disk. The Process gets it back unpacked the \
+        moment it needs it, which costs a little CPU time. A large number means the Mac is \
+        short of memory, or the Process holds much it rarely uses.",
+    unit: Unit::MemorySize,
+    levels: None,
+};
+
+/// How many page faults one Process had.
+pub const PROCESS_PAGE_FAULTS: Metric = Metric {
+    name: "Page faults",
+    summary: "How many times this Process needed memory that macOS had to get ready first, \
+        since it started.",
+    explanation: "macOS gives a Process its memory in small pieces called pages, and often gets \
+        a page ready only when the Process first uses it. Each time the Process touches a page \
+        that is not ready, it waits while macOS fills the page, finds it in compressed memory or \
+        reads it from the disk. Most page faults take a moment; many of them in a short time \
+        can slow the Process down.",
+    unit: Unit::Count,
+    levels: None,
+};
+
+/// How many context switches one Process had.
+pub const PROCESS_CONTEXT_SWITCHES: Metric = Metric {
+    name: "Context switches",
+    summary: "How many times a core of the processor started or stopped running a thread of \
+        this Process, since it started.",
+    explanation: "Each core runs one thread at a time and switches often, so that every Process \
+        gets a turn. A switch happens when a thread has used its turn, waits for something such \
+        as the disk or the network, or makes way for more urgent work. A Process that switches \
+        very often does many small pieces of work.",
+    unit: Unit::Count,
+    levels: None,
+};
+
 impl Metric {
     /// A value as the user reads it, or why it is unavailable. Never "0" for
     /// an unavailable value.
