@@ -2,6 +2,7 @@ mod cpu_page;
 mod disk_page;
 mod gpu_page;
 mod helper_menu;
+mod keyboard;
 mod main_window;
 mod memory_page;
 mod metric_view;
@@ -20,7 +21,7 @@ mod version_check;
 mod wifi_section;
 mod windows;
 
-use gpui::{App, KeyBinding, Menu, MenuItem, actions};
+use gpui::{App, Menu, MenuItem, actions};
 
 actions!(
     chibechi,
@@ -29,13 +30,18 @@ actions!(
         OpenSettings,
         OpenMainWindow,
         InstallHelper,
-        UninstallHelper
+        UninstallHelper,
+        Hide,
+        Minimize,
+        CloseWindow
     ]
 );
 
 fn main() {
     let hidden = std::env::args().any(|argument| argument == open_at_login::HIDDEN);
-    let application = gpui_platform::application();
+    // gpui-component's icons (the arrows that open a row, the search glass)
+    // draw nothing without its bundled assets.
+    let application = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
     // Clicking the Dock icon while no window is open brings the main window
     // back.
     application.on_reopen(main_window::open);
@@ -51,10 +57,23 @@ fn main() {
         cx.on_action(|_: &OpenMainWindow, cx| main_window::open(cx));
         cx.on_action(|_: &InstallHelper, cx| helper_menu::install(cx));
         cx.on_action(|_: &UninstallHelper, cx| helper_menu::uninstall(cx));
-        cx.bind_keys([
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-,", OpenSettings, None),
-        ]);
+        cx.on_action(|_: &Hide, cx| cx.hide());
+        cx.on_action(|_: &Minimize, cx| {
+            if let Some(window) = cx.active_window() {
+                window
+                    .update(cx, |_, window, _| window.minimize_window())
+                    .ok();
+            }
+        });
+        cx.on_action(|_: &CloseWindow, cx| {
+            if let Some(window) = cx.active_window() {
+                window
+                    .update(cx, |_, window, _| window.remove_window())
+                    .ok();
+            }
+        });
+        let show_pages = main_window::init(cx);
+        keyboard::bind(cx, show_pages);
         cx.set_menus([
             Menu {
                 name: "ChiBeChi".into(),
@@ -64,13 +83,21 @@ fn main() {
                     MenuItem::action("Install Helper", InstallHelper),
                     MenuItem::action("Uninstall Helper", UninstallHelper),
                     MenuItem::separator(),
+                    MenuItem::action("Hide ChiBeChi", Hide),
+                    MenuItem::separator(),
                     MenuItem::action("Quit ChiBeChi", Quit),
                 ],
                 disabled: false,
             },
+            main_window::view_menu(),
             Menu {
                 name: "Window".into(),
-                items: vec![MenuItem::action("ChiBeChi", OpenMainWindow)],
+                items: vec![
+                    MenuItem::action("Minimize", Minimize),
+                    MenuItem::action("Close Window", CloseWindow),
+                    MenuItem::separator(),
+                    MenuItem::action("ChiBeChi", OpenMainWindow),
+                ],
                 disabled: false,
             },
         ]);

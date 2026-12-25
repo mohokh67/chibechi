@@ -46,6 +46,8 @@ The Network page shows download and upload speed on live charts, how much the Ma
 
 When the Mac uses Wi-Fi, the Network page also shows a Wi-Fi section: signal strength and noise with green, yellow and red Levels, link speed, channel and IP addresses. ChiBeChi reads these only while the Network page is open, about every 3 seconds, and never saves them. macOS gives the network name only to Apps that may use Location, so ChiBeChi asks for Location permission only when you click "Show network name". If you said no, or Location Services is off, the section explains why the name is missing and opens the right System Settings pane. The section is hidden when Wi-Fi is off or not connected.
 
+Everything works from the keyboard. Tab and Shift-Tab move the focus, which always shows as a ring. In the sidebar, the arrow keys move and Return opens the page; Cmd-1, Cmd-2 and so on open the pages from the top, as the View menu shows. Cmd-F goes to the search box. In the Processes table, the arrow keys, Home, End, Page Up and Page Down move the selection, Right and Left open and close an App's row, and Return does what a double-click does. Return or Space presses the focused button, so every Process Action works from the keyboard; in its confirmation, Return runs the action and Escape cancels it. Cmd-W closes a window, Cmd-M minimizes it and Cmd-H hides ChiBeChi. Levels differ by more than color: green is plain, yellow has diagonal lines and red has a fine check, and the legend and the current value give each Level's name in words.
+
 ## Requirements
 
 - An Apple Silicon Mac with macOS 14 or later.

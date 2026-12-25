@@ -26,7 +26,7 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::palette::level_color;
+use crate::palette::{level_area, level_color};
 
 /// The height of a live chart, its x-axis labels included.
 const CHART_HEIGHT: f32 = 240.;
@@ -130,17 +130,16 @@ pub fn level_timeline(metric: &Metric, points: Vec<Point>, cx: &App) -> impl Int
             metric.format(&point.value),
             age(newest, point.timestamp)
         );
-        let cell = div()
-            .id(("cell", index))
+        // A point with no Level stays empty instead of looking green.
+        let cell = match level {
+            Some(level) => level_area(level),
+            None => div().border_1().border_color(cx.theme().border),
+        };
+        cell.id(("cell", index))
             .flex_1()
             .h_full()
             .rounded_sm()
-            .tooltip(plain_words_tooltip(tooltip));
-        // A point with no Level stays empty instead of looking green.
-        match level {
-            Some(level) => cell.bg(level_color(level)),
-            None => cell.border_1().border_color(cx.theme().border),
-        }
+            .tooltip(plain_words_tooltip(tooltip))
     });
 
     card(metric, cx)
@@ -271,20 +270,18 @@ fn value_and_level(metric: &Metric, value: &Value<f64>) -> String {
 /// On hover it shows its label, value and Level.
 fn bar(metric: &Metric, label: SharedString, value: Value<f64>, cx: &App) -> impl IntoElement {
     let tooltip = format!("{label}: {}", value_and_level(metric, &value));
-    let color = metric
-        .level(&value)
-        .map_or(cx.theme().muted_foreground, level_color);
+    let level = metric.level(&value);
     let fill = value
         .available()
         .zip(metric.unit.full_scale())
         .map(|(&value, top)| {
-            div()
+            level
+                .map_or_else(|| div().bg(cx.theme().muted_foreground), level_area)
                 .absolute()
                 .bottom_0()
                 .left_0()
                 .right_0()
                 .h(relative((value / top).clamp(0., 1.) as f32))
-                .bg(color)
         });
     let short = value
         .available()
@@ -373,13 +370,12 @@ fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
         .right_0()
         .bottom(px(X_AXIS_GAP))
         .children(bands.map(|(level, high, low)| {
-            div()
+            level_area(level)
                 .absolute()
                 .left_0()
                 .right_0()
                 .top(relative(((top - high) / top) as f32))
                 .h(relative(((high - low) / top) as f32))
-                .bg(level_color(level))
         }));
     Some(bands)
 }
@@ -407,13 +403,13 @@ fn legend(metric: &Metric, cx: &App) -> Option<impl IntoElement> {
             .children(entries.map(|(level, text)| {
                 h_flex()
                     .gap_1p5()
+                    // Big enough to show the Level's pattern.
                     .child(
-                        div()
-                            .size_3()
+                        level_area(level)
+                            .size_4()
                             .rounded_sm()
                             .border_1()
-                            .border_color(cx.theme().border)
-                            .bg(level_color(level)),
+                            .border_color(cx.theme().border),
                     )
                     .child(text)
             })),
