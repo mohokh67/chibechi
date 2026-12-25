@@ -9,7 +9,7 @@ use crate::{Process, Value};
 /// from the file system, not from the path.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Volume {
+pub enum ProgramVolume {
     /// The sealed, read-only system volume that macOS starts from.
     System,
     /// A cryptex of macOS: a sealed, read-only part that macOS updates on
@@ -52,9 +52,10 @@ impl Process {
             return Value::Available(false);
         }
         match &self.volume {
-            Value::Available(volume) => {
-                Value::Available(matches!(volume, Volume::System | Volume::Cryptex))
-            }
+            Value::Available(volume) => Value::Available(matches!(
+                volume,
+                ProgramVolume::System | ProgramVolume::Cryptex
+            )),
             Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
         }
     }

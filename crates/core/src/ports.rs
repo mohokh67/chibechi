@@ -9,7 +9,9 @@ use std::net::{IpAddr, SocketAddr};
 
 use crate::labels::is_known_system_process;
 use crate::launchd;
-use crate::{App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp, Value, apps};
+use crate::{
+    App, LaunchdDefinitions, LaunchdNextStep, LaunchdService, Process, Timestamp, Value, apps,
+};
 
 /// launchd's PID. macOS never gives it to another Process.
 const LAUNCHD_PID: u32 = 1;
@@ -256,7 +258,7 @@ impl ListeningPort {
 
     /// What the user can do instead of a Process Action when launchd holds
     /// the port for a service, or `None` when no definition asks for it.
-    pub fn launchd_next_step(&self) -> Option<NextStep> {
+    pub fn launchd_next_step(&self) -> Option<LaunchdNextStep> {
         launchd::next_step(&self.launchd_services)
     }
 

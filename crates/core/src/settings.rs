@@ -19,9 +19,15 @@ pub struct Settings {
     pub update_rate: UpdateRate,
     /// Whether ChiBeChi asks GitHub Releases once a day for a newer version.
     pub check_for_new_versions: bool,
+    /// Whether ChiBeChi starts, with no window, when the user logs in, so
+    /// History starts recording then.
+    pub open_at_login: bool,
     /// Whether the Processes page hides System Processes. Off by default, so
     /// the list is complete.
     pub processes_page_hides_system_processes: bool,
+    /// Record mode, a developer setting: whether ChiBeChi saves every live
+    /// Sample to a Sample file, so a real slowdown can become test data.
+    pub record_samples: bool,
     /// Whether the Ports page hides the ports of System Processes. On by
     /// default, so the ports the user's own Apps opened stand out; a chip
     /// says how many are hidden.
@@ -37,7 +43,9 @@ impl Default for Settings {
         Self {
             update_rate: UpdateRate::default(),
             check_for_new_versions: true,
+            open_at_login: false,
             processes_page_hides_system_processes: false,
+            record_samples: false,
             ports_page_hides_system_processes: true,
             look_up_host_names: false,
         }

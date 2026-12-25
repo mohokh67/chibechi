@@ -13,7 +13,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Icon, IconName, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -25,6 +25,7 @@ use gpui_component::{
 
 use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
+use crate::process_detail_page;
 use crate::settings;
 
 /// The order of the rows while no column is sorted.
@@ -48,6 +49,8 @@ const INDENT: f32 = 16.;
 pub struct ProcessesPage {
     search: Entity<InputState>,
     table: Entity<TableState<ProcessTable>>,
+    /// Where the Processes on show come from, when not the newest Sample.
+    note: Option<SharedString>,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
     _search_changed: Subscription,
@@ -84,7 +87,7 @@ impl ProcessesPage {
         });
         // The action bar follows the selected row.
         let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
-        let row_double_clicked = cx.subscribe(&table, |_, table, event, cx| {
+        let row_double_clicked = cx.subscribe_in(&table, window, |_, table, event, window, cx| {
             if let TableEvent::DoubleClickedRow(row) = event {
                 let subject = table
                     .read(cx)
@@ -92,8 +95,14 @@ impl ProcessesPage {
                     .rows
                     .get(*row)
                     .map(|row| row.subject.clone());
-                if let Some(subject) = subject {
-                    table.update(cx, |table, cx| toggle(table, &subject, cx));
+                // A Process opens its Process Detail; an App opens or closes
+                // its row.
+                match subject {
+                    Some(Subject::Process(process)) => {
+                        process_detail_page::open(&process, window, cx);
+                    }
+                    Some(subject) => table.update(cx, |table, cx| toggle(table, &subject, cx)),
+                    None => {}
                 }
             }
         });
@@ -106,6 +115,7 @@ impl ProcessesPage {
         Self {
             search,
             table,
+            note: None,
             last_action: None,
             _search_changed: search_changed,
             _table_changed: table_changed,
@@ -125,10 +135,42 @@ impl ProcessesPage {
 
     /// Shows the Processes of the newest Sample, or why they are unavailable.
     pub fn show(&mut self, processes: Result<&[Process], Unavailable>, cx: &mut Context<Self>) {
-        let processes = processes.map(<[Process]>::to_vec);
+        let processes = processes
+            .map(<[Process]>::to_vec)
+            .map_err(|reason| reason.text().into());
+        self.set(None, processes, cx);
+    }
+
+    /// Shows the Processes History saved for one minute, and that minute
+    /// (`saved`), or why there are none.
+    pub fn show_saved(
+        &mut self,
+        saved: Result<(String, &[Process]), String>,
+        cx: &mut Context<Self>,
+    ) {
+        match saved {
+            Ok((minute, processes)) => {
+                let note = format!(
+                    "From History: the Processes that used the most of each resource in the \
+                     minute of {minute}, with their averages over that minute."
+                );
+                self.set(Some(note.into()), Ok(processes.to_vec()), cx);
+            }
+            Err(why) => self.set(None, Err(why.into()), cx),
+        }
+    }
+
+    fn set(
+        &mut self,
+        note: Option<SharedString>,
+        processes: Result<Vec<Process>, SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        self.note = note;
         self.table.update(cx, |table, cx| {
             update_rows(table, cx, |rows| rows.processes = processes);
         });
+        cx.notify();
     }
 
     /// Shows the result of the newest Process Action.
@@ -149,6 +191,21 @@ impl Render for ProcessesPage {
             .and_then(|row| rows.rows.get(row))
             .map(|row| &row.subject);
         let action_bar = process_actions::action_bar(selected, &cx.weak_entity(), cx);
+        let selected_process = match selected {
+            Some(Subject::Process(process)) => Some(process.clone()),
+            _ => None,
+        };
+        let detail = Button::new("process-detail")
+            .small()
+            .icon(IconName::Info)
+            .label("Process Detail")
+            .tooltip("Shows everything ChiBeChi can read about the selected Process.")
+            .disabled(selected_process.is_none())
+            .on_click(move |_, window, cx| {
+                if let Some(process) = &selected_process {
+                    process_detail_page::open(process, window, cx);
+                }
+            });
         let views = ButtonGroup::new("process-view")
             .small()
             .outline()
@@ -176,7 +233,10 @@ impl Render for ProcessesPage {
                     .accessibility_label("Processes");
                 (count, table.into_any_element())
             }
-            Err(reason) => (String::new(), div().child(reason.text()).into_any_element()),
+            Err(reason) => (
+                String::new(),
+                div().child(reason.clone()).into_any_element(),
+            ),
         };
 
         v_flex()
@@ -214,6 +274,12 @@ impl Render for ProcessesPage {
                             ),
                     ),
             )
+            .children(self.note.clone().map(|note| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+            }))
             .child(
                 h_flex()
                     .justify_between()
@@ -228,7 +294,8 @@ impl Render for ProcessesPage {
                                     .cleanable(true)
                                     .w(px(320.)),
                             )
-                            .child(views),
+                            .child(views)
+                            .child(detail),
                     )
                     .child(action_bar),
             )
@@ -244,8 +311,8 @@ impl Render for ProcessesPage {
 /// The rows of the table, and how they are arranged, searched, filtered and
 /// sorted.
 struct ProcessTable {
-    /// Every Process of the newest Sample, or why the list is unavailable.
-    processes: Result<Vec<Process>, Unavailable>,
+    /// Every Process on show, or why the list is unavailable.
+    processes: Result<Vec<Process>, SharedString>,
     view: ProcessView,
     search: String,
     /// Whether System Processes are left out of the rows.
@@ -263,7 +330,7 @@ struct ProcessTable {
 impl Default for ProcessTable {
     fn default() -> Self {
         Self {
-            processes: Err(Unavailable::NeedsEarlierSample),
+            processes: Err(Unavailable::NeedsEarlierSample.text().into()),
             view: ProcessView::default(),
             search: String::new(),
             hide_system_processes: false,
@@ -398,8 +465,13 @@ impl TableDelegate for ProcessTable {
         let column = ProcessColumn::ALL[col_ix];
         let width = match column {
             ProcessColumn::Name => 220.,
-            ProcessColumn::Cpu | ProcessColumn::Threads | ProcessColumn::Pid => 80.,
+            ProcessColumn::Cpu
+            | ProcessColumn::Gpu
+            | ProcessColumn::Threads
+            | ProcessColumn::Pid => 80.,
             ProcessColumn::Memory => 100.,
+            ProcessColumn::DiskRead | ProcessColumn::DiskWrite => 110.,
+            ProcessColumn::Download | ProcessColumn::Upload => 100.,
             ProcessColumn::User => 130.,
             ProcessColumn::SystemProcess | ProcessColumn::ProtectedProcess => 130.,
             ProcessColumn::Path => 480.,
@@ -408,6 +480,11 @@ impl TableDelegate for ProcessTable {
             column,
             ProcessColumn::Cpu
                 | ProcessColumn::Memory
+                | ProcessColumn::Gpu
+                | ProcessColumn::DiskRead
+                | ProcessColumn::DiskWrite
+                | ProcessColumn::Download
+                | ProcessColumn::Upload
                 | ProcessColumn::Threads
                 | ProcessColumn::Pid
         );

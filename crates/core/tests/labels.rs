@@ -6,8 +6,9 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, Sample, SortOrder, Timestamp,
-    Unavailable, Value, Volume, process_rows, read_sample_file, without_system_processes,
+    Cpu, FakePlatform, Monitor, Process, ProcessColumn, ProcessSort, ProgramVolume, Sample,
+    SortOrder, Timestamp, Unavailable, Value, process_rows, read_sample_file,
+    without_system_processes,
 };
 
 const AIRPLAY_RECEIVER: &str =
@@ -23,7 +24,7 @@ const SAFARI: &str =
 /// A Process that runs the program at `path`, on `volume`, as `user`. macOS
 /// measures only alice's own Processes; those of every other user are
 /// Protected Processes.
-fn process(pid: u32, user: &str, path: &str, volume: Volume) -> Process {
+fn process(pid: u32, user: &str, path: &str, volume: ProgramVolume) -> Process {
     let own = user == "alice";
     let usage = |value: f64| {
         if own {
@@ -46,7 +47,12 @@ fn process(pid: u32, user: &str, path: &str, volume: Volume) -> Process {
         started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: usage(1.5),
         memory_bytes: usage(20_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: usage(0.0),
+        disk_write_bytes_per_second: usage(0.0),
         threads: usage(4.0),
+        download_bytes_per_second: usage(0.0),
+        upload_bytes_per_second: usage(0.0),
     }
 }
 
@@ -57,7 +63,7 @@ fn kernel_task() -> Process {
         name: "kernel_task".into(),
         path: Value::Unavailable(no_path.clone()),
         volume: Value::Unavailable(no_path),
-        ..process(0, "root", "", Volume::Other)
+        ..process(0, "root", "", ProgramVolume::Other)
     }
 }
 
@@ -65,19 +71,19 @@ fn kernel_task() -> Process {
 fn mixed_processes() -> Vec<Process> {
     vec![
         kernel_task(),
-        process(1, "root", "/sbin/launchd", Volume::System),
-        process(120, "root", KDC, Volume::System),
-        process(410, "root", VPN_NETWORK_EXTENSION, Volume::Other),
-        process(701, "alice", AIRPLAY_RECEIVER, Volume::System),
-        process(702, "alice", "/usr/libexec/rapportd", Volume::System),
+        process(1, "root", "/sbin/launchd", ProgramVolume::System),
+        process(120, "root", KDC, ProgramVolume::System),
+        process(410, "root", VPN_NETWORK_EXTENSION, ProgramVolume::Other),
+        process(701, "alice", AIRPLAY_RECEIVER, ProgramVolume::System),
+        process(702, "alice", "/usr/libexec/rapportd", ProgramVolume::System),
         process(
             900,
             "alice",
             "/Applications/Firefox.app/Contents/MacOS/firefox",
-            Volume::Other,
+            ProgramVolume::Other,
         ),
-        process(950, "alice", "/usr/local/bin/node", Volume::Other),
-        process(960, "alice", "/bin/zsh", Volume::System),
+        process(950, "alice", "/usr/local/bin/node", ProgramVolume::Other),
+        process(960, "alice", "/bin/zsh", ProgramVolume::System),
     ]
 }
 
@@ -85,8 +91,15 @@ fn sample(processes: Vec<Process>) -> Sample {
     Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(1)),
         cpu: Cpu::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(processes),
-        sockets: Value::default(),
+        memory: Default::default(),
+        network: Default::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
+        thermal_state: Default::default(),
+        sockets: Default::default(),
     }
 }
 
@@ -120,7 +133,7 @@ fn labels_of(process: Process) -> [Value<String>; 2] {
 
 /// The labels of a lone Process of alice's that runs the program at `path`
 /// on `volume`.
-fn labels_of_path(path: &str, volume: Volume) -> [Value<String>; 2] {
+fn labels_of_path(path: &str, volume: ProgramVolume) -> [Value<String>; 2] {
     labels_of(process(5000, "alice", path, volume))
 }
 
@@ -130,7 +143,7 @@ fn without_volume(path: &str) -> Process {
         volume: Value::Unavailable(Unavailable::MacOsError(
             "statfs: Permission denied (os error 13)".into(),
         )),
-        ..process(5000, "alice", path, Volume::Other)
+        ..process(5000, "alice", path, ProgramVolume::Other)
     }
 }
 
@@ -196,21 +209,34 @@ fn a_program_in_usr_local_is_not_a_system_process() {
 #[test]
 fn usr_local_and_the_data_volume_are_never_system_processes_whatever_the_volume() {
     for path in ["/usr/local/bin/node", "/System/Volumes/Data/tools/tool"] {
-        assert_eq!(labels_of_path(path, Volume::System), [no(), no()], "{path}");
+        assert_eq!(
+            labels_of_path(path, ProgramVolume::System),
+            [no(), no()],
+            "{path}"
+        );
     }
 }
 
 #[test]
 fn programs_in_bin_and_sbin_are_system_processes() {
-    assert_eq!(labels_of_path("/bin/zsh", Volume::System), [yes(), no()]);
-    assert_eq!(labels_of_path("/sbin/mount", Volume::System), [yes(), no()]);
+    assert_eq!(
+        labels_of_path("/bin/zsh", ProgramVolume::System),
+        [yes(), no()]
+    );
+    assert_eq!(
+        labels_of_path("/sbin/mount", ProgramVolume::System),
+        [yes(), no()]
+    );
 }
 
 #[test]
 fn programs_macos_ships_in_a_cryptex_are_system_processes() {
     // Safari and WebKit come with macOS in read-only cryptexes, which macOS
     // shows under /System/Volumes/Preboot.
-    assert_eq!(labels_of_path(SAFARI, Volume::Cryptex), [yes(), no()]);
+    assert_eq!(
+        labels_of_path(SAFARI, ProgramVolume::Cryptex),
+        [yes(), no()]
+    );
 }
 
 #[test]
@@ -224,7 +250,11 @@ fn a_program_in_a_folder_linked_to_the_data_volume_is_not_a_system_process() {
         "/System/Library/AssetsV2/tool",
         "/System/Volumes/Data/tools/tool",
     ] {
-        assert_eq!(labels_of_path(path, Volume::Other), [no(), no()], "{path}");
+        assert_eq!(
+            labels_of_path(path, ProgramVolume::Other),
+            [no(), no()],
+            "{path}"
+        );
     }
 }
 
@@ -233,7 +263,7 @@ fn a_path_with_dot_dot_follows_the_volume_of_the_real_file() {
     // The Platform reads the volume of the file itself, which is not the
     // system volume, so ".." in a path cannot fake a System Process.
     assert_eq!(
-        labels_of_path("/usr/bin/../../Users/alice/tool", Volume::Other),
+        labels_of_path("/usr/bin/../../Users/alice/tool", ProgramVolume::Other),
         [no(), no()]
     );
 }

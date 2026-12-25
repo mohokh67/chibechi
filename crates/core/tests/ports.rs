@@ -8,8 +8,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionTarget, CONNECTION_BYTES_IN, Connection, Cpu, Exposure, FakePlatform,
-    ListeningPort, Monitor, Ports, Process, ProcessAction, Protocol, Sample, Socket, SocketId,
-    TcpState, Timestamp, Unavailable, Value, Volume, check_action, check_app_action,
+    ListeningPort, Monitor, Ports, Process, ProcessAction, ProgramVolume, Protocol, Sample, Socket,
+    SocketId, TcpState, Timestamp, Unavailable, Value, check_action, check_app_action,
     read_sample_file, write_sample_line,
 };
 
@@ -25,7 +25,7 @@ fn process(pid: u32, path: &str) -> Process {
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
         protected: Value::Available(false),
-        volume: Value::Available(Volume::Other),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -33,7 +33,12 @@ fn process(pid: u32, path: &str) -> Process {
         started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -101,7 +106,14 @@ fn sample(seconds: u64, processes: Vec<Process>, sockets: Value<Vec<Socket>>) ->
     Sample {
         timestamp: second(seconds),
         cpu: Cpu::default(),
+        gpu: Default::default(),
+        disk: Default::default(),
         processes: Value::Available(processes),
+        memory: Default::default(),
+        network: Default::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
+        thermal_state: Default::default(),
         sockets,
     }
 }

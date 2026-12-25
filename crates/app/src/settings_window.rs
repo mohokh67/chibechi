@@ -1,5 +1,3 @@
-use std::any::TypeId;
-
 use chibechi_core::UpdateRate;
 use gpui::{
     App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
@@ -7,9 +5,10 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
 
-use crate::settings;
+use crate::{settings, windows};
 
-/// The settings window: the update rate, the version check and host names.
+/// The settings window: the update rate, the version check, host names,
+/// open at login and record mode.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -24,14 +23,7 @@ impl SettingsWindow {
 
 /// Opens the settings window, or brings it to the front when it is open.
 pub fn open(cx: &mut App) {
-    let open_window = cx.windows().into_iter().find_map(|window| {
-        let root = window.downcast::<Root>()?;
-        let view_type = root.read(cx).ok()?.view().entity_type();
-        (view_type == TypeId::of::<SettingsWindow>()).then_some(root)
-    });
-    if let Some(root) = open_window {
-        root.update(cx, |_, window, _| window.activate_window())
-            .ok();
+    if windows::activate::<SettingsWindow>(cx) {
         return;
     }
 
@@ -40,7 +32,7 @@ pub fn open(cx: &mut App) {
             title: Some("Settings".into()),
             ..Default::default()
         }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(620.)), cx)),
+        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(940.)), cx)),
         is_resizable: false,
         ..Default::default()
     };
@@ -135,6 +127,48 @@ impl Render for SettingsWindow {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child("With both switches off, ChiBeChi makes no network requests."),
+            )
+            .child(div().pt_3().font_semibold().child("History"))
+            .child(
+                Switch::new("open-at-login")
+                    .label("Open at login (hidden)")
+                    .checked(current.open_at_login)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.open_at_login = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "ChiBeChi saves History only while it runs. Closing its window \
+                         keeps it running and recording; Cmd-Q stops it. With this on, \
+                         ChiBeChi starts without a window when you log in, so History \
+                         starts then. Click its Dock icon to see the window.",
+                    ),
+            )
+            .child(div().pt_3().font_semibold().child("Developer"))
+            .child(
+                Switch::new("record-samples")
+                    .label("Record mode: save every Sample to a file")
+                    .checked(current.record_samples)
+                    .on_change(|on, _, cx| {
+                        settings::update(cx, |settings| settings.record_samples = *on);
+                    }),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "For contributors: each time you turn this on, ChiBeChi saves every \
+                         Sample to a new file in ~/Library/Application Support/ChiBeChi/\
+                         Recordings, so a real slowdown can become a Diagnosis test. At the \
+                         1-second update rate a file grows by about 1.7 GB an hour. It holds \
+                         the name, path and user of every Process: remove what is private \
+                         before you share it.",
+                    ),
             )
     }
 }

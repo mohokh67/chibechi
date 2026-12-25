@@ -9,7 +9,7 @@
 //! The match is a likely guess, not a fact from the kernel: a job can also
 //! be loaded from a definition outside the folders the Platform reads.
 
-use crate::Protocol;
+use crate::{Protocol, SettingsPane};
 
 /// What the Platform found in launchd's service definitions.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -45,87 +45,54 @@ pub struct LaunchdService {
     pub ships_with_macos: bool,
 }
 
-/// A pane of System Settings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct SettingsPane {
-    /// Where the pane is, as the user finds it, such as "General > Sharing".
-    pub place: &'static str,
-    /// The `x-apple.systempreferences:` link that opens it. Always one of
-    /// ChiBeChi's own fixed links, never made from a service definition.
-    pub url: &'static str,
-}
-
 /// What the user can do about a port that launchd holds for a service,
 /// instead of a Process Action on launchd.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct NextStep {
+pub struct LaunchdNextStep {
     /// The step in plain words.
     pub text: String,
     /// The System Settings pane that turns the service off, if one does.
     pub settings_pane: Option<SettingsPane>,
 }
 
+/// Where System Settings turns the known services on and off.
 const SHARING: &str = "General > Sharing";
 
+/// Where the user turns off what another App runs in the background, its
+/// launchd services included.
+const LOGIN_ITEMS: &str = "General > Login Items & Extensions";
+
 /// The services of macOS that System Settings turns on and off: their
-/// label, the name the user knows them by, and their pane.
+/// label, the name the user knows them by, and their pane under
+/// [`SHARING`].
 const KNOWN_SERVICES: [(&str, &str, SettingsPane); 6] = [
-    (
-        "com.apple.smbd",
-        "File Sharing",
-        SettingsPane {
-            place: SHARING,
-            url: "x-apple.systempreferences:com.apple.preferences.sharing?Services_PersonalFileSharing",
-        },
-    ),
+    ("com.apple.smbd", "File Sharing", SettingsPane::FileSharing),
     (
         "com.openssh.sshd",
         "Remote Login",
-        SettingsPane {
-            place: SHARING,
-            url: "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteLogin",
-        },
+        SettingsPane::RemoteLogin,
     ),
     (
         "com.apple.screensharing",
         "Screen Sharing",
-        SettingsPane {
-            place: SHARING,
-            url: "x-apple.systempreferences:com.apple.preferences.sharing?Services_ScreenSharing",
-        },
+        SettingsPane::ScreenSharing,
     ),
     (
         "com.apple.AEServer",
         "Remote Apple Events",
-        SettingsPane {
-            place: SHARING,
-            url: "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteAppleEvent",
-        },
+        SettingsPane::RemoteAppleEvents,
     ),
     (
         "org.cups.cups-lpd",
         "Printer Sharing",
-        SettingsPane {
-            place: SHARING,
-            url: "x-apple.systempreferences:com.apple.preferences.sharing?Services_PrinterSharing",
-        },
+        SettingsPane::PrinterSharing,
     ),
     (
         "com.apple.bootpd",
         "Internet Sharing",
-        SettingsPane {
-            place: SHARING,
-            url: "x-apple.systempreferences:com.apple.preferences.sharing",
-        },
+        SettingsPane::Sharing,
     ),
 ];
-
-/// Where the user turns off what another App runs in the background, its
-/// launchd services included.
-const LOGIN_ITEMS: SettingsPane = SettingsPane {
-    place: "General > Login Items & Extensions",
-    url: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension",
-};
 
 impl LaunchdService {
     /// The name the user knows the service by, such as "File Sharing", or
@@ -142,19 +109,18 @@ impl LaunchdService {
 
     /// How the user closes the port: through the System Settings pane that
     /// turns the service off, when there is one.
-    pub fn next_step(&self) -> NextStep {
+    pub fn next_step(&self) -> LaunchdNextStep {
         if let Some((_, name, pane)) = self.known() {
-            return NextStep {
+            return LaunchdNextStep {
                 text: format!(
                     "This port is likely for {name}. To close it, turn off {name} in System \
-                     Settings > {}.",
-                    pane.place
+                     Settings > {SHARING}."
                 ),
                 settings_pane: Some(*pane),
             };
         }
         if self.ships_with_macos {
-            return NextStep {
+            return LaunchdNextStep {
                 text: format!(
                     "This port is likely for {}, which is part of macOS. System Settings has \
                      no switch for it.",
@@ -163,13 +129,13 @@ impl LaunchdService {
                 settings_pane: None,
             };
         }
-        NextStep {
+        LaunchdNextStep {
             text: format!(
                 "This port is likely for {}, which another App added. To close it, turn that \
-                 App off under Allow in the Background in System Settings > {}.",
-                self.label, LOGIN_ITEMS.place
+                 App off under Allow in the Background in System Settings > {LOGIN_ITEMS}.",
+                self.label
             ),
-            settings_pane: Some(LOGIN_ITEMS),
+            settings_pane: Some(SettingsPane::LoginItems),
         }
     }
 
@@ -221,11 +187,11 @@ pub(crate) fn owner_text(services: &[LaunchdService]) -> Option<String> {
 /// How the user closes a port that launchd holds for `services`, or
 /// `None` when no definition asks for it. When more than one does, no link:
 /// ChiBeChi cannot tell which pane turns the port's service off.
-pub(crate) fn next_step(services: &[LaunchdService]) -> Option<NextStep> {
+pub(crate) fn next_step(services: &[LaunchdService]) -> Option<LaunchdNextStep> {
     match services {
         [] => None,
         [service] => Some(service.next_step()),
-        _ => Some(NextStep {
+        _ => Some(LaunchdNextStep {
             text: format!(
                 "More than one service definition asks for this port: {}. ChiBeChi cannot tell \
                  which one launchd holds it for.",
