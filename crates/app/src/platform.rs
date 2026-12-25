@@ -7,8 +7,10 @@ mod detail;
 mod disk;
 mod gpu;
 pub mod helper;
+mod host_names;
 mod iokit;
 mod ioreport;
+mod launchd;
 mod memory;
 mod network;
 mod processes;
@@ -17,10 +19,12 @@ mod smc;
 mod sockets;
 mod thermal;
 
+use std::net::IpAddr;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, DetailFields, Platform, ProcessAction, Sample, Timestamp,
+    ActionError, ActionTarget, DetailFields, LaunchdDefinitions, Platform, ProcessAction, Sample,
+    Timestamp,
 };
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
@@ -31,6 +35,8 @@ use self::cpu::CpuReader;
 use self::detail::DetailReader;
 use self::disk::DiskReader;
 use self::gpu::GpuReader;
+use self::host_names::HostNames;
+use self::launchd::DefinitionReads;
 use self::memory::MemoryReader;
 use self::network::NetworkReader;
 use self::processes::ProcessReader;
@@ -49,6 +55,8 @@ pub struct MacPlatform {
     network: NetworkReader,
     sockets: SocketReader,
     detail: DetailReader,
+    launchd_definitions: DefinitionReads,
+    host_names: HostNames,
 }
 
 impl MacPlatform {
@@ -65,6 +73,8 @@ impl MacPlatform {
             network: NetworkReader::new(),
             sockets: SocketReader::new(),
             detail: DetailReader::new(),
+            launchd_definitions: DefinitionReads::default(),
+            host_names: HostNames::new(),
         }
     }
 }
@@ -117,6 +127,22 @@ impl Platform for MacPlatform {
 
     fn watch_wifi(&mut self, watch: bool) {
         self.network.watch_wifi(watch);
+    }
+
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definitions.start();
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        self.launchd_definitions.take_finished()
+    }
+
+    fn look_up_host_names(&mut self, on: bool) {
+        self.host_names.look_up(on);
+    }
+
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_names.name(address)
     }
 
     fn request_location_permission(&mut self) {

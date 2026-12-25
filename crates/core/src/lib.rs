@@ -10,6 +10,7 @@ mod disk;
 mod gpu;
 mod history;
 mod labels;
+mod launchd;
 mod memory;
 mod metric;
 mod monitor;
@@ -41,6 +42,7 @@ pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError, SavedFinding};
 pub use labels::{ProgramVolume, SYSTEM_FOLDERS, without_system_processes};
+pub use launchd::{LaunchdDefinitions, LaunchdNextStep, LaunchdService};
 pub use memory::{Memory, MemoryMetric, MemoryPressure};
 pub use metric::{
     CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Level, Levels, Metric, PROCESS_COMPRESSED_MEMORY,
@@ -55,7 +57,8 @@ pub use network::{
 pub use overview::{SavedOverview, Tile, TileValue};
 pub use platform::{FakePlatform, Platform};
 pub use ports::{
-    Connection, Exposure, ListeningPort, Owner, Ports, Protocol, Socket, SocketId, TcpState,
+    Connection, Exposure, HiddenPorts, ListeningPort, Owner, PortRows, Ports, Protocol, Socket,
+    SocketId, TcpState,
 };
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,

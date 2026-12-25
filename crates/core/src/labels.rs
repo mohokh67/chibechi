@@ -69,6 +69,12 @@ pub fn without_system_processes<'a>(
 ) -> Vec<&'a Process> {
     processes
         .into_iter()
-        .filter(|process| process.is_system_process() != Value::Available(true))
+        .filter(|process| !is_known_system_process(process))
         .collect()
+}
+
+/// Whether "Hide System Processes" hides `process`: only when it is known to
+/// be a System Process.
+pub(crate) fn is_known_system_process(process: &Process) -> bool {
+    process.is_system_process() == Value::Available(true)
 }

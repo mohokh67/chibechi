@@ -16,6 +16,22 @@ pub enum SettingsPane {
     TimeMachine,
     /// General > Software Update: what macOS downloads and installs.
     SoftwareUpdate,
+    /// General > Sharing > File Sharing (smbd).
+    FileSharing,
+    /// General > Sharing > Remote Login (sshd).
+    RemoteLogin,
+    /// General > Sharing > Screen Sharing.
+    ScreenSharing,
+    /// General > Sharing > Remote Apple Events.
+    RemoteAppleEvents,
+    /// General > Sharing > Printer Sharing.
+    PrinterSharing,
+    /// General > Sharing, for a service with no row of its own to point
+    /// at, such as Internet Sharing.
+    Sharing,
+    /// General > Login Items & Extensions, where the user turns off what
+    /// another App runs in the background.
+    LoginItems,
 }
 
 impl SettingsPane {
@@ -27,12 +43,20 @@ impl SettingsPane {
             SettingsPane::Spotlight => "Spotlight",
             SettingsPane::TimeMachine => "Time Machine",
             SettingsPane::SoftwareUpdate => "Software Update",
+            SettingsPane::FileSharing => "File Sharing",
+            SettingsPane::RemoteLogin => "Remote Login",
+            SettingsPane::ScreenSharing => "Screen Sharing",
+            SettingsPane::RemoteAppleEvents => "Remote Apple Events",
+            SettingsPane::PrinterSharing => "Printer Sharing",
+            SettingsPane::Sharing => "Sharing",
+            SettingsPane::LoginItems => "Login Items & Extensions",
         }
     }
 
     /// The address that opens the pane. Most are the bundle ID of the pane's
     /// System Settings extension (checked on macOS 27.3) after
-    /// `x-apple.systempreferences:`.
+    /// `x-apple.systempreferences:`. The Sharing rows use the
+    /// `Services_*` anchors from the strings of the Sharing extension.
     pub fn url(self) -> &'static str {
         match self {
             SettingsPane::LocationServices => {
@@ -47,6 +71,25 @@ impl SettingsPane {
             }
             SettingsPane::SoftwareUpdate => {
                 "x-apple.systempreferences:com.apple.Software-Update-Settings.extension"
+            }
+            SettingsPane::FileSharing => {
+                "x-apple.systempreferences:com.apple.preferences.sharing?Services_PersonalFileSharing"
+            }
+            SettingsPane::RemoteLogin => {
+                "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteLogin"
+            }
+            SettingsPane::ScreenSharing => {
+                "x-apple.systempreferences:com.apple.preferences.sharing?Services_ScreenSharing"
+            }
+            SettingsPane::RemoteAppleEvents => {
+                "x-apple.systempreferences:com.apple.preferences.sharing?Services_RemoteAppleEvent"
+            }
+            SettingsPane::PrinterSharing => {
+                "x-apple.systempreferences:com.apple.preferences.sharing?Services_PrinterSharing"
+            }
+            SettingsPane::Sharing => "x-apple.systempreferences:com.apple.preferences.sharing",
+            SettingsPane::LoginItems => {
+                "x-apple.systempreferences:com.apple.LoginItems-Settings.extension"
             }
         }
     }
