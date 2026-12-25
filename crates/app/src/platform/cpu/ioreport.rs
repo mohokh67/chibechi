@@ -19,6 +19,8 @@ use core_foundation::dictionary::{
 };
 use core_foundation::string::{CFString, CFStringRef};
 
+use crate::platform::ioreport::states_since;
+
 /// The IOReport group and subgroup with each cluster's time at each clock
 /// speed.
 const CPU_STATS: &str = "CPU Stats";
@@ -32,7 +34,7 @@ pub(super) struct Counters {
     /// The channels the subscription delivers.
     channels: CFType,
     /// The counters at the previous reading, and when it was.
-    previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
+    previous: Option<(Counts, Instant)>,
     /// The cluster channels, such as "EACC" and "PACC0", by name.
     clusters: Vec<String>,
     /// Whether the Mac reports the CPU's energy.
@@ -53,6 +55,36 @@ pub(super) struct Change {
     /// The energy all CPU cores used, in joules, or `None` when the Mac does
     /// not report it.
     pub cpu_joules: Option<f64>,
+}
+
+/// The counters at one reading, each counted since the Mac started.
+struct Counts {
+    /// Each cluster channel's time in each state, as in [`Change`].
+    cluster_states: HashMap<String, Vec<(String, i64)>>,
+    /// The energy all CPU cores used, in joules, or `None` when the Mac does
+    /// not report it.
+    cpu_joules: Option<f64>,
+}
+
+impl Counts {
+    /// What changed from `earlier` to these counts, `seconds` later.
+    fn since(&self, earlier: &Counts, seconds: f64) -> Change {
+        Change {
+            seconds,
+            cluster_states: self
+                .cluster_states
+                .iter()
+                .filter_map(|(name, now)| {
+                    let then = earlier.cluster_states.get(name)?;
+                    Some((name.clone(), states_since(now, then)?))
+                })
+                .collect(),
+            cpu_joules: self
+                .cpu_joules
+                .zip(earlier.cpu_joules)
+                .map(|(now, then)| now - then),
+        }
+    }
 }
 
 impl Counters {
@@ -127,42 +159,31 @@ impl Counters {
         let now = Instant::now();
         // SAFETY: the subscription and its channels are the pair that
         // IOReportCreateSubscription returned.
-        let current = unsafe {
+        let samples = unsafe {
             IOReportCreateSamples(
                 self.subscription.as_CFTypeRef(),
                 self.channels.as_CFTypeRef().cast_mut().cast(),
                 null(),
             )
         };
-        if current.is_null() {
+        if samples.is_null() {
             self.previous = None;
             return Err(Unavailable::MacOsError("IOReport gave no Sample".into()));
         }
         // SAFETY: IOReportCreateSamples follows the Create rule.
-        let current = unsafe { CFDictionary::wrap_under_create_rule(current) };
-        let Some((previous, then)) = self.previous.replace((current.clone(), now)) else {
-            return Err(Unavailable::NeedsEarlierSample);
-        };
-        // SAFETY: both are Samples of the same subscription.
-        let change = unsafe {
-            IOReportCreateSamplesDelta(
-                previous.as_concrete_TypeRef(),
-                current.as_concrete_TypeRef(),
-                null(),
-            )
-        };
-        if change.is_null() {
-            return Err(Unavailable::MacOsError("IOReport gave no change".into()));
-        }
-        // SAFETY: IOReportCreateSamplesDelta follows the Create rule.
-        let change = unsafe { CFDictionary::wrap_under_create_rule(change) };
-        Ok(self.parse(&change, now.duration_since(then).as_secs_f64()))
+        let samples = unsafe { CFDictionary::wrap_under_create_rule(samples) };
+        let counts = self.parse(&samples);
+        let change = self.previous.as_ref().map(|(earlier, then)| {
+            counts.since(earlier, now.duration_since(*then).as_secs_f64())
+        });
+        self.previous = Some((counts, now));
+        change.ok_or(Unavailable::NeedsEarlierSample)
     }
 
-    fn parse(&self, change: &CFDictionary<CFString, CFType>, seconds: f64) -> Change {
+    fn parse(&self, samples: &CFDictionary<CFString, CFType>) -> Counts {
         let mut cluster_states = HashMap::new();
         let mut cpu_joules = None;
-        for channel in channels(change) {
+        for channel in channels(samples) {
             // SAFETY: `channel` is a channel dictionary of an IOReport Sample,
             // and every getter follows the Get rule.
             unsafe {
@@ -193,8 +214,7 @@ impl Counters {
                 }
             }
         }
-        Change {
-            seconds,
+        Counts {
             cluster_states,
             cpu_joules,
         }
@@ -262,11 +282,6 @@ unsafe extern "C" {
     fn IOReportCreateSamples(
         subscription: CFTypeRef,
         channels: CFMutableDictionaryRef,
-        options: CFTypeRef,
-    ) -> CFDictionaryRef;
-    fn IOReportCreateSamplesDelta(
-        previous: CFDictionaryRef,
-        current: CFDictionaryRef,
         options: CFTypeRef,
     ) -> CFDictionaryRef;
     fn IOReportChannelGetGroup(channel: CFDictionaryRef) -> CFStringRef;

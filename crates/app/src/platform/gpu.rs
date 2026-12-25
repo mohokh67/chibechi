@@ -26,7 +26,7 @@ use core_foundation::string::{CFString, CFStringRef};
 use mach2::kern_return::{KERN_SUCCESS, kern_return_t};
 use mach2::port::{MACH_PORT_NULL, mach_port_t};
 
-use super::ioreport::{Subscription, channels, channels_in_group};
+use super::ioreport::{Subscription, channels, channels_in_group, states_since};
 
 /// Reads the GPU's load, clock speed and power. Between Samples it keeps the
 /// counters of the previous one, since each value is a change since then.
@@ -36,7 +36,7 @@ pub(super) struct GpuReader {
     /// first, or why it is unknown.
     frequencies: Result<Vec<f64>, Unavailable>,
     /// The counters at the previous Sample, and when it was taken.
-    previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
+    previous: Option<(Measurements, Instant)>,
 }
 
 // SAFETY: the CF objects are owned by `GpuReader` alone (CF retain and
@@ -61,22 +61,24 @@ impl GpuReader {
             Err(reason) => return unavailable(reason),
         };
         let now = Instant::now();
-        let Some(current) = counters.read() else {
+        let Some(samples) = counters.read() else {
             self.previous = None;
             return unavailable(&Unavailable::MacOsError("IOReport gave no counters".into()));
         };
+        let current = Measurements::from(&samples);
+        let measured = self
+            .previous
+            .as_ref()
+            .map(|(earlier, then)| (current.since(earlier), now.duration_since(*then)));
+        self.previous = Some((current, now));
         // The counters only count up, so every value needs two Samples.
-        let Some((previous, then)) = self.previous.replace((current.clone(), now)) else {
+        let Some((measured, elapsed)) = measured else {
             return unavailable(&Unavailable::NeedsEarlierSample);
         };
-        let Some(change) = change(&previous, &current) else {
-            return unavailable(&Unavailable::MacOsError("IOReport gave no change".into()));
-        };
-        let measured = Measurements::from(&change);
         Gpu {
             load_percent: measured.load_percent(),
             clock_mhz: measured.clock_mhz(&self.frequencies),
-            power_watts: measured.power_watts(now.duration_since(then).as_secs_f64()),
+            power_watts: measured.power_watts(elapsed.as_secs_f64()),
         }
     }
 }
@@ -135,24 +137,8 @@ impl Channel {
     }
 }
 
-/// How much each counter changed from `previous` to `current`.
-fn change(
-    previous: &CFDictionary<CFString, CFType>,
-    current: &CFDictionary<CFString, CFType>,
-) -> Option<CFDictionary<CFString, CFType>> {
-    // SAFETY: both are samples of the same subscription.
-    let change = unsafe {
-        IOReportCreateSamplesDelta(
-            previous.as_concrete_TypeRef(),
-            current.as_concrete_TypeRef(),
-            null(),
-        )
-    };
-    // SAFETY: IOReportCreateSamplesDelta follows the Create rule.
-    (!change.is_null()).then(|| unsafe { CFDictionary::wrap_under_create_rule(change) })
-}
-
-/// What the GPU channels measured between two Samples.
+/// What the GPU channels counted: since the Mac started, in one Sample, or
+/// between two ([`Measurements::since`]).
 struct Measurements {
     /// The GPU's energy in joules, or `None` when it has no energy counter.
     energy_joules: Option<f64>,
@@ -162,13 +148,13 @@ struct Measurements {
 }
 
 impl Measurements {
-    fn from(change: &CFDictionary<CFString, CFType>) -> Self {
+    fn from(samples: &CFDictionary<CFString, CFType>) -> Self {
         let mut measured = Measurements {
             energy_joules: None,
             states: None,
         };
-        for channel in channels(change) {
-            // SAFETY: `channel` is a channel dictionary that `change` holds,
+        for channel in channels(samples) {
+            // SAFETY: `channel` is a channel dictionary that `samples` holds,
             // the getters follow the Get rule, and each index stays below the
             // state count.
             unsafe {
@@ -201,6 +187,21 @@ impl Measurements {
             }
         }
         measured
+    }
+
+    /// What the channels counted from `earlier` to these counts.
+    fn since(&self, earlier: &Measurements) -> Measurements {
+        Measurements {
+            energy_joules: self
+                .energy_joules
+                .zip(earlier.energy_joules)
+                .map(|(now, then)| now - then),
+            states: self
+                .states
+                .as_ref()
+                .zip(earlier.states.as_ref())
+                .and_then(|(now, then)| states_since(now, then)),
+        }
     }
 
     fn load_percent(&self) -> Value<f64> {
@@ -636,11 +637,6 @@ unsafe extern "C" {
         more: CFDictionaryRef,
         options: CFTypeRef,
     );
-    fn IOReportCreateSamplesDelta(
-        previous: CFDictionaryRef,
-        current: CFDictionaryRef,
-        options: CFTypeRef,
-    ) -> CFDictionaryRef;
     fn IOReportChannelGetSubGroup(channel: CFDictionaryRef) -> CFStringRef;
     fn IOReportChannelGetChannelName(channel: CFDictionaryRef) -> CFStringRef;
     fn IOReportChannelGetUnitLabel(channel: CFDictionaryRef) -> CFStringRef;

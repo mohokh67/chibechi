@@ -140,11 +140,28 @@ pub(super) fn channels(dictionary: &CFDictionary<CFString, CFType>) -> Vec<CFDic
         .unwrap_or_default()
 }
 
+/// How long a state channel spent in each state from `earlier` to `now`,
+/// by state name, or `None` when the two list other states. IOReport can
+/// compute this too (`IOReportCreateSamplesDelta`), but builds a new
+/// dictionary of every channel for it, which costs more than the subtraction.
+pub(super) fn states_since(
+    now: &[(String, i64)],
+    earlier: &[(String, i64)],
+) -> Option<Vec<(String, i64)>> {
+    (now.len() == earlier.len()).then(|| {
+        now.iter()
+            .zip(earlier)
+            .map(|((state, now), (_, then))| (state.clone(), now - then))
+            .collect()
+    })
+}
+
 /// The memory's energy counters.
 pub struct MemoryEnergy {
     subscription: Subscription,
-    /// The counters at the previous reading, and when it was.
-    previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
+    /// The memory's energy in joules at the previous reading, and when it
+    /// was.
+    previous: Option<(f64, Instant)>,
 }
 
 // SAFETY: the CF objects are owned by `MemoryEnergy` alone (CF retain and
@@ -175,35 +192,22 @@ impl MemoryEnergy {
     /// The memory's average power since the previous reading.
     pub fn read(&mut self) -> Value<f64> {
         let now = Instant::now();
-        let Some(current) = self.subscription.read() else {
+        let Some(samples) = self.subscription.read() else {
             self.previous = None;
             return Value::Unavailable(Unavailable::MacOsError("IOReport gave no Sample".into()));
         };
-        let Some((previous, then)) = self.previous.replace((current.clone(), now)) else {
-            // The counters only count up, so power needs two readings.
-            return energy(&current).map_or(Value::Unavailable(Unavailable::NotReported), |_| {
-                Value::Unavailable(Unavailable::NeedsEarlierSample)
-            });
+        let Some(joules) = energy(&samples) else {
+            return Value::Unavailable(Unavailable::NotReported);
         };
-        // SAFETY: both are Samples of the same subscription.
-        let delta = unsafe {
-            IOReportCreateSamplesDelta(
-                previous.as_concrete_TypeRef(),
-                current.as_concrete_TypeRef(),
-                null(),
-            )
+        // The counters only count up, so power needs two readings.
+        let Some((earlier, then)) = self.previous.replace((joules, now)) else {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
         };
-        if delta.is_null() {
-            return Value::Unavailable(Unavailable::MacOsError("IOReport gave no change".into()));
-        }
-        // SAFETY: IOReportCreateSamplesDelta follows the Create rule.
-        let delta = unsafe { CFDictionary::wrap_under_create_rule(delta) };
         let seconds = now.duration_since(then).as_secs_f64();
-        match energy(&delta) {
-            None => Value::Unavailable(Unavailable::NotReported),
-            Some(_) if seconds <= 0.0 => Value::Unavailable(Unavailable::NeedsEarlierSample),
-            Some(joules) => Value::Available(joules / seconds),
+        if seconds <= 0.0 {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
+        Value::Available((joules - earlier) / seconds)
     }
 }
 
@@ -212,9 +216,8 @@ fn is_memory(name: &str) -> bool {
     name.starts_with("DRAM")
 }
 
-/// The memory's energy in joules, from a Sample or a change between two, or
-/// `None` when it has no counter. A Mac can split it into several channels,
-/// so they are added up.
+/// The memory's energy in joules in a Sample, or `None` when it has no
+/// counter. A Mac can split it into several channels, so they are added up.
 fn energy(samples: &CFDictionary<CFString, CFType>) -> Option<f64> {
     let mut joules = None;
     for channel in channels(samples) {
@@ -267,11 +270,6 @@ unsafe extern "C" {
     fn IOReportCreateSamples(
         subscription: CFTypeRef,
         channels: CFMutableDictionaryRef,
-        options: CFTypeRef,
-    ) -> CFDictionaryRef;
-    fn IOReportCreateSamplesDelta(
-        previous: CFDictionaryRef,
-        current: CFDictionaryRef,
         options: CFTypeRef,
     ) -> CFDictionaryRef;
     fn IOReportChannelGetChannelName(channel: CFDictionaryRef) -> CFStringRef;
