@@ -441,6 +441,21 @@ fn a_process_whose_cpu_use_is_unavailable_is_never_named() {
 }
 
 #[test]
+fn a_process_without_a_pid_version_is_never_named() {
+    let mut samples = calm();
+    // Without its PID version, the busy Process of one Sample could be
+    // another Process that got the same PID.
+    let node = Process {
+        pid_version: Value::Unavailable(Unavailable::NotRecorded),
+        ..process(700, "/opt/homebrew/bin/node", 150.0, GB)
+    };
+    run(&mut samples, 0, &[node]);
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+#[test]
 fn a_short_cpu_peak_is_not_a_finding() {
     let mut samples = cpu_at_limit();
     // 25 seconds at the limit, such as while a big App opens.
@@ -903,6 +918,19 @@ fn the_disk_check_stays_quiet_when_processes_use_the_disk_lightly() {
         0,
         &[disk_user(700, RSYNC, 20.0 * MB, 30.0 * MB), hidden],
     );
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+#[test]
+fn a_disk_user_without_a_pid_version_is_never_named() {
+    let mut samples = rest();
+    let rsync = Process {
+        pid_version: Value::Unavailable(Unavailable::NotRecorded),
+        ..disk_user(700, RSYNC, 2.0 * MB, 150.0 * MB)
+    };
+    run(&mut samples, 0, &[rsync]);
     let monitor = monitor_with(samples);
 
     assert_eq!(monitor.diagnosis(), []);

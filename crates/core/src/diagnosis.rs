@@ -18,9 +18,9 @@ use std::time::Duration;
 
 use crate::app::{app_bundle, app_bundles, app_name};
 use crate::{
-    App, ClusterKind, CpuCluster, DiskMetric, GpuMetric, Level, MemoryMetric, Metric, Monitor,
-    Platform, Point, Process, ProcessAction, Resource, SPACE_USED, Sample, Subject, THERMAL_STATE,
-    TOTAL_CPU, ThermalState, Timestamp, Unit, Value, Volume,
+    ActionTarget, App, ClusterKind, CpuCluster, DiskMetric, GpuMetric, Level, MemoryMetric, Metric,
+    Monitor, Platform, Point, Process, ProcessAction, Resource, SPACE_USED, Sample, Subject,
+    THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp, Unit, Value, Volume,
 };
 
 /// How far back from the newest Sample each check looks.
@@ -397,7 +397,11 @@ fn cpu_hog(processes: &[Process]) -> Option<Who> {
     .into_iter()
     .filter(|user| !user.who.is_background_job())
     .max_by(|a, b| a.amount.total_cmp(&b.amount))?;
-    uses_most_cpu(top.amount, all).then(|| top.who.key())
+    if uses_most_cpu(top.amount, all) {
+        top.who.key()
+    } else {
+        None
+    }
 }
 
 fn uses_most_cpu(amount: f64, all: f64) -> bool {
@@ -414,19 +418,19 @@ fn total(processes: &[Process], resource: Resource) -> f64 {
 }
 
 /// An App, or a Process that belongs to no App, as the checks tell them
-/// apart from one Sample to the next.
+/// apart from one Sample to the next: an App by its bundle path, a Process
+/// by its PID and PID version.
 #[derive(Debug, Clone, PartialEq)]
 enum Who {
     App(String),
-    Process { pid: u32, pid_version: Option<u32> },
+    Process(ActionTarget),
 }
 
 impl Who {
-    fn process(process: &Process) -> Who {
-        Who::Process {
-            pid: process.pid,
-            pid_version: process.pid_version.available().copied(),
-        }
+    /// Who `process` is, or `None` when its Sample has no PID version: its
+    /// PID alone could name a later Process that got the same PID.
+    fn process(process: &Process) -> Option<Who> {
+        ActionTarget::of(process).map(Who::Process)
     }
 }
 
@@ -444,9 +448,9 @@ enum UserRef<'a> {
 }
 
 impl UserRef<'_> {
-    fn key(&self) -> Who {
+    fn key(&self) -> Option<Who> {
         match self {
-            UserRef::App(bundle_path) => Who::App((*bundle_path).to_owned()),
+            UserRef::App(bundle_path) => Some(Who::App((*bundle_path).to_owned())),
             UserRef::Process(process) => Who::process(process),
         }
     }
@@ -656,7 +660,11 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
     // The App or Process to name: the hog, which must still run to be named
     // and acted on, or else the busiest.
     let named = match hog {
-        Some(hog) => Some(ranked.iter().find(|user| user.who.key() == *hog)?),
+        Some(hog) => Some(
+            ranked
+                .iter()
+                .find(|user| user.who.key().as_ref() == Some(hog))?,
+        ),
         None => ranked.first(),
     };
     let all = total(processes, Resource::Cpu);
@@ -895,7 +903,7 @@ fn disk_hog(processes: &[Process]) -> Option<Who> {
         .filter(|&(_, rate)| matches!(disk_level(rate), Some(Level::Yellow | Level::Red)))
         .filter(|(process, _)| background_job(process).is_none())
         .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(process, _)| Who::process(process))
+        .and_then(|(process, _)| Who::process(process))
 }
 
 /// The disk check for one Process: it reads and writes so much that other
@@ -908,7 +916,7 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
     // The Process must still run to be named and acted on.
     let process = processes
         .iter()
-        .find(|process| Who::process(process) == *hog)?;
+        .find(|process| Who::process(process).as_ref() == Some(hog))?;
 
     let name = &process.name;
     let level = match disk_rate(process).and_then(disk_level) {
