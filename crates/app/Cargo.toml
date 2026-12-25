@@ -12,6 +12,9 @@ chibechi-helper.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+# Local time for the chart labels of past ranges. gpui-component already
+# builds this version, so it adds nothing to the build.
+jiff = "1.1.1"
 core-foundation = "0.10"
 block2 = "0.6"
 libc = "0.2"
