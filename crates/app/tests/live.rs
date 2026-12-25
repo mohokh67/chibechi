@@ -1101,9 +1101,29 @@ fn process_detail_of_an_own_process_shows_every_field() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// Whether System Integrity Protection is fully on: macOS reports no part of
+/// it turned off. A normal Mac has it on; a CI runner, a virtual Mac, may
+/// not.
+fn sip_fully_on() -> bool {
+    unsafe extern "C" {
+        // From the private `sys/csr.h`, in libSystem: the parts of SIP that
+        // are turned off, as bits. Reading it needs no rights.
+        fn csr_get_active_config(config: *mut u32) -> libc::c_int;
+    }
+    let mut turned_off = 0;
+    // SAFETY: `turned_off` is a valid u32 for the call to fill in.
+    unsafe { csr_get_active_config(&mut turned_off) == 0 && turned_off == 0 }
+}
+
 #[test]
-fn macos_hides_the_environment_of_its_own_programs_without_the_helper() {
-    let child = Child::start(Command::new("/bin/sleep").arg("60"));
+fn macos_hides_the_environment_of_its_own_programs_while_sip_is_on() {
+    // A known environment, so one that macOS gives can be checked.
+    let child = Child::start(
+        Command::new("/bin/sleep")
+            .arg("60")
+            .env_clear()
+            .env("CHIBECHI_LIVE", "apple"),
+    );
     let mut monitor = Monitor::new(MacPlatform::new());
     let process = wait_for(&mut monitor, child.pid(), |_| true);
 
@@ -1116,10 +1136,21 @@ fn macos_hides_the_environment_of_its_own_programs_without_the_helper() {
         fields.command_line,
         Value::Available(vec!["/bin/sleep".into(), "60".into()])
     );
-    assert_eq!(
-        fields.environment,
-        Value::Unavailable(Unavailable::NeedsHelper)
-    );
+    let hidden = Value::Unavailable(Unavailable::NeedsHelper);
+    if sip_fully_on() {
+        // `KERN_PROCARGS2` ends right after the arguments of Apple's own
+        // programs.
+        assert_eq!(fields.environment, hidden);
+    } else {
+        // With part of SIP off, macOS can give it. Then it is the real one,
+        // never an empty or made-up list.
+        let given = Value::Available(Environment(vec!["CHIBECHI_LIVE=apple".into()]));
+        assert!(
+            fields.environment == hidden || fields.environment == given,
+            "{:?}",
+            fields.environment
+        );
+    }
     assert!(fields.threads.available().is_some());
     assert!(fields.memory.footprint_bytes.available().is_some());
 }
