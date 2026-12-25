@@ -22,9 +22,9 @@
 //! after the other details only for a Process that looks new or changed.
 //!
 //! An own Process whose CPU time has not grown for [`IDLE_READ_INTERVAL`] is
-//! idle: its task info is read only once in that time, and only its PID
-//! version and short BSD info on the Samples in between, which keep the
-//! values of its newest read and say so (`Process::idle_read_at`). So its
+//! idle: its task info is read only once in that time, and on the Samples in
+//! between only its PID version and BSD info, in one call. Those Samples keep
+//! the values of its newest read and say so (`Process::idle_read_at`). So its
 //! name, user, parent and Suspended state, and the PID version a Process
 //! Action names it by, are read on every Sample.
 
@@ -87,16 +87,14 @@ struct Known {
 }
 
 impl Known {
-    /// The newest read of the Process's usage, when it still stands at
-    /// `now`: the Process is read less often, was read less than
-    /// [`IDLE_READ_INTERVAL`] ago and still has the PID version `version`,
-    /// so it is the same Process running the same program.
-    fn resting(&self, version: &Value<u32>, now: Instant) -> Option<&Used> {
-        let same = version
-            .available()
-            .is_some_and(|&version| self.program.pid_version == Some(version));
+    /// The newest read of the Process's usage, when it can still stand at
+    /// `now`: the Process is read less often and was read less than
+    /// [`IDLE_READ_INTERVAL`] ago. It stands only while the Process keeps its
+    /// PID version and user, so it is the same Process running the same
+    /// program ([`read_info`] checks).
+    fn resting(&self, now: Instant) -> Option<&Used> {
         let used = self.usage.as_ref().ok()?;
-        (same && used.read_less_often(now) && !used.due(now)).then_some(used)
+        (used.read_less_often(now) && !used.due(now)).then_some(used)
     }
 }
 
@@ -248,12 +246,9 @@ impl ProcessReader {
         let traffic = self.traffic.read();
         let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
-            // Read on every Sample, never cached, before the other details: a
-            // Process Action names its Process with it.
-            let version_before = pid_version(pid);
             let earlier = self.known.remove(&pid);
             // A Process with no info has ended since the list was made.
-            let Some((brief, task)) = read_info(pid, earlier.as_ref(), &version_before, now) else {
+            let Some((version_before, brief, task)) = read_info(pid, earlier.as_ref(), now) else {
                 continue;
             };
             let (program, user, earlier_used, same_short_name) = match earlier {
@@ -500,37 +495,48 @@ impl ProcessReader {
     }
 }
 
-/// The short name and user of the Process `pid`, and what this Sample
-/// learns of its task info, or `None` when the Process has ended.
+/// The PID version, short name and user of the Process `pid`, and what this
+/// Sample learns of its task info, or `None` when the Process has ended.
 ///
-/// macOS refuses task info by user. So when it refused this Process in the
-/// previous Sample (`earlier`) and the Process still runs as the same user,
-/// ChiBeChi does not ask again. Nor does it while the Process rests: it is
-/// idle, still has the PID version `version` read at `now`, and still runs as
-/// the same user.
+/// The PID version is read on every Sample, never cached, before the other
+/// details or in the same call: a Process Action names its Process with it.
+///
+/// While the Process rests (`earlier`, at `now`), one call reads its PID
+/// version and short BSD info; when both still match, its task info is not
+/// read. macOS refuses task info by user. So when it refused this Process in
+/// the previous Sample and the Process still runs as the same user, ChiBeChi
+/// does not ask again.
 fn read_info(
     pid: u32,
     earlier: Option<&Known>,
-    version: &Value<u32>,
     now: Instant,
-) -> Option<(Brief, TaskInfo)> {
-    if let Some(earlier) = earlier {
-        let resting = earlier.resting(version, now);
-        if earlier.refused || resting.is_some() {
-            let brief = Brief::read(pid)?;
-            if brief.uid == earlier.uid {
-                let task = match resting {
-                    Some(used) => TaskInfo::Resting(used.clone()),
-                    None => TaskInfo::Missing(Unavailable::NeedsHelper),
-                };
-                return Some((brief, task));
-            }
+) -> Option<(Value<u32>, Brief, TaskInfo)> {
+    if let Some(earlier) = earlier
+        && let Some(used) = earlier.resting(now)
+        && let Some((version, brief)) = Brief::read_with_version(pid)
+        && earlier.program.pid_version == Some(version)
+        && brief.uid == earlier.uid
+    {
+        return Some((
+            Value::Available(version),
+            brief,
+            TaskInfo::Resting(used.clone()),
+        ));
+    }
+    let version = pid_version(pid);
+    if let Some(earlier) = earlier
+        && earlier.refused
+    {
+        let brief = Brief::read(pid)?;
+        if brief.uid == earlier.uid {
+            return Some((version, brief, TaskInfo::Missing(Unavailable::NeedsHelper)));
         }
     }
     // SAFETY: all zeros is a valid `proc_taskallinfo`.
     let mut info: libc::proc_taskallinfo = unsafe { mem::zeroed() };
     match pid_info(pid, libc::PROC_PIDTASKALLINFO, &mut info) {
         Ok(()) => Some((
+            version,
             Brief {
                 short_name: info.pbsd.pbi_comm,
                 uid: info.pbsd.pbi_uid,
@@ -543,7 +549,7 @@ fn read_info(
                 threads: f64::from(info.ptinfo.pti_threadnum),
             }),
         )),
-        Err(reason) => Some((Brief::read(pid)?, TaskInfo::Missing(reason))),
+        Err(reason) => Some((version, Brief::read(pid)?, TaskInfo::Missing(reason))),
     }
 }
 
@@ -591,6 +597,25 @@ impl Brief {
             parent_pid: info.pbsi_ppid,
             suspended: info.pbsi_status == libc::SSTOP,
         })
+    }
+
+    /// Reads the PID version and the BSD info in one call, or `None` when
+    /// the Process has ended or runs as another user: macOS gives this only
+    /// for the user's own Processes.
+    fn read_with_version(pid: u32) -> Option<(u32, Self)> {
+        // SAFETY: all zeros is a valid `BsdInfoWithUniqueId`.
+        let mut info: BsdInfoWithUniqueId = unsafe { mem::zeroed() };
+        pid_info(pid, PROC_PIDT_BSDINFOWITHUNIQID, &mut info).ok()?;
+        Some((
+            // As in `pid_version`.
+            info.unique.id_version as u32,
+            Self {
+                short_name: info.bsd.pbi_comm,
+                uid: info.bsd.pbi_uid,
+                parent_pid: info.bsd.pbi_ppid,
+                suspended: info.bsd.pbi_status == libc::SSTOP,
+            },
+        ))
     }
 }
 
@@ -656,6 +681,17 @@ struct UniqueIdentifierInfo {
     parent_unique_id: u64,
     id_version: i32,
     reserved: [u32; 5],
+}
+
+/// `PROC_PIDT_BSDINFOWITHUNIQID`, from the same private header: the BSD info
+/// and the unique identifiers in one call. macOS gives it only for the
+/// user's own Processes.
+const PROC_PIDT_BSDINFOWITHUNIQID: c_int = 18;
+
+#[repr(C)]
+struct BsdInfoWithUniqueId {
+    bsd: libc::proc_bsdinfo,
+    unique: UniqueIdentifierInfo,
 }
 
 /// The PID version: macOS changes it when it gives the PID to a new Process,
