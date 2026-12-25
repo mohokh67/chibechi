@@ -334,12 +334,17 @@ pub(super) struct GpuTimeReader {
     accelerators: Result<Vec<IoObject>, Unavailable>,
     /// When the previous Sample was taken, or `None` before the first.
     previous: Option<Instant>,
-    /// Every client on the GPU at the previous Sample, by registry entry ID.
-    clients: HashMap<u64, Client>,
+    /// Every client on the GPU at the previous Sample, by the port name of
+    /// its registry entry. Mach gives a task one name per object while it
+    /// holds a right to it, and each client holds its entry, so the next
+    /// Sample's iterator gives the same name for it without an extra call.
+    clients: HashMap<mach_port_t, Client>,
 }
 
 /// One user client on the GPU.
 struct Client {
+    /// Its registry entry, held so that its port name stays the same.
+    entry: IoObject,
     /// The Process that opened the client, or `None` for a child of the
     /// accelerator that names no Process.
     pid: Option<u32>,
@@ -423,13 +428,12 @@ impl GpuTimeReader {
         let mut clients = HashMap::with_capacity(self.clients.len());
         let mut percents: HashMap<u32, f64> = HashMap::new();
         for child in iterators.into_iter().flatten() {
-            let Some(id) = child.entry_id() else {
-                continue;
-            };
-            let (client, percent) = match self.clients.remove(&id) {
+            // For a known client, `child` is a second right to the entry the
+            // client holds, released at the end of this loop.
+            let (client, percent) = match self.clients.remove(&child.0) {
                 Some(client) if !client.due(now) => (client, 0.0),
                 Some(mut client) => {
-                    let percent = client.update(child.gpu_nanos(), now);
+                    let percent = client.update(client.entry.gpu_nanos(), now);
                     (client, percent)
                 }
                 None => {
@@ -441,6 +445,7 @@ impl GpuTimeReader {
                     });
                     let client = Client {
                         pid: child.creator_pid(),
+                        entry: child,
                         gpu_nanos,
                         read_at: now,
                         grew_at: now,
@@ -453,7 +458,7 @@ impl GpuTimeReader {
             {
                 *percents.entry(pid).or_default() += percent;
             }
-            clients.insert(id, client);
+            clients.insert(client.entry.0, client);
         }
         self.clients = clients;
         match self.previous.replace(now) {
@@ -575,14 +580,6 @@ impl IoObject {
         let (pid, _name) = creator.strip_prefix("pid ")?.split_once(',')?;
         pid.parse().ok()
     }
-
-    /// The registry entry's ID, unique for as long as the Mac runs.
-    fn entry_id(&self) -> Option<u64> {
-        let mut id = 0;
-        // SAFETY: `self.0` is a registry entry and `id` is writable.
-        let result = unsafe { IORegistryEntryGetRegistryEntryID(self.0, &mut id) };
-        (result == KERN_SUCCESS).then_some(id)
-    }
 }
 
 fn string(string: CFStringRef) -> String {
@@ -612,7 +609,6 @@ unsafe extern "C" {
         plane: *const c_char,
         iterator: *mut mach_port_t,
     ) -> kern_return_t;
-    fn IORegistryEntryGetRegistryEntryID(entry: mach_port_t, id: *mut u64) -> kern_return_t;
     /// Follows the Create rule.
     fn IORegistryEntryCreateCFProperty(
         entry: mach_port_t,
