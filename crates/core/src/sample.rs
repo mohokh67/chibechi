@@ -6,7 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors};
+use crate::{
+    Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors,
+    ThermalState,
+};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -43,6 +46,9 @@ pub struct Sample {
     /// The traffic of each Network Interface.
     #[serde(default)]
     pub network: Network,
+    /// How hot macOS says the Mac is.
+    #[serde(default)]
+    pub thermal_state: Value<ThermalState>,
 }
 
 /// System-wide CPU metrics.
@@ -175,6 +181,12 @@ impl From<SystemTime> for Timestamp {
     }
 }
 
+impl From<Timestamp> for SystemTime {
+    fn from(timestamp: Timestamp) -> Self {
+        UNIX_EPOCH + Duration::from_millis(timestamp.0)
+    }
+}
+
 /// A metric value that macOS may not give. An unavailable value is never 0.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,6 +241,9 @@ pub enum Unavailable {
     /// macOS gives the value only to Apps that may use Location, such as
     /// the Wi-Fi network name.
     NeedsLocationPermission,
+    /// History has no Sample for this time: ChiBeChi was not running, or the
+    /// Mac was asleep.
+    NoSample,
 }
 
 impl fmt::Display for Unavailable {
@@ -247,6 +262,9 @@ impl fmt::Display for Unavailable {
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
             Unavailable::Estimating => f.write_str("macOS is still estimating it"),
             Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
+            Unavailable::NoSample => f.write_str(
+                "no Sample saved for this time, ChiBeChi was not running or the Mac was asleep",
+            ),
         }
     }
 }

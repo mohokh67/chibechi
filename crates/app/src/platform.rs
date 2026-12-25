@@ -13,6 +13,7 @@ mod network;
 mod processes;
 mod sensors;
 mod smc;
+mod thermal;
 
 use std::time::SystemTime;
 
@@ -83,6 +84,7 @@ impl Platform for MacPlatform {
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
             network: self.network.read(),
+            thermal_state: thermal::read(),
         }
     }
 

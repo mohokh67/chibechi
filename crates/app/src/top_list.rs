@@ -3,8 +3,8 @@
 
 use chibechi_core::{Process, Resource, Unavailable, top_processes};
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
@@ -20,42 +20,53 @@ pub fn render(
     processes: Result<&[Process], Unavailable>,
     cx: &App,
 ) -> impl IntoElement {
+    let body = match processes {
+        Ok(processes) => ranked(resource, processes, true, cx),
+        Err(reason) => div().child(reason.text()).into_any_element(),
+    };
+    card(resource, None, body, cx)
+}
+
+/// The same card for a moment from History: the top Processes among those
+/// History saved for one minute, and that minute (`saved`), or why there
+/// are none.
+pub fn render_saved(
+    resource: Resource,
+    saved: Result<(String, &[Process]), String>,
+    cx: &App,
+) -> impl IntoElement {
+    match saved {
+        // History keeps only each minute's top Processes, so it cannot tell
+        // how many could not be ranked.
+        Ok((minute, processes)) => card(
+            resource,
+            Some(minute),
+            ranked(resource, processes, false, cx),
+            cx,
+        ),
+        Err(why) => card(
+            resource,
+            None,
+            div()
+                .text_color(cx.theme().muted_foreground)
+                .child(why)
+                .into_any_element(),
+            cx,
+        ),
+    }
+}
+
+/// The card around `body`, with a title that names the moment `at`, if any.
+fn card(resource: Resource, at: Option<String>, body: AnyElement, cx: &App) -> impl IntoElement {
     let metric = resource.metric();
     let title = format!("Top {TOP_COUNT} Processes by {}", metric.name);
-    let body = match processes {
-        Ok(processes) => {
-            let top = top_processes(processes, resource, TOP_COUNT);
-            let not_ranked = (top.unranked > 0).then(|| {
-                let processes = if top.unranked == 1 {
-                    "Process"
-                } else {
-                    "Processes"
-                };
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!(
-                        "Not ranked: {} {processes} whose {} is unavailable",
-                        top.unranked, metric.name
-                    ))
-            });
-            v_flex()
-                .gap_1()
-                .children(top.processes.into_iter().map(|process| {
-                    h_flex()
-                        .justify_between()
-                        .gap_4()
-                        .child(div().min_w_0().truncate().child(process.name.clone()))
-                        .child(metric.format(resource.value(process)))
-                }))
-                .children(not_ranked)
-                .into_any_element()
-        }
-        Err(reason) => div().child(reason.text()).into_any_element(),
+    let heading = match at {
+        Some(at) => format!("{title} at {at}"),
+        None => title.clone(),
     };
 
     v_flex()
-        .id(SharedString::from(title.clone()))
+        .id(SharedString::from(title))
         .gap_3()
         .p_4()
         .border_1()
@@ -64,8 +75,40 @@ pub fn render(
         .child(
             div()
                 .id("title")
-                .child(title)
+                .child(heading)
                 .tooltip(plain_words_tooltip(metric.summary)),
         )
         .child(body)
+}
+
+/// The Processes among `processes` that use the most of `resource`, largest
+/// first, and, with `count_unranked`, how many could not be ranked.
+fn ranked(resource: Resource, processes: &[Process], count_unranked: bool, cx: &App) -> AnyElement {
+    let metric = resource.metric();
+    let top = top_processes(processes, resource, TOP_COUNT);
+    let not_ranked = (count_unranked && top.unranked > 0).then(|| {
+        let processes = if top.unranked == 1 {
+            "Process"
+        } else {
+            "Processes"
+        };
+        div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(format!(
+                "Not ranked: {} {processes} whose {} is unavailable",
+                top.unranked, metric.name
+            ))
+    });
+    v_flex()
+        .gap_1()
+        .children(top.processes.into_iter().map(|process| {
+            h_flex()
+                .justify_between()
+                .gap_4()
+                .child(div().min_w_0().truncate().child(process.name.clone()))
+                .child(metric.format(resource.value(process)))
+        }))
+        .children(not_ranked)
+        .into_any_element()
 }
