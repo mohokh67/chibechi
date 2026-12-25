@@ -143,6 +143,27 @@ pub const PROCESS_UPLOAD: Metric = Metric {
     levels: None,
 };
 
+/// How much data came in through one Connection.
+pub const CONNECTION_BYTES_IN: Metric = Metric {
+    name: "Bytes in",
+    summary: "How much data this Connection received since it opened.",
+    explanation: "Each Connection counts the data that came in from the other end, from the \
+        moment it opened. A big number on a Connection to an address you do not know can show \
+        which Process downloads the most.",
+    unit: Unit::FileSize,
+    levels: None,
+};
+
+/// How much data went out through one Connection.
+pub const CONNECTION_BYTES_OUT: Metric = Metric {
+    name: "Bytes out",
+    summary: "How much data this Connection sent since it opened.",
+    explanation: "Each Connection counts the data it sent to the other end, from the moment it \
+        opened. A big number shows which Process uploads the most.",
+    unit: Unit::FileSize,
+    levels: None,
+};
+
 /// How much CPU time one thread of a Process used.
 pub const THREAD_CPU: Metric = Metric {
     name: "CPU",

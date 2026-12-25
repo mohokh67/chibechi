@@ -10,6 +10,7 @@ mod network_page;
 mod open_at_login;
 mod overview_page;
 mod palette;
+mod ports_page;
 mod process_actions;
 mod process_detail_page;
 mod processes_page;

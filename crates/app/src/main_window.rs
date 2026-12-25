@@ -13,6 +13,7 @@ use gpui_component::{
 
 use crate::diagnosis_page::DiagnosisPage;
 use crate::overview_page::{self, Overview};
+use crate::ports_page::PortsPage;
 use crate::process_actions::RunAction;
 use crate::process_detail_page::ProcessDetailPage;
 use crate::processes_page::ProcessesPage;
@@ -32,12 +33,13 @@ pub enum Page {
     Gpu,
     Disk,
     Network,
+    Ports,
     Sensors,
     Processes,
 }
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Overview,
         Page::Diagnosis,
         Page::Cpu,
@@ -45,6 +47,7 @@ impl Page {
         Page::Gpu,
         Page::Disk,
         Page::Network,
+        Page::Ports,
         Page::Sensors,
         Page::Processes,
     ];
@@ -58,6 +61,7 @@ impl Page {
             Page::Gpu => "GPU",
             Page::Disk => "Disk",
             Page::Network => "Network",
+            Page::Ports => "Ports",
             Page::Sensors => "Sensors",
             Page::Processes => "Processes",
         }
@@ -65,9 +69,9 @@ impl Page {
 
     /// Whether the page shows only live data, whatever time range is
     /// picked, so it changes with each Sample. The toolbar then says "Live
-    /// only". Ports will be one: it is never saved to History. Diagnosis
-    /// looks at the last 10 minutes only, and History has no past range for
-    /// the Memory, GPU, Disk, Network or Sensors charts yet.
+    /// only". Ports is one: it is never saved to History. Diagnosis looks at
+    /// the last 10 minutes only, and History has no past range for the
+    /// Memory, GPU, Disk, Network or Sensors charts yet.
     fn live_only(self) -> bool {
         match self {
             Page::Overview | Page::Cpu | Page::Processes => false,
@@ -76,6 +80,7 @@ impl Page {
             | Page::Gpu
             | Page::Disk
             | Page::Network
+            | Page::Ports
             | Page::Sensors => true,
         }
     }
@@ -106,10 +111,11 @@ pub struct MainWindow {
     open_page: OpenPage,
     overview: Overview,
     diagnosis_page: Entity<DiagnosisPage>,
+    ports_page: Entity<PortsPage>,
     processes_page: Entity<ProcessesPage>,
     process_detail: Entity<ProcessDetailPage>,
     _sample_taken: Subscription,
-    _run_actions: [Subscription; 3],
+    _run_actions: [Subscription; 4],
     _version_check_changed: Subscription,
 }
 
@@ -150,10 +156,15 @@ pub fn open(cx: &mut App) {
 impl MainWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diagnosis_page = cx.new(|_| DiagnosisPage::new());
+        let ports_page = cx.new(|cx| PortsPage::new(window, cx));
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         let process_detail = cx.new(|_| ProcessDetailPage::new());
         let run_actions = [
             cx.subscribe(&diagnosis_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+            cx.subscribe(&ports_page, |_, page, RunAction(request), cx| {
                 let report = run_action(request, cx);
                 page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
@@ -181,6 +192,7 @@ impl MainWindow {
             open_page,
             overview: Overview::default(),
             diagnosis_page,
+            ports_page,
             processes_page,
             process_detail,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
@@ -215,11 +227,14 @@ impl MainWindow {
         self.page = page;
         self.process_detail
             .update(cx, |detail, cx| detail.close(cx));
-        // Wi-Fi details cost CPU time to read, so only the Network page
-        // reads them.
-        sampler::monitor(cx)
-            .lock()
-            .watch_wifi(page == Page::Network);
+        // Wi-Fi details and the socket list cost CPU time to read, so only
+        // the Network page and the Ports page read them.
+        {
+            let monitor = sampler::monitor(cx);
+            let mut monitor = monitor.lock();
+            monitor.watch_wifi(page == Page::Network);
+            monitor.watch_ports(page == Page::Ports);
+        }
         // Fill the page now, as after a Sample.
         self.show_page(cx);
         cx.notify();
@@ -246,6 +261,7 @@ impl MainWindow {
                 self.overview = Overview::read(&sampler::monitor(cx).lock(), self.time.range());
             }
             Page::Diagnosis => self.show_diagnosis(cx),
+            Page::Ports => self.show_ports(cx),
             Page::Processes => self.show_processes(cx),
             Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => {}
         }
@@ -259,6 +275,18 @@ impl MainWindow {
         let monitor = monitor.lock();
         self.diagnosis_page.update(cx, |page, cx| {
             page.show(monitor.diagnosis(), monitor.diagnosis_covers(), cx);
+            page.show_last_action(monitor.last_action(), cx);
+        });
+    }
+
+    /// Fills the Ports page with the newest Sample's Listening Ports and
+    /// Connections and the newest Process Action's result. Samples read the
+    /// socket list only while the page is on show.
+    fn show_ports(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        self.ports_page.update(cx, |page, cx| {
+            page.show(monitor.ports(), cx);
             page.show_last_action(monitor.last_action(), cx);
         });
     }
@@ -291,7 +319,12 @@ impl MainWindow {
     /// Opens Process Detail of `process` in place of the page, which stops
     /// reading until it shows again.
     pub fn open_detail(&mut self, process: Process, cx: &mut Context<Self>) {
-        sampler::monitor(cx).lock().watch_wifi(false);
+        {
+            let monitor = sampler::monitor(cx);
+            let mut monitor = monitor.lock();
+            monitor.watch_wifi(false);
+            monitor.watch_ports(false);
+        }
         self.process_detail
             .update(cx, |page, cx| page.open(process, cx));
         self.read_detail(cx);
@@ -373,6 +406,7 @@ impl Render for MainWindow {
                     )
                     .into_any_element()
                 }
+                Page::Ports => self.ports_page.clone().into_any_element(),
                 Page::Sensors => sensors_page::render(&sampler::monitor(cx).lock(), interval, cx)
                     .into_any_element(),
                 Page::Processes => self.processes_page.clone().into_any_element(),

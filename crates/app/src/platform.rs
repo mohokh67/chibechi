@@ -14,6 +14,7 @@ mod network;
 mod processes;
 mod sensors;
 mod smc;
+mod sockets;
 mod thermal;
 
 use std::time::SystemTime;
@@ -34,6 +35,7 @@ use self::memory::MemoryReader;
 use self::network::NetworkReader;
 use self::processes::ProcessReader;
 use self::sensors::SensorReader;
+use self::sockets::SocketReader;
 
 /// The Platform that reads this Mac.
 pub struct MacPlatform {
@@ -45,6 +47,7 @@ pub struct MacPlatform {
     processes: ProcessReader,
     memory: MemoryReader,
     network: NetworkReader,
+    sockets: SocketReader,
     detail: DetailReader,
 }
 
@@ -60,6 +63,7 @@ impl MacPlatform {
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
             network: NetworkReader::new(),
+            sockets: SocketReader::new(),
             detail: DetailReader::new(),
         }
     }
@@ -91,6 +95,7 @@ impl Platform for MacPlatform {
             memory: self.memory.read(self.host),
             network: self.network.read(),
             thermal_state: thermal::read(),
+            sockets: self.sockets.read(),
         }
     }
 
@@ -116,5 +121,9 @@ impl Platform for MacPlatform {
 
     fn request_location_permission(&mut self) {
         self.network.request_location_permission();
+    }
+
+    fn watch_sockets(&mut self, watch: bool) {
+        self.sockets.watch(watch);
     }
 }

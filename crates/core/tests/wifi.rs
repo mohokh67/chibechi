@@ -56,6 +56,7 @@ fn sample(seconds: u64, wifi: Value<Option<WiFi>>) -> Sample {
         sensors: Default::default(),
         battery: Default::default(),
         thermal_state: Default::default(),
+        sockets: Default::default(),
     }
 }
 

@@ -58,6 +58,7 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         memory: Default::default(),
         network: Default::default(),
         thermal_state: Default::default(),
+        sockets: Value::default(),
     }
 }
 

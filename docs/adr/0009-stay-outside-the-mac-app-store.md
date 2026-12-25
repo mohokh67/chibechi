@@ -2,7 +2,7 @@
 
 Status: Proposed. It records the options and a recommendation for #59; the user decides.
 
-A Mac App Store app must run in the App Sandbox, may use only public APIs, may not ask for root, and must take its updates only from the store (App Review Guideline 2.4.5 and 2.5.1). Each rule removes a main ChiBeChi feature: the root Helper (ADR 0002), Process Actions on any Process ChiBeChi did not start (the sandbox blocks quit requests and signals to other apps), Sensors through the SMC and IOReport, per-Process network and the Ports page through private interfaces (ADR 0005), and the daily version check. So ChiBeChi ships only as a signed, notarized Developer ID build: the disk image on GitHub Releases and the Homebrew cask. The evidence and sources are in `docs/research/app-store.md`.
+A Mac App Store app must run in the App Sandbox, may use only public APIs, may not ask for root, and must take its updates only from the store (App Review Guideline 2.4.5 and 2.5.1). Each rule removes a main ChiBeChi feature: the root Helper (ADR 0002), Process Actions on any Process ChiBeChi did not start (the sandbox blocks quit requests and signals to other apps), Sensors through the SMC and IOReport, per-Process network and the Ports page through private interfaces (ADR 0005 and ADR 0006), and the daily version check. So ChiBeChi ships only as a signed, notarized Developer ID build: the disk image on GitHub Releases and the Homebrew cask. The evidence and sources are in `docs/research/app-store.md`.
 
 ## Considered Options
 

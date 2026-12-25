@@ -101,6 +101,7 @@ fn sample_at(seconds: u64, processes: Vec<Process>) -> Sample {
         sensors: Default::default(),
         battery: Default::default(),
         thermal_state: Default::default(),
+        sockets: Default::default(),
     }
 }
 

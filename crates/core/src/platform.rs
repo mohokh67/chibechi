@@ -43,6 +43,11 @@ pub trait Platform {
     /// needs. macOS shows its dialog if the user was never asked. The core
     /// calls it only after the user opens the network-name section.
     fn request_location_permission(&mut self);
+
+    /// Whether the next Samples read the socket list. Reading it costs CPU
+    /// time, so the UI asks for it only while it shows Ports. A Platform
+    /// that does not need to save that time ignores this.
+    fn watch_sockets(&mut self, _watch: bool) {}
 }
 
 /// A Platform that replays recorded Samples in order, and records every

@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors,
+    Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors, Socket,
     ThermalState,
 };
 
@@ -49,6 +49,11 @@ pub struct Sample {
     /// How hot macOS says the Mac is.
     #[serde(default)]
     pub thermal_state: Value<ThermalState>,
+    /// The TCP and UDP sockets over IPv4 and IPv6 that the Platform can
+    /// read. Ports data is live only, so a Sample file never holds it: no log
+    /// of what the Mac connected to stays on disk.
+    #[serde(skip)]
+    pub sockets: Value<Vec<Socket>>,
 }
 
 /// System-wide CPU metrics.
