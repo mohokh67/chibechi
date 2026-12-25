@@ -136,29 +136,16 @@ fn main() {
             micros(*spents.last().expect("one per Sample")),
         );
     }
-    let per_sample = |spent: Duration| (spent / count as u32).as_micros();
-    println!(
-        "{:<28}{:>16}",
-        "sampling thread, all",
-        per_sample(thread_spent)
-    );
-    println!(
-        "{:<28}{:>16}",
-        "other threads",
-        per_sample(process_spent.saturating_sub(thread_spent))
-    );
     // A debug build adds only user time: system time is the kernel's work,
     // the same in every build.
-    println!(
-        "{:<28}{:>16}",
-        "whole process, user",
-        per_sample(user_spent)
-    );
-    println!(
-        "{:<28}{:>16}",
-        "whole process, system",
-        per_sample(system_spent)
-    );
+    for (total, spent) in [
+        ("sampling thread, all", thread_spent),
+        ("other threads", process_spent.saturating_sub(thread_spent)),
+        ("whole process, user", user_spent),
+        ("whole process, system", system_spent),
+    ] {
+        println!("{total:<28}{:>16}", (spent / count as u32).as_micros());
+    }
     println!(
         "Process: {process_spent:?} of CPU time in {elapsed:.1?}: {:.3}% CPU",
         process_spent.as_secs_f64() / elapsed.as_secs_f64() * 100.0
