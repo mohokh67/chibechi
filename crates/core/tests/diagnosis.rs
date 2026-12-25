@@ -347,6 +347,21 @@ fn a_process_whose_cpu_use_is_unavailable_is_never_named() {
 }
 
 #[test]
+fn a_process_without_a_pid_version_is_never_named() {
+    let mut samples = calm();
+    // Without its PID version, the busy Process of one Sample could be
+    // another Process that got the same PID.
+    let node = Process {
+        pid_version: Value::Unavailable(Unavailable::NotRecorded),
+        ..process(700, "/opt/homebrew/bin/node", 150.0, GB)
+    };
+    run(&mut samples, 0, &[node]);
+    let monitor = monitor_with(samples);
+
+    assert_eq!(monitor.diagnosis(), []);
+}
+
+#[test]
 fn a_short_cpu_peak_is_not_a_finding() {
     let mut samples = cpu_at_limit();
     // 25 seconds at the limit, such as while a big App opens.
