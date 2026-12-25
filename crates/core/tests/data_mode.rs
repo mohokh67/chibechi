@@ -137,6 +137,39 @@ fn without_a_process_list_chibechi_does_not_claim_full_data() {
 }
 
 #[test]
+fn only_in_limited_mode_does_a_value_that_needs_the_helper_link_to_the_install_step() {
+    assert!(DataMode::LimitedMode.links_to_install(&Unavailable::NeedsHelper));
+    // With the Helper in use, a value it does not give stays "needs the
+    // Helper", but installing the Helper again would not fill it.
+    assert!(!DataMode::FullData.links_to_install(&Unavailable::NeedsHelper));
+
+    for reason in [
+        Unavailable::NeedsEarlierSample,
+        Unavailable::NotRecorded,
+        Unavailable::MacOsError("proc_pidinfo: ESRCH".into()),
+    ] {
+        for mode in [DataMode::LimitedMode, DataMode::FullData] {
+            assert!(!mode.links_to_install(&reason), "{mode:?} {reason:?}");
+        }
+    }
+}
+
+#[test]
+fn the_full_data_summary_does_not_promise_that_no_value_is_missing() {
+    // The Helper does not give every value macOS hides, so with it in use
+    // some values can still be unavailable.
+    let summary = DataMode::FullData.summary().to_lowercase();
+    for promise in [
+        "no value",
+        "every value",
+        "all the data",
+        "nothing is missing",
+    ] {
+        assert!(!summary.contains(promise), "{summary}");
+    }
+}
+
+#[test]
 fn each_mode_has_a_plain_words_name_and_a_one_sentence_summary() {
     assert_eq!(DataMode::LimitedMode.name(), "Limited Mode");
     assert_eq!(DataMode::FullData.name(), "Full data");

@@ -9,7 +9,8 @@ use crate::{Process, Unavailable, Value};
 /// not give stays "needs the Helper".
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataMode {
-    /// The Helper reads what macOS hides, so no value is missing.
+    /// The Helper is in use and reads what it can of the data macOS hides. A
+    /// value it does not give can still be unavailable.
     FullData,
     /// ChiBeChi runs without the Helper, so values that macOS shows only to
     /// admins are marked "needs the Helper".
@@ -29,6 +30,14 @@ impl DataMode {
         }
     }
 
+    /// Whether a value unavailable for `reason` links to the Helper install
+    /// step: only a value that needs the Helper, and only in Limited Mode.
+    /// With the Helper in use, a value it does not give keeps its plain text,
+    /// because installing the Helper again would not fill it.
+    pub fn links_to_install(self, reason: &Unavailable) -> bool {
+        self == DataMode::LimitedMode && *reason == Unavailable::NeedsHelper
+    }
+
     /// The name the mode indicator shows.
     pub fn name(self) -> &'static str {
         match self {
@@ -42,8 +51,8 @@ impl DataMode {
     pub fn summary(self) -> &'static str {
         match self {
             DataMode::FullData => {
-                "The Helper reads the data that macOS hides about Protected Processes, so no \
-                 value is missing."
+                "The Helper is in use: it reads the data that macOS hides about Protected \
+                 Processes, as far as it can."
             }
             DataMode::LimitedMode => {
                 "ChiBeChi runs without the Helper: it shows what macOS gives it and marks each \

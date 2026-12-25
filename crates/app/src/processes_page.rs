@@ -2,7 +2,7 @@
 //! column and searchable by name or PID.
 
 use chibechi_core::{
-    Process, ProcessColumn, ProcessSort, SortOrder, Unavailable, Value, process_rows,
+    DataMode, Process, ProcessColumn, ProcessSort, SortOrder, Unavailable, Value, process_rows,
 };
 use gpui::{
     App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
@@ -63,11 +63,20 @@ impl ProcessesPage {
         }
     }
 
-    /// Shows the Processes of the newest Sample, or why they are unavailable.
-    pub fn show(&mut self, processes: Result<&[Process], Unavailable>, cx: &mut Context<Self>) {
+    /// Shows the Processes of the newest Sample, or why they are unavailable,
+    /// and the `mode` that Sample was read in.
+    pub fn show(
+        &mut self,
+        processes: Result<&[Process], Unavailable>,
+        mode: DataMode,
+        cx: &mut Context<Self>,
+    ) {
         let processes = processes.map(<[Process]>::to_vec);
         self.table.update(cx, |table, cx| {
-            update_rows(table, cx, |rows| rows.processes = processes);
+            update_rows(table, cx, |rows| {
+                rows.processes = processes;
+                rows.mode = mode;
+            });
         });
     }
 }
@@ -121,6 +130,9 @@ impl Render for ProcessesPage {
 struct ProcessTable {
     /// Every Process of the newest Sample, or why the list is unavailable.
     processes: Result<Vec<Process>, Unavailable>,
+    /// Whether the Helper was in use for the newest Sample, which decides
+    /// whether a value that needs it links to the install step.
+    mode: DataMode,
     search: String,
     sort: ProcessSort,
     /// The Processes the table shows, in order.
@@ -131,6 +143,8 @@ impl Default for ProcessTable {
     fn default() -> Self {
         Self {
             processes: Err(Unavailable::NeedsEarlierSample),
+            // What `Monitor::data_mode` says before any Sample.
+            mode: DataMode::LimitedMode,
             search: String::new(),
             sort: FIRST_SORT,
             rows: Vec::new(),
@@ -266,9 +280,13 @@ impl TableDelegate for ProcessTable {
         match text {
             Some(Value::Available(text)) => div().truncate().child(text).into_any_element(),
             // Too long for a cell: the reason is in the tooltip.
-            Some(Value::Unavailable(reason)) => {
-                limited_mode::unavailable(("unavailable", col_ix), "Unavailable", &reason, cx)
-            }
+            Some(Value::Unavailable(reason)) => limited_mode::unavailable(
+                ("unavailable", col_ix),
+                "Unavailable",
+                &reason,
+                self.mode,
+                cx,
+            ),
             None => div().into_any_element(),
         }
     }

@@ -49,8 +49,9 @@ impl MainWindow {
         let mut monitor = Monitor::new(MacPlatform::new());
         monitor.take_sample();
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
-        processes_page.update(cx, |page, cx| page.show(monitor.processes(), cx));
-        onboarding::show_on_first_launch(monitor.data_mode(), window, cx);
+        let mode = monitor.data_mode();
+        processes_page.update(cx, |page, cx| page.show(monitor.processes(), mode, cx));
+        onboarding::show_on_first_launch(mode, window, cx);
         let update_rate = settings::get(cx).update_rate;
 
         Self {
@@ -76,8 +77,9 @@ impl MainWindow {
                 cx.background_executor().timer(interval).await;
                 let updated = this.update(cx, |this, cx| {
                     this.monitor.take_sample();
-                    this.processes_page
-                        .update(cx, |page, cx| page.show(this.monitor.processes(), cx));
+                    this.processes_page.update(cx, |page, cx| {
+                        page.show(this.monitor.processes(), this.monitor.data_mode(), cx)
+                    });
                     cx.notify();
                 });
                 if updated.is_err() {

@@ -91,9 +91,10 @@ fn body(cx: &App) -> impl IntoElement {
                 .child(mode(DataMode::FullData)),
         )
         .child(
-            "The Helper is an optional part of ChiBeChi that runs with admin rights. It only \
-             reads Process data, and it answers only a signed copy of ChiBeChi. macOS asks an \
-             admin to allow it in System Settings.",
+            "The Helper is an optional part of ChiBeChi that runs with admin rights. It does no \
+             more than read Process data and run the Process Actions you ask for, and it \
+             answers only a signed copy of ChiBeChi. macOS asks an admin to allow it in System \
+             Settings.",
         )
         .child(div().text_color(muted).child(
             "With Not now, ChiBeChi runs in Limited Mode. You can install the Helper later \

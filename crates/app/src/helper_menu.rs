@@ -48,14 +48,13 @@ pub fn uninstall(cx: &mut App) {
 }
 
 fn show(cx: &mut App, level: PromptLevel, message: &str, detail: &str) {
+    let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
+        return;
+    };
     let (message, detail) = (message.to_owned(), detail.to_owned());
-    // gpui runs the action while it updates the window the action came from,
-    // and a window cannot be updated twice at once, so the dialog opens right
-    // after.
+    // A click handler runs inside its window's update, and gpui cannot update
+    // that window again from there, so the dialog opens after the handler.
     cx.defer(move |cx| {
-        let Some(window) = cx.active_window().or_else(|| cx.windows().first().copied()) else {
-            return;
-        };
         // The dialog has one button, so its answer is not needed.
         let _ = window.update(cx, |_, window, cx| {
             drop(window.prompt(level, &message, Some(&detail), &["OK"], cx));

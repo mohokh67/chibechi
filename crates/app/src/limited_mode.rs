@@ -36,17 +36,18 @@ pub fn install_link(id: impl Into<ElementId>, label: impl Into<SharedString>) ->
 }
 
 /// A value that is unavailable for `reason`, shown as `label` with the reason
-/// on hover. A value that needs the Helper is a link to the Helper install
-/// step. Those links are out of the Tab order, because a table holds hundreds
-/// of them: the mode indicator and the ChiBeChi menu reach the same step from
-/// the keyboard.
+/// on hover. In Limited Mode (`mode`), a value that needs the Helper is a link
+/// to the Helper install step ([`DataMode::links_to_install`]). Those links
+/// are out of the Tab order, because a table holds hundreds of them: the mode
+/// indicator and the ChiBeChi menu reach the same step from the keyboard.
 pub fn unavailable(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
     reason: &Unavailable,
+    mode: DataMode,
     cx: &App,
 ) -> AnyElement {
-    if *reason == Unavailable::NeedsHelper {
+    if mode.links_to_install(reason) {
         return install_link(id, label)
             .tab_stop(false)
             .tooltip(format!("{}. Click to install the Helper.", reason.text()))
