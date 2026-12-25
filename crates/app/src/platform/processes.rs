@@ -17,7 +17,8 @@
 //! usage call for the memory footprint and disk totals only if the Process
 //! ran since the previous Sample. For every other Process it reads only the
 //! short BSD info, and asks the Helper for all of them in one request. The
-//! PID version is read twice for every Process, on every Sample.
+//! PID version is read for every Process on every Sample, and read again
+//! after the other details only for a Process that looks new or changed.
 
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_int};
@@ -64,6 +65,9 @@ pub(super) struct ProcessReader {
 /// What one Sample learned about one Process.
 struct Known {
     program: Program,
+    /// The short name macOS gave, which changes when the Process runs
+    /// another program.
+    short_name: [c_char; libc::MAXCOMLEN],
     uid: libc::uid_t,
     user: String,
     /// What the Process had used, or why neither macOS nor the Helper said.
@@ -174,16 +178,15 @@ impl ProcessReader {
         let traffic = self.traffic.read();
         let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
-            // Read before and after the other details. If the PID went to a
-            // new Process, or the Process ran another program, in between,
-            // the two reads differ.
+            // Read on every Sample, never cached, before the other details: a
+            // Process Action names its Process with it.
             let version_before = pid_version(pid);
             let earlier = self.known.remove(&pid);
             // A Process with no info has ended since the list was made.
             let Some((brief, task)) = read_info(pid, earlier.as_ref()) else {
                 continue;
             };
-            let (program, user, earlier_used) = match earlier {
+            let (program, user, earlier_used, same_short_name) = match earlier {
                 Some(earlier) => (
                     Some(earlier.program).filter(|program| {
                         version_before
@@ -192,14 +195,25 @@ impl ProcessReader {
                     }),
                     (earlier.uid == brief.uid).then_some(earlier.user),
                     earlier.usage.ok(),
+                    earlier.short_name == brief.short_name,
                 ),
-                None => (None, None, None),
+                None => (None, None, None, false),
             };
+            // If the PID went to a new Process, or the Process ran another
+            // program, after `version_before`, the details belong to that
+            // newer Process, so a Process Action with the older version
+            // reaches nothing. To mark that case, the version is read again
+            // and the two reads must agree, unless the Process looks the
+            // same as at the previous Sample: same PID version, short name
+            // and user. That saves a call for nearly every Process.
+            let unchanged = program.is_some() && user.is_some() && same_short_name;
             let mut program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
             let user = user.unwrap_or_else(|| self.user_name(brief.uid));
-            // Read on every Sample, never cached: a Process Action names its
-            // Process with it.
-            let pid_version = same_version(version_before, pid_version(pid));
+            let pid_version = if unchanged {
+                version_before
+            } else {
+                same_version(version_before, pid_version(pid))
+            };
             program.pid_version = pid_version.available().copied();
             found.push(Found {
                 pid,
@@ -328,6 +342,7 @@ impl ProcessReader {
                 pid,
                 Known {
                     program,
+                    short_name: brief.short_name,
                     uid: brief.uid,
                     user,
                     usage,
