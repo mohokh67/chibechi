@@ -13,26 +13,25 @@
 
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
-use std::ptr::{null, null_mut};
+use std::ptr::null;
 use std::time::{Duration, Instant};
 
 use chibechi_core::{Gpu, Unavailable, Value};
 use core_foundation::array::CFArray;
-use core_foundation::base::{CFType, CFTypeRef, TCFType, kCFAllocatorDefault};
+use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::data::CFData;
-use core_foundation::dictionary::{
-    CFDictionary, CFDictionaryCreateMutableCopy, CFDictionaryRef, CFMutableDictionary,
-    CFMutableDictionaryRef,
-};
+use core_foundation::dictionary::{CFDictionary, CFDictionaryRef, CFMutableDictionaryRef};
 use core_foundation::number::CFNumber;
 use core_foundation::string::{CFString, CFStringRef};
 use mach2::kern_return::{KERN_SUCCESS, kern_return_t};
 use mach2::port::{MACH_PORT_NULL, mach_port_t};
 
+use super::ioreport::{Subscription, channels, channels_in_group};
+
 /// Reads the GPU's load, clock speed and power. Between Samples it keeps the
 /// counters of the previous one, since each value is a change since then.
 pub(super) struct GpuReader {
-    counters: Result<Counters, Unavailable>,
+    counters: Result<Subscription, Unavailable>,
     /// The clock speed of each working performance state in MHz, slowest
     /// first, or why it is unknown.
     frequencies: Result<Vec<f64>, Unavailable>,
@@ -46,17 +45,10 @@ pub(super) struct GpuReader {
 // sample.
 unsafe impl Send for GpuReader {}
 
-/// A subscription to the GPU's IOReport channels.
-struct Counters {
-    subscription: CFType,
-    /// The channels the subscription delivers.
-    channels: CFType,
-}
-
 impl GpuReader {
     pub(super) fn new() -> Self {
         Self {
-            counters: Counters::subscribe(),
+            counters: subscribe(),
             frequencies: gpu_frequencies(),
             previous: None,
         }
@@ -89,131 +81,28 @@ impl GpuReader {
     }
 }
 
-impl Counters {
-    fn subscribe() -> Result<Self, Unavailable> {
-        let mut found = [
-            ("Energy Model", None),
-            ("GPU Stats", Some("GPU Performance States")),
-        ]
-        .into_iter()
-        .filter_map(|(group, subgroup)| channels_in_group(group, subgroup));
-        let Some(all) = found.next() else {
-            return Err(Unavailable::NotReported);
-        };
-        // SAFETY: both are channel dictionaries from IOReport.
-        unsafe {
-            for more in found {
-                IOReportMergeChannels(
-                    all.as_concrete_TypeRef().cast_mut(),
-                    more.as_concrete_TypeRef(),
-                    null(),
-                );
-            }
-        }
-        // Keep only the channels ChiBeChi reads, so a Sample asks no other
-        // driver (on an M6 the energy group also has 5 PCIe channels).
-        let kept: Vec<CFType> = channels(&all)
-            .into_iter()
-            .filter(|&channel| Channel::of(channel).is_some())
-            // SAFETY: each is a channel dictionary that `all` holds.
-            .map(|channel| unsafe { CFType::wrap_under_get_rule(channel.cast()) })
-            .collect();
-        if kept.is_empty() {
-            return Err(Unavailable::NotReported);
-        }
-        // SAFETY: each call gets valid CF objects, or null where the API
-        // takes null. Every object a Create call returns is wrapped under the
-        // Create rule, so it is released once.
-        unsafe {
-            let desired =
-                CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, all.as_concrete_TypeRef());
-            if desired.is_null() {
-                return Err(Unavailable::MacOsError("IOReport gave no channels".into()));
-            }
-            let mut desired: CFMutableDictionary<CFString, CFType> =
-                CFMutableDictionary::wrap_under_create_rule(desired);
-            desired.set(
-                CFString::from_static_string(CHANNELS_KEY),
-                CFArray::from_CFTypes(&kept).into_CFType(),
-            );
-            let mut subscribed: CFMutableDictionaryRef = null_mut();
-            let subscription = IOReportCreateSubscription(
-                null(),
-                desired.as_concrete_TypeRef(),
-                &mut subscribed,
-                0,
-                null(),
-            );
-            if subscription.is_null() || subscribed.is_null() {
-                return Err(Unavailable::MacOsError(
-                    "IOReport refused the subscription".into(),
-                ));
-            }
-            Ok(Self {
-                subscription: CFType::wrap_under_create_rule(subscription),
-                // Retained here, so it lives as long as the subscription.
-                channels: CFType::wrap_under_get_rule(subscribed.cast()),
-            })
-        }
-    }
-
-    /// The counters now, or `None` when IOReport gives none.
-    fn read(&self) -> Option<CFDictionary<CFString, CFType>> {
-        // SAFETY: the subscription and its channels are the pair that
-        // IOReportCreateSubscription returned.
-        let samples = unsafe {
-            IOReportCreateSamples(
-                self.subscription.as_CFTypeRef(),
-                self.channels.as_CFTypeRef().cast_mut().cast(),
-                null(),
-            )
-        };
-        // SAFETY: IOReportCreateSamples follows the Create rule.
-        (!samples.is_null()).then(|| unsafe { CFDictionary::wrap_under_create_rule(samples) })
-    }
-}
-
-/// The IOReport channels of `group`, or of only its `subgroup`, or `None`
-/// when this Mac has none.
-fn channels_in_group(
-    group: &'static str,
-    subgroup: Option<&'static str>,
-) -> Option<CFDictionary<CFString, CFType>> {
-    let group = CFString::from_static_string(group);
-    let subgroup = subgroup.map(CFString::from_static_string);
-    // SAFETY: both names are CFStrings or null, and the result follows the
-    // Copy rule.
+/// Subscribes to the GPU's IOReport channels: only those ChiBeChi reads.
+fn subscribe() -> Result<Subscription, Unavailable> {
+    let mut found = [
+        ("Energy Model", None),
+        ("GPU Stats", Some("GPU Performance States")),
+    ]
+    .into_iter()
+    .filter_map(|(group, subgroup)| channels_in_group(group, subgroup));
+    let Some(all) = found.next() else {
+        return Err(Unavailable::NotReported);
+    };
+    // SAFETY: both are channel dictionaries from IOReport.
     unsafe {
-        let channels = IOReportCopyChannelsInGroup(
-            group.as_concrete_TypeRef(),
-            subgroup
-                .as_ref()
-                .map_or(null(), TCFType::as_concrete_TypeRef),
-            0,
-            0,
-            0,
-        );
-        (!channels.is_null()).then(|| CFDictionary::wrap_under_create_rule(channels))
+        for more in found {
+            IOReportMergeChannels(
+                all.as_concrete_TypeRef().cast_mut(),
+                more.as_concrete_TypeRef(),
+                null(),
+            );
+        }
     }
-}
-
-/// The key of the channel list in IOReport's channel and sample dictionaries.
-const CHANNELS_KEY: &str = "IOReportChannels";
-
-/// The channel dictionaries in an IOReport channel or sample dictionary,
-/// valid while it lives.
-fn channels(dictionary: &CFDictionary<CFString, CFType>) -> Vec<CFDictionaryRef> {
-    dictionary
-        .find(CFString::from_static_string(CHANNELS_KEY))
-        .and_then(|channels| channels.downcast::<CFArray>())
-        .map(|channels| {
-            channels
-                .get_all_values()
-                .into_iter()
-                .map(|channel| channel.cast())
-                .collect()
-        })
-        .unwrap_or_default()
+    Subscription::new(&all, |channel| Channel::of(channel).is_some())
 }
 
 /// An IOReport channel ChiBeChi reads.
@@ -744,13 +633,6 @@ unsafe extern "C" {
 
 #[link(name = "IOReport", kind = "dylib")]
 unsafe extern "C" {
-    fn IOReportCopyChannelsInGroup(
-        group: CFStringRef,
-        subgroup: CFStringRef,
-        a: u64,
-        b: u64,
-        c: u64,
-    ) -> CFDictionaryRef;
     /// Adds the channels of `more` to `channels`. Declared the same as in
     /// `cpu/ioreport.rs`, so the two extern blocks agree.
     fn IOReportMergeChannels(
@@ -758,18 +640,6 @@ unsafe extern "C" {
         more: CFDictionaryRef,
         options: CFTypeRef,
     );
-    fn IOReportCreateSubscription(
-        allocator: *const c_void,
-        desired: CFMutableDictionaryRef,
-        subscribed: *mut CFMutableDictionaryRef,
-        channel_id: u64,
-        options: CFTypeRef,
-    ) -> CFTypeRef;
-    fn IOReportCreateSamples(
-        subscription: CFTypeRef,
-        channels: CFMutableDictionaryRef,
-        options: CFTypeRef,
-    ) -> CFDictionaryRef;
     fn IOReportCreateSamplesDelta(
         previous: CFDictionaryRef,
         current: CFDictionaryRef,

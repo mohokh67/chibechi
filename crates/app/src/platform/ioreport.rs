@@ -1,5 +1,6 @@
-//! Reads the memory's energy counters from IOReport, a private macOS
-//! interface that works without root, and turns them into power in watts.
+//! IOReport, a private macOS interface that works without root: subscribing
+//! to the channels a reader needs, and the memory's energy counters turned
+//! into power in watts.
 //!
 //! Which counters macOS gives depends on the Mac and the macOS version. A Mac
 //! with no memory counter reads as not reported. The CPU and GPU energy
@@ -22,11 +23,126 @@ use core_foundation::string::{CFString, CFStringRef};
 /// The key of the channel list in IOReport's channel and sample dictionaries.
 const CHANNELS_KEY: &str = "IOReportChannels";
 
-/// A subscription to the memory's energy counters.
-pub struct MemoryEnergy {
+/// A subscription to some IOReport channels.
+pub(super) struct Subscription {
     subscription: CFType,
     /// The channels the subscription delivers.
     channels: CFType,
+}
+
+impl Subscription {
+    /// Subscribes to the channels of `all` that `keep` accepts, and to no
+    /// other: each channel a Sample reads asks its driver, so one that no
+    /// page shows only costs time (on an M6 the "Energy Model" group also
+    /// has 5 PCIe channels). `NotReported` when `keep` accepts none.
+    pub(super) fn new(
+        all: &CFDictionary<CFString, CFType>,
+        keep: impl Fn(CFDictionaryRef) -> bool,
+    ) -> Result<Self, Unavailable> {
+        let kept: Vec<CFType> = channels(all)
+            .into_iter()
+            .filter(|&channel| keep(channel))
+            // SAFETY: each is a channel dictionary that `all` holds.
+            .map(|channel| unsafe { CFType::wrap_under_get_rule(channel.cast()) })
+            .collect();
+        if kept.is_empty() {
+            return Err(Unavailable::NotReported);
+        }
+        // SAFETY: each call gets valid CF objects, or null where the API
+        // takes null. Every object a Create call returns is wrapped under the
+        // Create rule, so it is released once.
+        unsafe {
+            let desired =
+                CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, all.as_concrete_TypeRef());
+            if desired.is_null() {
+                return Err(Unavailable::MacOsError("IOReport gave no channels".into()));
+            }
+            let mut desired: CFMutableDictionary<CFString, CFType> =
+                CFMutableDictionary::wrap_under_create_rule(desired);
+            desired.set(
+                CFString::from_static_string(CHANNELS_KEY),
+                CFArray::from_CFTypes(&kept).into_CFType(),
+            );
+            let mut subscribed: CFMutableDictionaryRef = null_mut();
+            let subscription = IOReportCreateSubscription(
+                null(),
+                desired.as_concrete_TypeRef(),
+                &mut subscribed,
+                0,
+                null(),
+            );
+            if subscription.is_null() || subscribed.is_null() {
+                return Err(Unavailable::MacOsError(
+                    "IOReport refused the subscription".into(),
+                ));
+            }
+            Ok(Self {
+                subscription: CFType::wrap_under_create_rule(subscription),
+                // Retained here, so it lives as long as the subscription.
+                channels: CFType::wrap_under_get_rule(subscribed.cast()),
+            })
+        }
+    }
+
+    /// The counters now, or `None` when IOReport gives none.
+    pub(super) fn read(&self) -> Option<CFDictionary<CFString, CFType>> {
+        // SAFETY: the subscription and its channels are the pair that
+        // IOReportCreateSubscription returned.
+        let samples = unsafe {
+            IOReportCreateSamples(
+                self.subscription.as_CFTypeRef(),
+                self.channels.as_CFTypeRef().cast_mut().cast(),
+                null(),
+            )
+        };
+        // SAFETY: IOReportCreateSamples follows the Create rule.
+        (!samples.is_null()).then(|| unsafe { CFDictionary::wrap_under_create_rule(samples) })
+    }
+}
+
+/// The IOReport channels of `group`, or of only its `subgroup`, or `None`
+/// when this Mac has none.
+pub(super) fn channels_in_group(
+    group: &'static str,
+    subgroup: Option<&'static str>,
+) -> Option<CFDictionary<CFString, CFType>> {
+    let group = CFString::from_static_string(group);
+    let subgroup = subgroup.map(CFString::from_static_string);
+    // SAFETY: both names are CFStrings or null, and the result follows the
+    // Copy rule.
+    unsafe {
+        let channels = IOReportCopyChannelsInGroup(
+            group.as_concrete_TypeRef(),
+            subgroup
+                .as_ref()
+                .map_or(null(), TCFType::as_concrete_TypeRef),
+            0,
+            0,
+            0,
+        );
+        (!channels.is_null()).then(|| CFDictionary::wrap_under_create_rule(channels))
+    }
+}
+
+/// The channel dictionaries in an IOReport channel or sample dictionary,
+/// valid while it lives.
+pub(super) fn channels(dictionary: &CFDictionary<CFString, CFType>) -> Vec<CFDictionaryRef> {
+    dictionary
+        .find(CFString::from_static_string(CHANNELS_KEY))
+        .and_then(|channels| channels.downcast::<CFArray>())
+        .map(|channels| {
+            channels
+                .get_all_values()
+                .into_iter()
+                .map(|channel| channel.cast())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The memory's energy counters.
+pub struct MemoryEnergy {
+    subscription: Subscription,
     /// The counters at the previous reading, and when it was.
     previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
 }
@@ -44,74 +160,25 @@ impl MemoryEnergy {
     /// five PCIe channels of other drivers, which made the group cost about
     /// 2 ms of CPU per Sample.
     pub fn new() -> Option<Self> {
-        let group = CFString::from_static_string("Energy Model");
-        // SAFETY: each call gets valid CF objects or null where the API takes
-        // null. Every object returned by a Create or Copy call is wrapped
-        // under the Create rule, so it is released once.
-        unsafe {
-            let all = IOReportCopyChannelsInGroup(group.as_concrete_TypeRef(), null(), 0, 0, 0);
-            if all.is_null() {
-                return None;
-            }
-            let all: CFDictionary<CFString, CFType> = CFDictionary::wrap_under_create_rule(all);
-            let kept: Vec<CFType> = channels(&all)
-                .into_iter()
-                .filter(|&channel| is_memory(&string(IOReportChannelGetChannelName(channel))))
-                .map(|channel| CFType::wrap_under_get_rule(channel.cast()))
-                .collect();
-            if kept.is_empty() {
-                return None;
-            }
-            let desired =
-                CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, all.as_concrete_TypeRef());
-            if desired.is_null() {
-                return None;
-            }
-            let mut desired: CFMutableDictionary<CFString, CFType> =
-                CFMutableDictionary::wrap_under_create_rule(desired);
-            desired.set(
-                CFString::from_static_string(CHANNELS_KEY),
-                CFArray::from_CFTypes(&kept).into_CFType(),
-            );
-            let mut subscribed: CFMutableDictionaryRef = null_mut();
-            let subscription = IOReportCreateSubscription(
-                null(),
-                desired.as_concrete_TypeRef(),
-                &mut subscribed,
-                0,
-                null(),
-            );
-            if subscription.is_null() || subscribed.is_null() {
-                return None;
-            }
-            Some(Self {
-                subscription: CFType::wrap_under_create_rule(subscription),
-                // Retained here, so it lives as long as the subscription.
-                channels: CFType::wrap_under_get_rule(subscribed.cast()),
-                previous: None,
-            })
-        }
+        let all = channels_in_group("Energy Model", None)?;
+        let subscription = Subscription::new(&all, |channel| {
+            // SAFETY: a channel dictionary; the name follows the Get rule.
+            is_memory(&string(unsafe { IOReportChannelGetChannelName(channel) }))
+        })
+        .ok()?;
+        Some(Self {
+            subscription,
+            previous: None,
+        })
     }
 
     /// The memory's average power since the previous reading.
     pub fn read(&mut self) -> Value<f64> {
         let now = Instant::now();
-        // SAFETY: the subscription and its channels are the pair that
-        // IOReportCreateSubscription returned.
-        let current = unsafe {
-            IOReportCreateSamples(
-                self.subscription.as_CFTypeRef(),
-                self.channels.as_CFTypeRef().cast_mut().cast(),
-                null(),
-            )
-        };
-        if current.is_null() {
+        let Some(current) = self.subscription.read() else {
             self.previous = None;
             return Value::Unavailable(Unavailable::MacOsError("IOReport gave no Sample".into()));
-        }
-        // SAFETY: IOReportCreateSamples follows the Create rule.
-        let current = unsafe { CFDictionary::wrap_under_create_rule(current) };
-
+        };
         let Some((previous, then)) = self.previous.replace((current.clone(), now)) else {
             // The counters only count up, so power needs two readings.
             return energy(&current).map_or(Value::Unavailable(Unavailable::NotReported), |_| {
@@ -171,22 +238,6 @@ fn energy(samples: &CFDictionary<CFString, CFType>) -> Option<f64> {
         }
     }
     joules
-}
-
-/// The channel dictionaries in an IOReport channel or sample dictionary,
-/// valid while it lives.
-fn channels(dictionary: &CFDictionary<CFString, CFType>) -> Vec<CFDictionaryRef> {
-    dictionary
-        .find(CFString::from_static_string(CHANNELS_KEY))
-        .and_then(|channels| channels.downcast::<CFArray>())
-        .map(|channels| {
-            channels
-                .get_all_values()
-                .into_iter()
-                .map(|channel| channel.cast())
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn string(string: CFStringRef) -> String {

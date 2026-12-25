@@ -119,7 +119,7 @@ fn timed<T>(part: &'static str, spent: &mut Spent<'_>, read: impl FnOnce() -> T)
 }
 
 /// The CPU time this thread has used so far, user and system together.
-fn thread_cpu_time() -> Duration {
+pub fn thread_cpu_time() -> Duration {
     let mut time = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

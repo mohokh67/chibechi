@@ -13,7 +13,7 @@ use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chibechi::platform::MacPlatform;
+use chibechi::platform::{MacPlatform, thread_cpu_time};
 use chibechi_core::{
     ActionError, ActionTarget, HISTORY_SIZE_CAP, History, Monitor, Platform, ProcessAction, Sample,
     TimeRange, UpdateRate,
@@ -150,17 +150,6 @@ fn main() {
         "Process: {process_spent:?} of CPU time in {elapsed:.1?}: {:.3}% CPU",
         process_spent.as_secs_f64() / elapsed.as_secs_f64() * 100.0
     );
-}
-
-/// The CPU time this thread has used so far, user and system together.
-fn thread_cpu_time() -> Duration {
-    let mut time = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: `time` is a valid `timespec` to fill in.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
-    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 /// The CPU time this process has used so far, every thread.
