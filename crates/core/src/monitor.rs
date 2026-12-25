@@ -5,6 +5,7 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
+use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
 use crate::wifi::WiFiState;
 use crate::{
@@ -119,6 +120,8 @@ pub struct Monitor<P> {
     /// The Processes of the newest Sample. Older Samples drop theirs: no
     /// query reads them, and a minute of every Process would take megabytes.
     processes: Value<Vec<Process>>,
+    /// What the Diagnosis checks keep of the last 10 minutes of Samples.
+    recent: Recent,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
     /// What the network moved since the first Sample.
@@ -136,6 +139,7 @@ impl<P: Platform> Monitor<P> {
             history_error: None,
             live: VecDeque::new(),
             processes: Value::Unavailable(Unavailable::NeedsEarlierSample),
+            recent: Recent::default(),
             last_action: None,
             network_totals: NetworkTotals::default(),
             wifi: WiFiState::default(),
@@ -156,6 +160,7 @@ impl<P: Platform> Monitor<P> {
         if let Some(history) = &mut self.history {
             self.history_error = history.record(&newest).err();
         }
+        self.recent.record(&newest);
         self.processes = std::mem::take(&mut newest.processes);
         self.network_totals.add(&newest.network);
         self.wifi.take(&mut newest.network, &mut self.platform);
@@ -257,9 +262,22 @@ impl<P: Platform> Monitor<P> {
         &self.platform
     }
 
+    /// The newest Sample with its Processes, as the Platform took it, for
+    /// record mode to save.
+    pub fn newest_sample(&self) -> Option<Sample> {
+        let mut sample = self.live.back()?.clone();
+        sample.processes = self.processes.clone();
+        Some(sample)
+    }
+
     /// The newest Sample, if any.
     pub(crate) fn newest(&self) -> Option<&Sample> {
         self.live.back()
+    }
+
+    /// What the Diagnosis checks keep of the last 10 minutes of Samples.
+    pub(crate) fn recent(&self) -> &Recent {
+        &self.recent
     }
 
     /// One metric over `range`, oldest point first.

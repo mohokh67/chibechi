@@ -1,4 +1,5 @@
 mod cpu_page;
+mod diagnosis_page;
 mod disk_page;
 mod gpu_page;
 mod helper_menu;
@@ -10,6 +11,7 @@ mod open_at_login;
 mod palette;
 mod process_actions;
 mod processes_page;
+mod recorder;
 mod sampler;
 mod sensors_page;
 mod settings;

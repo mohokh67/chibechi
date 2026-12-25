@@ -11,6 +11,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::diagnosis_page::DiagnosisPage;
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::time_range::{self, TimeRangeView};
@@ -22,6 +23,7 @@ use crate::{
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Diagnosis,
     Cpu,
     Memory,
     Gpu,
@@ -32,7 +34,8 @@ enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 7] = [
+    const ALL: [Page; 8] = [
+        Page::Diagnosis,
         Page::Cpu,
         Page::Memory,
         Page::Gpu,
@@ -44,6 +47,7 @@ impl Page {
 
     fn name(self) -> &'static str {
         match self {
+            Page::Diagnosis => "Diagnosis",
             Page::Cpu => "CPU",
             Page::Memory => "Memory",
             Page::Gpu => "GPU",
@@ -56,12 +60,18 @@ impl Page {
 
     /// Whether the page shows only live data, whatever time range is
     /// picked. The toolbar then says "Live only". Ports will be one: it is
-    /// never saved to History. History does not save the Memory, GPU, Disk,
-    /// Network or Sensors metrics yet.
+    /// never saved to History. Diagnosis looks at the last 10 minutes only,
+    /// and History does not save the Memory, GPU, Disk, Network or Sensors
+    /// metrics yet.
     fn live_only(self) -> bool {
         match self {
             Page::Cpu | Page::Processes => false,
-            Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => true,
+            Page::Diagnosis
+            | Page::Memory
+            | Page::Gpu
+            | Page::Disk
+            | Page::Network
+            | Page::Sensors => true,
         }
     }
 }
@@ -71,9 +81,10 @@ impl Page {
 pub struct MainWindow {
     page: Page,
     time: TimeRangeView,
+    diagnosis_page: Entity<DiagnosisPage>,
     processes_page: Entity<ProcessesPage>,
     _sample_taken: Subscription,
-    _run_actions: Subscription,
+    _run_actions: [Subscription; 2],
     _version_check_changed: Subscription,
 }
 
@@ -113,11 +124,18 @@ pub fn open(cx: &mut App) {
 
 impl MainWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let diagnosis_page = cx.new(|_| DiagnosisPage::new());
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
-        let run_actions = cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
-            let report = run_action(request, cx);
-            page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
-        });
+        let run_actions = [
+            cx.subscribe(&diagnosis_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+            cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
+                let report = run_action(request, cx);
+                page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
+            }),
+        ];
         let this = cx.weak_entity();
         let on_pick = Rc::new(move |moment: Timestamp, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.pick_moment(moment, cx))
@@ -126,6 +144,7 @@ impl MainWindow {
         let mut main_window = Self {
             page: Page::Cpu,
             time: TimeRangeView::new(on_pick),
+            diagnosis_page,
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
@@ -142,24 +161,42 @@ impl MainWindow {
         // read History again once a minute.
         let range_changed = self.time.needs_redraw();
         if range_changed || self.page.live_only() {
-            if self.page == Page::Processes {
-                self.show_processes(cx);
-            }
+            self.fill_page(cx);
             cx.notify();
         }
     }
 
     fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
         self.time.set_range(range);
-        if self.page == Page::Processes {
-            self.show_processes(cx);
-        }
+        self.fill_page(cx);
         cx.notify();
     }
 
     fn pick_moment(&mut self, moment: Timestamp, cx: &mut Context<Self>) {
         self.time.pick(moment);
         cx.notify();
+    }
+
+    /// Fills the page on show, for the pages that keep their own copy of
+    /// what they show.
+    fn fill_page(&mut self, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Diagnosis => self.show_diagnosis(cx),
+            Page::Processes => self.show_processes(cx),
+            Page::Cpu | Page::Memory | Page::Gpu | Page::Disk | Page::Network | Page::Sensors => {}
+        }
+    }
+
+    /// Fills the Diagnosis page with the newest Diagnosis and the newest
+    /// Process Action's result. The checks run only while the page is on
+    /// show.
+    fn show_diagnosis(&mut self, cx: &mut Context<Self>) {
+        let monitor = sampler::monitor(cx);
+        let monitor = monitor.lock();
+        self.diagnosis_page.update(cx, |page, cx| {
+            page.show(monitor.diagnosis(), monitor.diagnosis_covers(), cx);
+            page.show_last_action(monitor.last_action(), cx);
+        });
     }
 
     /// Fills the Processes page with the newest Sample's Processes, or with
@@ -203,15 +240,15 @@ impl Render for MainWindow {
                     sampler::monitor(cx)
                         .lock()
                         .watch_wifi(page == Page::Network);
-                    if page == Page::Processes {
-                        this.show_processes(cx);
-                    }
+                    // Fill the page now, as after a Sample.
+                    this.fill_page(cx);
                     cx.notify();
                 }))
         }));
         let interval = settings::get(cx).update_rate.interval();
         let body =
             match self.page {
+                Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
                 Page::Cpu => cpu_page::render(&sampler::monitor(cx).lock(), &mut self.time, cx)
                     .into_any_element(),
                 Page::Memory => memory_page::render(&sampler::monitor(cx).lock(), interval, cx)

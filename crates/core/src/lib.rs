@@ -5,6 +5,7 @@
 mod action;
 mod app;
 mod cpu;
+mod diagnosis;
 mod disk;
 mod gpu;
 mod history;
@@ -31,6 +32,7 @@ pub use app::{App, Subject, apps};
 pub use cpu::{
     CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
+pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep};
 pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError};
