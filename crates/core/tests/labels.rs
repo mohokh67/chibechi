@@ -98,6 +98,7 @@ fn sample(processes: Vec<Process>) -> Sample {
         network: Default::default(),
         sensors: Default::default(),
         battery: Default::default(),
+        thermal_state: Default::default(),
     }
 }
 

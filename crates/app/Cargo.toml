@@ -21,7 +21,7 @@ libc = "0.2"
 mach2 = "0.6"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSString"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSError", "NSProcessInfo", "NSString"] }
 objc2-service-management = { version = "0.3", default-features = false, features = ["std", "SMAppService", "objc2", "objc2-foundation"] }
 # For the version check only. native-tls uses macOS's own TLS and trusted
 # certificates, so the build needs no extra crypto library.

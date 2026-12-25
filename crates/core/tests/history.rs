@@ -71,6 +71,7 @@ fn sample(seconds: u64, total_cpu: Value<f64>, processes: Vec<Process>) -> Sampl
         network: Network::default(),
         sensors: Default::default(),
         battery: Default::default(),
+        thermal_state: Value::default(),
     }
 }
 
