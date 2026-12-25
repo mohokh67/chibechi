@@ -213,7 +213,8 @@ impl MainWindow {
     /// page's reads.
     fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        self.process_detail.update(cx, |detail, cx| detail.close(cx));
+        self.process_detail
+            .update(cx, |detail, cx| detail.close(cx));
         // Wi-Fi details cost CPU time to read, so only the Network page
         // reads them.
         sampler::monitor(cx)
