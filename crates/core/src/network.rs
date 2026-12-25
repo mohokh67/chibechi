@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Levels, Metric, Monitor, Platform, Point, QueryError, TimeRange, Unavailable, Unit, Value,
+    Levels, Metric, Monitor, Platform, Point, QueryError, TimeRange, Unavailable, Unit, Value, WiFi,
 };
 
 /// The network at the moment of a Sample.
@@ -18,6 +18,12 @@ pub struct Network {
     /// macOS lists them. Loopback, which carries data between Processes
     /// inside this Mac, is left out.
     pub interfaces: Value<Vec<NetworkInterface>>,
+    /// The Wi-Fi network the Mac uses, `None` when Wi-Fi is not in use.
+    /// Read only while the Network page watches it
+    /// ([`Monitor::watch_wifi`]). A Sample file never holds it, because its
+    /// IP addresses and network name are personal data.
+    #[serde(skip)]
+    pub wifi: Value<Option<WiFi>>,
 }
 
 /// One Network Interface and its traffic.

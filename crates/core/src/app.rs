@@ -47,6 +47,20 @@ impl App {
         Value::Available(total)
     }
 
+    /// Whether every Process of the App has a label, such as "System
+    /// Process". One known No makes it No; otherwise an unknown label makes
+    /// it unknown, because that Process could be either.
+    pub(crate) fn all(&self, label: impl Fn(&Process) -> Value<bool>) -> Value<bool> {
+        combine_labels(self.processes.iter().map(label), false)
+    }
+
+    /// Whether any Process of the App has a label, such as "Protected
+    /// Process". One known Yes makes it Yes; otherwise an unknown label makes
+    /// it unknown, because that Process could be either.
+    pub(crate) fn any(&self, label: impl Fn(&Process) -> Value<bool>) -> Value<bool> {
+        combine_labels(self.processes.iter().map(label), true)
+    }
+
     /// The user accounts its Processes run as, A to Z, such as "alice, root".
     pub(crate) fn users(&self) -> String {
         let mut users: Vec<&str> = self
@@ -58,6 +72,22 @@ impl App {
         users.dedup();
         users.join(", ")
     }
+}
+
+/// `deciding` as soon as one of `labels` is known to be `deciding`, else
+/// the first reason a label is unknown, else the opposite of `deciding`.
+fn combine_labels(labels: impl Iterator<Item = Value<bool>>, deciding: bool) -> Value<bool> {
+    let mut unknown = None;
+    for label in labels {
+        match label {
+            Value::Available(label) if label == deciding => return Value::Available(deciding),
+            Value::Available(_) => {}
+            Value::Unavailable(reason) => {
+                unknown.get_or_insert(reason);
+            }
+        }
+    }
+    unknown.map_or(Value::Available(!deciding), Value::Unavailable)
 }
 
 /// One App or one Process: what a row of the Process table shows, and what a

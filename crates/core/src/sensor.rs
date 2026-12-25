@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::gpu::GPU_POWER;
 use crate::{
     Levels, Metric, Monitor, Platform, Point, QueryError, TimeRange, Unavailable, Unit, Value,
 };
@@ -308,17 +309,6 @@ const CPU_POWER: Metric = Metric {
     explanation: "The more work the CPU does, the more power it uses and the warmer the Mac \
         gets. On a laptop, more power also empties the battery faster. A resting CPU uses \
         well under 1 W. Heavy work can take 15 W or more.",
-    unit: Unit::Watts { full_scale: 40 },
-    levels: Some(CHIP_POWER_LEVELS),
-};
-
-/// Power the GPU draws.
-const GPU_POWER: Metric = Metric {
-    name: "GPU power",
-    summary: "How much electrical power the GPU uses right now, in watts.",
-    explanation: "The GPU uses more power when it draws games, edits video or runs machine \
-        learning. More power makes the Mac warmer and, on a laptop, empties the battery \
-        faster. A resting GPU uses well under 1 W. Heavy work can take 15 W or more.",
     unit: Unit::Watts { full_scale: 40 },
     levels: Some(CHIP_POWER_LEVELS),
 };

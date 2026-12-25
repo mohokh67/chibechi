@@ -71,6 +71,7 @@ fn sample(seconds: u64, total_cpu: Value<f64>, processes: Vec<Process>) -> Sampl
         network: Network::default(),
         sensors: Default::default(),
         battery: Default::default(),
+        thermal_state: Value::default(),
     }
 }
 
@@ -79,14 +80,16 @@ fn cpu(percent: f64) -> Value<f64> {
 }
 
 /// A Process of the current user, with every value History keeps measured.
-/// History keeps no PID version, parent, responsible PID, start time, GPU use,
-/// disk use or Suspended state, so those are left unrecorded.
+/// History keeps no PID version, labels, parent, responsible PID, start time,
+/// GPU use, disk use or Suspended state, so those are left unrecorded.
 fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
     Process {
         pid,
         pid_version: Value::default(),
         name: format!("process-{pid}"),
         user: "alice".into(),
+        protected: Value::default(),
+        volume: Value::default(),
         path: Value::Available(format!(
             "/Applications/Process {pid}.app/Contents/MacOS/p{pid}"
         )),
@@ -114,6 +117,8 @@ fn protected_process(pid: u32) -> Process {
         pid_version: Value::default(),
         name: format!("daemon-{pid}"),
         user: "root".into(),
+        protected: Value::default(),
+        volume: Value::default(),
         path: Value::Available(format!("/usr/libexec/daemon-{pid}")),
         suspended: Value::default(),
         parent_pid: Value::default(),
@@ -679,6 +684,7 @@ fn mac_sample(seconds: u64, change: impl FnOnce(&mut Sample)) -> Sample {
             download_bytes_per_second: Value::Available(20_000.0),
             upload_bytes_per_second: Value::Available(5_000.0),
         }]),
+        ..Default::default()
     };
     sample.sensors.chip_temperature = Value::Available(45.0);
     sample.sensors.system_power = Value::Available(6.5);

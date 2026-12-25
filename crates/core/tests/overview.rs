@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     FakePlatform, InterfaceKind, MemoryPressure, Monitor, Network, NetworkInterface, Process,
-    Sample, Tile, Timestamp, Unavailable, Value, read_sample_file,
+    ProgramVolume, Sample, Tile, Timestamp, Unavailable, Value, read_sample_file,
 };
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -63,6 +63,7 @@ fn wifi(download: f64, upload: f64) -> Network {
             download_bytes_per_second: Value::Available(download),
             upload_bytes_per_second: Value::Available(upload),
         }]),
+        ..Default::default()
     }
 }
 
@@ -74,6 +75,8 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),

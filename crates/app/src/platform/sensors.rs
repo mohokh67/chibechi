@@ -1,6 +1,5 @@
 //! Reads every Sensor without root: temperatures, fan speeds and whole-Mac
-//! power from the SMC, and memory power from IOReport. CPU and GPU power come
-//! from the CPU and GPU readers; `MacPlatform` puts them in.
+//! power from the SMC, and CPU, GPU and memory power from IOReport.
 //!
 //! Apple does not document the SMC keys. ChiBeChi uses the key families that
 //! open-source tools such as macmon and Stats use on Apple Silicon: `Tp` for
@@ -9,15 +8,15 @@
 
 use chibechi_core::{Sensors, Unavailable, Value};
 
-use super::ioreport::MemoryEnergy;
+use super::ioreport::{ChipPower, EnergyCounters};
 use super::smc::{Key, Smc};
 
-/// Reads every Sensor this Mac reports, except CPU and GPU power.
+/// Reads every Sensor this Mac reports.
 pub struct SensorReader {
     /// The SMC and the keys found on it, or why there is none.
     smc: Result<SmcSensors, Unavailable>,
-    /// The memory's energy counters, if macOS gives any.
-    memory_energy: Option<MemoryEnergy>,
+    /// The chip's energy counters, if macOS gives any.
+    energy: Option<EnergyCounters>,
 }
 
 impl SensorReader {
@@ -28,16 +27,20 @@ impl SensorReader {
                 Some(Err(error)) => Err(Unavailable::MacOsError(error)),
                 Some(Ok(smc)) => Ok(SmcSensors::find(smc)),
             },
-            memory_energy: MemoryEnergy::new(),
+            energy: EnergyCounters::new(),
         }
     }
 
-    /// Reads every Sensor now, except CPU and GPU power.
+    /// Reads every Sensor now.
     pub fn read(&mut self) -> Sensors {
-        let memory_power = self.memory_energy.as_mut().map_or(
-            Value::Unavailable(Unavailable::NotReported),
-            MemoryEnergy::read,
-        );
+        let ChipPower { cpu, gpu, memory } = match &mut self.energy {
+            Some(energy) => energy.read(),
+            None => ChipPower {
+                cpu: Value::Unavailable(Unavailable::NotReported),
+                gpu: Value::Unavailable(Unavailable::NotReported),
+                memory: Value::Unavailable(Unavailable::NotReported),
+            },
+        };
         let smc = match &self.smc {
             Ok(smc) => smc.read(),
             Err(reason) => {
@@ -55,7 +58,9 @@ impl SensorReader {
             }
         };
         Sensors {
-            memory_power,
+            cpu_power: cpu,
+            gpu_power: gpu,
+            memory_power: memory,
             ..smc
         }
     }

@@ -5,6 +5,7 @@ mod battery;
 mod cpu;
 mod disk;
 mod gpu;
+pub mod helper;
 mod iokit;
 mod ioreport;
 mod memory;
@@ -12,12 +13,11 @@ mod network;
 mod processes;
 mod sensors;
 mod smc;
+mod thermal;
 
 use std::time::SystemTime;
 
-use chibechi_core::{
-    ActionError, ActionTarget, Platform, ProcessAction, Sample, Sensors, Timestamp,
-};
+use chibechi_core::{ActionError, ActionTarget, Platform, ProcessAction, Sample, Timestamp};
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
@@ -37,10 +37,10 @@ pub struct MacPlatform {
     cpu: CpuReader,
     gpu: GpuReader,
     disk: DiskReader,
+    sensors: SensorReader,
     processes: ProcessReader,
     memory: MemoryReader,
     network: NetworkReader,
-    sensors: SensorReader,
 }
 
 impl MacPlatform {
@@ -51,10 +51,10 @@ impl MacPlatform {
             cpu: CpuReader::new(),
             gpu: GpuReader::new(),
             disk: DiskReader::new(),
+            sensors: SensorReader::new(),
             processes: ProcessReader::new(),
             memory: MemoryReader::new(),
             network: NetworkReader::new(),
-            sensors: SensorReader::new(),
         }
     }
 }
@@ -74,26 +74,17 @@ impl Drop for MacPlatform {
 
 impl Platform for MacPlatform {
     fn sample(&mut self) -> Sample {
-        let timestamp = Timestamp::from(SystemTime::now());
-        let cpu = self.cpu.read(self.host);
-        let gpu = self.gpu.read();
-        // The CPU and GPU readers already subscribe to those energy
-        // counters, so the Sensors reuse their power.
-        let sensors = Sensors {
-            cpu_power: cpu.power_watts.clone(),
-            gpu_power: gpu.power_watts.clone(),
-            ..self.sensors.read()
-        };
         Sample {
-            timestamp,
-            cpu,
-            gpu,
+            timestamp: Timestamp::from(SystemTime::now()),
+            cpu: self.cpu.read(self.host),
+            gpu: self.gpu.read(),
             disk: self.disk.read(),
+            sensors: self.sensors.read(),
+            battery: battery::read(),
             processes: self.processes.read(),
             memory: self.memory.read(self.host),
             network: self.network.read(),
-            sensors,
-            battery: battery::read(),
+            thermal_state: thermal::read(),
         }
     }
 
@@ -107,5 +98,13 @@ impl Platform for MacPlatform {
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
         actions::quit_app(target)
+    }
+
+    fn watch_wifi(&mut self, watch: bool) {
+        self.network.watch_wifi(watch);
+    }
+
+    fn request_location_permission(&mut self) {
+        self.network.request_location_permission();
     }
 }

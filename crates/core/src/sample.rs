@@ -6,7 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, Sensors};
+use crate::{
+    Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors,
+    ThermalState,
+};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -27,6 +30,13 @@ pub struct Sample {
     /// Disk read and write speed, the space on each volume and SSD health.
     #[serde(default)]
     pub disk: Disk,
+    /// Temperatures, fan speeds and power draw.
+    #[serde(default)]
+    pub sensors: Sensors,
+    /// Battery details, or why there are none (for example, this Mac has no
+    /// battery).
+    #[serde(default)]
+    pub battery: Value<Battery>,
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
@@ -36,13 +46,9 @@ pub struct Sample {
     /// The traffic of each Network Interface.
     #[serde(default)]
     pub network: Network,
-    /// Temperatures, fan speeds and power draw.
+    /// How hot macOS says the Mac is.
     #[serde(default)]
-    pub sensors: Sensors,
-    /// Battery details, or why there are none (for example, this Mac has no
-    /// battery).
-    #[serde(default)]
-    pub battery: Value<Battery>,
+    pub thermal_state: Value<ThermalState>,
 }
 
 /// System-wide CPU metrics.
@@ -84,6 +90,13 @@ pub struct Process {
     pub name: String,
     /// The user account the Process runs as, such as "root".
     pub user: String,
+    /// Whether this is a Protected Process: it runs as a user other than the
+    /// one ChiBeChi runs as.
+    #[serde(default)]
+    pub protected: Value<bool>,
+    /// The kind of volume that holds the program file.
+    #[serde(default)]
+    pub volume: Value<ProgramVolume>,
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,
@@ -225,6 +238,9 @@ pub enum Unavailable {
     OnCharger,
     /// macOS has not finished estimating the value yet.
     Estimating,
+    /// macOS gives the value only to Apps that may use Location, such as
+    /// the Wi-Fi network name.
+    NeedsLocationPermission,
     /// History has no Sample for this time: ChiBeChi was not running, or the
     /// Mac was asleep.
     NoSample,
@@ -245,6 +261,7 @@ impl fmt::Display for Unavailable {
             Unavailable::NoCharger => f.write_str("no charger is connected"),
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
             Unavailable::Estimating => f.write_str("macOS is still estimating it"),
+            Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
             Unavailable::NoSample => f.write_str(
                 "no Sample saved for this time, ChiBeChi was not running or the Mac was asleep",
             ),

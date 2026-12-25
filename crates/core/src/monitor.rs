@@ -7,6 +7,7 @@ use std::time::Duration;
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
 use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
+use crate::wifi::WiFiState;
 use crate::{
     ActionError, History, HistoryError, Platform, Process, ProcessAction, Sample, Subject,
     Timestamp, Unavailable, Value,
@@ -108,7 +109,7 @@ pub struct Point {
 /// Takes Samples from the Platform, records them to History, and answers
 /// chart and Process queries.
 pub struct Monitor<P> {
-    platform: P,
+    pub(crate) platform: P,
     /// Where each Sample is recorded, if anywhere.
     history: Option<History>,
     /// Why the newest Sample could not be recorded to History, if it could not.
@@ -125,6 +126,8 @@ pub struct Monitor<P> {
     last_action: Option<ActionReport>,
     /// What the network moved since the first Sample.
     pub(crate) network_totals: NetworkTotals,
+    /// The Wi-Fi details of the newest Sample and the network-name section.
+    pub(crate) wifi: WiFiState,
 }
 
 impl<P: Platform> Monitor<P> {
@@ -139,6 +142,7 @@ impl<P: Platform> Monitor<P> {
             recent: Recent::default(),
             last_action: None,
             network_totals: NetworkTotals::default(),
+            wifi: WiFiState::default(),
         }
     }
 
@@ -165,6 +169,7 @@ impl<P: Platform> Monitor<P> {
         self.recent.record(&newest);
         self.processes = std::mem::take(&mut newest.processes);
         self.network_totals.add(&newest.network);
+        self.wifi.take(&mut newest.network, &mut self.platform);
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
         self.live

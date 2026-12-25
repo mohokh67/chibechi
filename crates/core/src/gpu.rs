@@ -96,8 +96,8 @@ const GPU_CLOCK_SPEED: Metric = Metric {
     }),
 };
 
-/// Power the GPU draws.
-const GPU_POWER: Metric = Metric {
+/// Power the GPU draws. The Sensors page shows it too.
+pub(crate) const GPU_POWER: Metric = Metric {
     name: "GPU power",
     summary: "How much electrical power the GPU uses right now, in watts.",
     explanation: "The GPU uses more power when it draws games, edits video or runs machine \

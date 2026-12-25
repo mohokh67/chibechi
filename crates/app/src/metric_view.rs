@@ -123,7 +123,7 @@ pub fn range_chart(
 }
 
 /// A card with `metric`'s name, current value and Level, and its legend, for
-/// a value shown without a chart.
+/// a value shown without a chart, such as a battery's cycle count.
 pub fn value_card(metric: &Metric, current: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
     card(metric, cx)
         .child(header(metric, current, None, cx))
@@ -285,15 +285,7 @@ fn header(
 /// The name, which shows the one-sentence summary on hover, and the "?"
 /// button.
 fn title(metric: &Metric) -> impl IntoElement {
-    h_flex()
-        .gap_1()
-        .child(
-            div()
-                .id("name")
-                .child(metric.name)
-                .tooltip(plain_words_tooltip(metric.summary)),
-        )
-        .child(help(metric))
+    explained_name(metric.name, metric.summary, metric.explanation)
 }
 
 /// A value and its Level, which show the one-sentence summary on hover.
@@ -325,21 +317,39 @@ pub fn plain_words_tooltip(
     move |window, cx| Tooltip::new(text.clone()).max_w(px(320.)).build(window, cx)
 }
 
+/// A metric's or field's `name`, which shows the one-sentence `summary` on
+/// hover, and the "?" button that opens the longer `explanation`.
+pub fn explained_name(
+    name: &'static str,
+    summary: &'static str,
+    explanation: &'static str,
+) -> impl IntoElement {
+    h_flex()
+        .gap_1()
+        .child(
+            div()
+                .id("name")
+                .child(name)
+                .tooltip(plain_words_tooltip(summary)),
+        )
+        .child(help(name, explanation))
+}
+
 /// The "?" button, which opens the long plain-words explanation.
-fn help(metric: &Metric) -> impl IntoElement {
+fn help(name: &'static str, explanation: &'static str) -> impl IntoElement {
     Popover::new("help")
         .trigger(
             Button::new("help-button")
                 .ghost()
                 .xsmall()
                 .label("?")
-                .accessibility_label(format!("What {} means", metric.name)),
+                .accessibility_label(format!("What {name} means")),
         )
         .w(px(360.))
         .gap_2()
         .text_sm()
-        .child(div().font_semibold().child(metric.name))
-        .child(metric.explanation)
+        .child(div().font_semibold().child(name))
+        .child(explanation)
 }
 
 fn level_chip(name: &'static str, level: Level) -> impl IntoElement {

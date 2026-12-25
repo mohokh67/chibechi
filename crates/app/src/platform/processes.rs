@@ -6,26 +6,30 @@
 //! executable path and GPU use for every Process; resource usage, task info
 //! (CPU time, memory, disk I/O, threads), the responsible Process and the
 //! start time only for the user's own Processes. For a Process of another
-//! user those calls fail with EPERM, which ChiBeChi reports as "needs the
-//! Helper" (ADR 0002).
+//! user those calls fail with EPERM, so ChiBeChi asks the Helper, which reads
+//! usage as root. A value the Helper does not give (such as disk I/O, the
+//! responsible Process or the start time) stays "needs the Helper" (Limited
+//! Mode, ADR 0002).
 //!
 //! Each call costs kernel time, so the reader makes as few as it can. For
 //! each of the user's own Processes it makes one task-and-BSD info call (name,
 //! user, parent, run state, start time, CPU time, threads), plus a resource
 //! usage call for the memory footprint and disk totals only if the Process
 //! ran since the previous Sample. For every other Process it reads only the
-//! short BSD info. The PID version is read twice for every Process, on every
-//! Sample.
+//! short BSD info, and asks the Helper for all of them in one request. The
+//! PID version is read twice for every Process, on every Sample.
 
 use std::collections::HashMap;
-use std::ffi::{c_char, c_int};
-use std::io;
+use std::ffi::{CString, c_char, c_int};
 use std::mem::{self, size_of};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::ptr;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use chibechi_core::{Process, Timestamp, Unavailable, Value};
+use chibechi_core::{Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable, Value};
+use chibechi_helper::Client;
+use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -48,6 +52,11 @@ pub(super) struct ProcessReader {
     known: HashMap<u32, Known>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
+    /// The user ID ChiBeChi runs as. A Process of any other user is a
+    /// Protected Process.
+    own_uid: libc::uid_t,
+    /// Asks the Helper for the usage of Protected Processes.
+    helper: Client,
     /// What each Process moves over the network.
     traffic: TrafficReader,
 }
@@ -57,19 +66,45 @@ struct Known {
     program: Program,
     uid: libc::uid_t,
     user: String,
-    /// What the Process had used, or why macOS refused to say.
+    /// What the Process had used, or why neither macOS nor the Helper said.
     usage: Result<Used, Unavailable>,
+    /// Whether macOS refused this app the Process's task info, so only the
+    /// Helper can read its usage.
+    refused: bool,
 }
 
 /// What a Process had used by one Sample.
 struct Used {
-    /// When the Process started, in microseconds since the Unix epoch. A PID
+    /// When the Process started: in microseconds since the Unix epoch when
+    /// this app read it, in Mach ticks since boot when the Helper did. A PID
     /// alone can be given to a new Process once the old one ends.
     started_at: u64,
     cpu_ticks: u64,
     /// Its resource usage at the newest read, or `None` when macOS refused
-    /// it.
+    /// it or the Helper read the usage.
     rusage: Option<Rusage>,
+}
+
+/// A running Process, with what this app read about it, before the Helper
+/// fills in what macOS refused.
+struct Found {
+    pid: u32,
+    pid_version: Value<u32>,
+    brief: Brief,
+    program: Program,
+    user: String,
+    /// Its task info, or why macOS refused it.
+    task: Result<Task, Unavailable>,
+    /// What it had used by the previous Sample, if that was read.
+    earlier: Option<Used>,
+}
+
+impl Found {
+    /// Whether macOS refused its task info to this app, so the Helper may
+    /// read its usage.
+    fn refused(&self) -> bool {
+        matches!(self.task, Err(Unavailable::NeedsHelper))
+    }
 }
 
 /// A Process's memory footprint and the bytes it has read from and written
@@ -93,6 +128,7 @@ struct Program {
     pid_version: Option<u32>,
     name: String,
     path: Value<String>,
+    volume: Value<ProgramVolume>,
     /// macOS sets it when the Process starts, so it is read once too.
     responsible_pid: Value<u32>,
     /// The same for the whole life of the Process, so it is read once too.
@@ -117,6 +153,9 @@ impl ProcessReader {
             previous_read: None,
             known: HashMap::new(),
             users: HashMap::new(),
+            // SAFETY: no preconditions; geteuid always succeeds.
+            own_uid: unsafe { libc::geteuid() },
+            helper: Client::new(),
             traffic: TrafficReader::new(),
         }
     }
@@ -133,8 +172,7 @@ impl ProcessReader {
         let now = Instant::now();
         let gpu_times = self.gpu_times.read();
         let traffic = self.traffic.read();
-        let mut known = HashMap::with_capacity(pids.len());
-        let mut processes = Vec::with_capacity(pids.len());
+        let mut found = Vec::with_capacity(pids.len());
         for pid in pids {
             // Read before and after the other details. If the PID went to a
             // new Process, or the Process ran another program, in between,
@@ -159,6 +197,35 @@ impl ProcessReader {
             };
             let mut program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
             let user = user.unwrap_or_else(|| self.user_name(brief.uid));
+            // Read on every Sample, never cached: a Process Action names its
+            // Process with it.
+            let pid_version = same_version(version_before, pid_version(pid));
+            program.pid_version = pid_version.available().copied();
+            found.push(Found {
+                pid,
+                pid_version,
+                brief,
+                program,
+                user,
+                task,
+                earlier: earlier_used,
+            });
+        }
+        let mut helper_usages = self.ask_helper(&found);
+
+        let mut known = HashMap::with_capacity(found.len());
+        let mut processes = Vec::with_capacity(found.len());
+        for found in found {
+            let refused = found.refused();
+            let Found {
+                pid,
+                pid_version,
+                brief,
+                program,
+                user,
+                task,
+                earlier: earlier_used,
+            } = found;
             let (cpu_percent, memory_bytes, disk_read, disk_write, threads, usage) = match task {
                 Ok(task) => {
                     let earlier = earlier_used.filter(|used| used.started_at == task.started_at);
@@ -205,25 +272,44 @@ impl ProcessReader {
                         Ok(used),
                     )
                 }
-                Err(reason) => (
-                    Value::Unavailable(reason.clone()),
-                    Value::Unavailable(reason.clone()),
-                    Value::Unavailable(reason.clone()),
-                    Value::Unavailable(reason.clone()),
-                    Value::Unavailable(reason.clone()),
-                    Err(reason),
-                ),
+                Err(reason) => match helper_usages.remove(&pid).unwrap_or(Err(reason)) {
+                    Ok(usage) => {
+                        let earlier =
+                            earlier_used.filter(|used| used.started_at == usage.started_at);
+                        let cpu_percent = self.cpu_percent(earlier.as_ref(), usage.cpu_ticks, now);
+                        let used = Used {
+                            started_at: usage.started_at,
+                            cpu_ticks: usage.cpu_ticks,
+                            rusage: None,
+                        };
+                        (
+                            cpu_percent,
+                            Value::Available(usage.footprint_bytes as f64),
+                            // The Helper's reply has no disk totals.
+                            Value::Unavailable(Unavailable::NeedsHelper),
+                            Value::Unavailable(Unavailable::NeedsHelper),
+                            usage.threads,
+                            Ok(used),
+                        )
+                    }
+                    Err(reason) => (
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Value::Unavailable(reason.clone()),
+                        Err(reason),
+                    ),
+                },
             };
-            // Read on every Sample, never cached: a Process Action names its
-            // Process with it.
-            let pid_version = same_version(version_before, pid_version(pid));
-            program.pid_version = pid_version.available().copied();
             let (download, upload) = traffic.speeds(pid, brief.uid);
             processes.push(Process {
                 pid,
                 pid_version,
                 name: program.name.clone(),
                 user: user.clone(),
+                protected: Value::Available(brief.uid != self.own_uid),
+                volume: program.volume.clone(),
                 path: program.path.clone(),
                 suspended: Value::Available(brief.suspended),
                 parent_pid: Value::Available(brief.parent_pid),
@@ -245,12 +331,28 @@ impl ProcessReader {
                     uid: brief.uid,
                     user,
                     usage,
+                    refused,
                 },
             );
         }
         self.known = known;
         self.previous_read = Some(now);
         Value::Available(processes)
+    }
+
+    /// Asks the Helper for the usage that macOS refused this app, for each
+    /// Process in `found` that needs it. Empty when the Helper does not
+    /// answer, so that usage stays "needs the Helper" (Limited Mode).
+    fn ask_helper(&mut self, found: &[Found]) -> HashMap<u32, Result<Usage, Unavailable>> {
+        let protected: Vec<u32> = found
+            .iter()
+            .filter(|found| found.refused())
+            .map(|found| found.pid)
+            .collect();
+        if protected.is_empty() {
+            return HashMap::new();
+        }
+        self.helper.read_usage(&protected).unwrap_or_default()
     }
 
     /// CPU use since the previous Sample, where 100 is one core busy.
@@ -286,7 +388,7 @@ impl ProcessReader {
 /// ChiBeChi does not ask again.
 fn read_info(pid: u32, earlier: Option<&Known>) -> Option<(Brief, Result<Task, Unavailable>)> {
     if let Some(earlier) = earlier
-        && earlier.usage.as_ref().err() == Some(&Unavailable::NeedsHelper)
+        && earlier.refused
     {
         let brief = Brief::read(pid)?;
         if brief.uid == earlier.uid {
@@ -324,10 +426,15 @@ impl Program {
             Value::Unavailable(_) => None,
         }
         .unwrap_or_else(|| c_string(&short_name));
+        let volume = match &path {
+            Value::Available(path) => program_volume(path),
+            Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
+        };
         Self {
             pid_version: None,
             name,
             path,
+            volume,
             responsible_pid: responsible_pid(pid),
             started_at: start_time(pid),
         }
@@ -346,16 +453,12 @@ struct Brief {
 impl Brief {
     /// Reads the short BSD info, or `None` when the Process has ended.
     fn read(pid: u32) -> Option<Self> {
-        // SAFETY: all zeros is a valid `proc_bsdshortinfo`.
-        let mut info: libc::proc_bsdshortinfo = unsafe { mem::zeroed() };
-        pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, &mut info)
-            .ok()
-            .map(|()| Self {
-                short_name: info.pbsi_comm,
-                uid: info.pbsi_uid,
-                parent_pid: info.pbsi_ppid,
-                suspended: info.pbsi_status == libc::SSTOP,
-            })
+        short_info(pid).map(|info| Self {
+            short_name: info.pbsi_comm,
+            uid: info.pbsi_uid,
+            parent_pid: info.pbsi_ppid,
+            suspended: info.pbsi_status == libc::SSTOP,
+        })
     }
 }
 
@@ -482,23 +585,9 @@ fn start_time(pid: u32) -> Value<Timestamp> {
     }
 }
 
-/// Fills `info` with the `flavor` of `proc_pidinfo`. `T` must be the struct
-/// that `flavor` fills.
-fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavailable> {
-    let size = size_of::<T>() as c_int;
-    // SAFETY: `info` points to `size` writable bytes, and the caller picks
-    // the `T` that `flavor` fills.
-    let written =
-        unsafe { libc::proc_pidinfo(pid as c_int, flavor, 0, (info as *mut T).cast(), size) };
-    match written {
-        written if written == size => Ok(()),
-        written if written <= 0 => Err(os_error("proc_pidinfo")),
-        written => Err(Unavailable::MacOsError(format!(
-            "proc_pidinfo gave {written} of {size} bytes"
-        ))),
-    }
-}
-
+/// The path of the program file that `pid` runs, from the file itself, not
+/// from how the program was started: macOS has already followed symlinks,
+/// `..`, letter case and firmlinks (checked on macOS 27.3).
 fn executable_path(pid: u32) -> Value<String> {
     let mut buffer = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
     // SAFETY: `buffer` has `buffer.len()` writable bytes.
@@ -514,6 +603,65 @@ fn executable_path(pid: u32) -> Value<String> {
     }
     buffer.truncate(length as usize);
     Value::Available(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+/// Where macOS mounts the Preboot volume. Its cryptexes are grafted into it,
+/// so `fstatfs` reports this volume for them.
+const PREBOOT: &str = "/System/Volumes/Preboot";
+
+/// The only cryptexes that ship with macOS. Their folder,
+/// `/System/Volumes/Preboot/Cryptexes`, is writable by every user, but
+/// these two are root's and cannot be removed or renamed.
+const CRYPTEXES: [&str; 2] = [
+    "/System/Volumes/Preboot/Cryptexes/OS/",
+    "/System/Volumes/Preboot/Cryptexes/App/",
+];
+
+/// The kind of volume that holds the program file at `path`, as
+/// [`executable_path`] gives it. The sealed system volume is the read-only
+/// one mounted on `/`; firmlinked folders such as `/usr/local` are on the
+/// data volume (checked on macOS 27.3).
+fn program_volume(path: &str) -> Value<ProgramVolume> {
+    // Not opening files elsewhere also keeps a slow network volume from
+    // holding up the Sample.
+    if !SYSTEM_FOLDERS.iter().any(|folder| path.starts_with(folder)) {
+        return Value::Available(ProgramVolume::Other);
+    }
+    let Ok(c_path) = CString::new(path) else {
+        return Value::Unavailable(Unavailable::MacOsError("the path holds a NUL byte".into()));
+    };
+    // The file is opened, failing on a symlink anywhere in the path, and its
+    // volume read from the open file. So a symlink to /sbin swapped in after
+    // proc_pidpath cannot lend another file the system volume. O_NONBLOCK
+    // keeps a named pipe swapped in from blocking the open.
+    // SAFETY: `c_path` is a C string.
+    let fd = unsafe {
+        libc::open(
+            c_path.as_ptr(),
+            libc::O_RDONLY | libc::O_NOFOLLOW_ANY | libc::O_NONBLOCK | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Value::Unavailable(os_error("open"));
+    }
+    // SAFETY: `fd` was just opened here and nothing else owns it, so the
+    // `OwnedFd` closes it once.
+    let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    // SAFETY: all zeros is a valid `statfs` to fill in.
+    let mut info: libc::statfs = unsafe { mem::zeroed() };
+    // SAFETY: `file` is an open descriptor and `info` a `statfs` to fill in.
+    if unsafe { libc::fstatfs(file.as_raw_fd(), &mut info) } != 0 {
+        return Value::Unavailable(os_error("fstatfs"));
+    }
+    let mounted_on = c_string(&info.f_mntonname);
+    let read_only = info.f_flags & libc::MNT_RDONLY as u32 != 0;
+    Value::Available(if mounted_on == "/" && read_only {
+        ProgramVolume::System
+    } else if mounted_on == PREBOOT && CRYPTEXES.iter().any(|cryptex| path.starts_with(cryptex)) {
+        ProgramVolume::Cryptex
+    } else {
+        ProgramVolume::Other
+    })
 }
 
 /// The PID of every running Process.
@@ -571,13 +719,22 @@ pub(super) fn c_string(chars: &[c_char]) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Why the libproc call `call` just failed. EPERM means macOS gives the value
-/// only to root.
-fn os_error(call: &str) -> Unavailable {
-    let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::EPERM) {
-        Unavailable::NeedsHelper
-    } else {
-        Unavailable::MacOsError(format!("{call}: {error}"))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A test cannot put a symlink under /usr, and macOS resolves the path of
+    // a running Process, so the live suite never reaches this guard. vi is a
+    // symlink to vim that ships with macOS.
+    #[test]
+    fn a_symlink_on_the_system_volume_has_no_volume_not_the_target_volume() {
+        assert_eq!(
+            program_volume("/usr/bin/vim"),
+            Value::Available(ProgramVolume::System)
+        );
+        assert!(matches!(
+            program_volume("/usr/bin/vi"),
+            Value::Unavailable(Unavailable::MacOsError(_))
+        ));
     }
 }

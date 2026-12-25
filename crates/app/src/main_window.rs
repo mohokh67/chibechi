@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use chibechi_core::{Tile, TimeRange, Timestamp};
+use chibechi_core::{ActionReport, ActionRequest, Tile, TimeRange, Timestamp};
 use gpui::{
     App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
     TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
@@ -10,8 +10,6 @@ use gpui_component::{
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
     v_flex,
 };
-
-use chibechi_core::{ActionReport, ActionRequest};
 
 use crate::diagnosis_page::DiagnosisPage;
 use crate::overview_page::{self, Overview};
@@ -108,8 +106,8 @@ pub struct MainWindow {
     diagnosis_page: Entity<DiagnosisPage>,
     processes_page: Entity<ProcessesPage>,
     _sample_taken: Subscription,
-    _version_check_changed: Subscription,
     _run_actions: [Subscription; 2],
+    _version_check_changed: Subscription,
 }
 
 /// Opens the main window, or brings it to the front when it is open.
@@ -177,10 +175,10 @@ impl MainWindow {
             diagnosis_page,
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
-            _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
             _run_actions: run_actions,
+            _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
         };
-        main_window.show_page(cx);
+        main_window.sample_taken(cx);
         main_window
     }
 
@@ -198,6 +196,12 @@ impl MainWindow {
 
     fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        // Wi-Fi details cost CPU time to read, so only the Network page
+        // reads them.
+        sampler::monitor(cx)
+            .lock()
+            .watch_wifi(page == Page::Network);
+        // Fill the page now, as after a Sample.
         self.show_page(cx);
         cx.notify();
     }
@@ -296,8 +300,19 @@ impl Render for MainWindow {
                 Page::Disk => {
                     disk_page::render(&sampler::monitor(cx).lock(), interval, cx).into_any_element()
                 }
-                Page::Network => network_page::render(&sampler::monitor(cx).lock(), interval, cx)
-                    .into_any_element(),
+                Page::Network => {
+                    let show_network_name = cx.listener(|_, show: &bool, _, cx| {
+                        sampler::monitor(cx).lock().show_network_name(*show);
+                        cx.notify();
+                    });
+                    network_page::render(
+                        &sampler::monitor(cx).lock(),
+                        interval,
+                        show_network_name,
+                        cx,
+                    )
+                    .into_any_element()
+                }
                 Page::Sensors => sensors_page::render(&sampler::monitor(cx).lock(), interval, cx)
                     .into_any_element(),
                 Page::Processes => self.processes_page.clone().into_any_element(),
