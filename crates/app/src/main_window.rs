@@ -127,10 +127,25 @@ impl MainWindow {
     }
 
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
+        // Process Detail covers the page while it is open, so only it reads.
+        if self.process_detail.read(cx).process().is_some() {
+            self.read_detail(cx);
+        } else if self.page == Page::Processes {
+            self.show_processes(cx);
+        }
+        cx.notify();
+    }
+
+    /// Starts the reads of the page on show and draws it again.
+    fn show_page(&mut self, cx: &mut Context<Self>) {
+        // Wi-Fi details cost CPU time to read, so only the Network page
+        // reads them.
+        sampler::monitor(cx)
+            .lock()
+            .watch_wifi(self.page == Page::Network);
         if self.page == Page::Processes {
             self.show_processes(cx);
         }
-        self.read_detail(cx);
         cx.notify();
     }
 
@@ -146,18 +161,21 @@ impl MainWindow {
         });
     }
 
-    /// Opens Process Detail of `process` in place of the page.
+    /// Opens Process Detail of `process` in place of the page, which stops
+    /// reading until it shows again.
     pub fn open_detail(&mut self, process: Process, cx: &mut Context<Self>) {
+        sampler::monitor(cx).lock().watch_wifi(false);
         self.process_detail
             .update(cx, |page, cx| page.open(process, cx));
         self.read_detail(cx);
         cx.notify();
     }
 
-    /// Closes Process Detail, so ChiBeChi stops reading it.
+    /// Closes Process Detail, so ChiBeChi stops reading it, and shows the
+    /// page again.
     pub fn close_detail(&mut self, cx: &mut Context<Self>) {
         self.process_detail.update(cx, |page, cx| page.close(cx));
-        cx.notify();
+        self.show_page(cx);
     }
 
     /// Reads Process Detail of the open Process, and only while one is open:
@@ -191,14 +209,6 @@ impl Render for MainWindow {
                 .active(page == self.page)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
-                    // Wi-Fi details cost CPU time to read, so only the
-                    // Network page reads them.
-                    sampler::monitor(cx)
-                        .lock()
-                        .watch_wifi(page == Page::Network);
-                    if page == Page::Processes {
-                        this.show_processes(cx);
-                    }
                     this.close_detail(cx);
                 }))
         }));
