@@ -29,6 +29,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable, Value};
 use chibechi_helper::Client;
+pub(super) use chibechi_helper::libproc::pid_version;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
@@ -510,36 +511,6 @@ impl Rusage {
             return Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
         Value::Available((current - then) as f64 / seconds)
-    }
-}
-
-/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
-/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
-/// Process without root.
-const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
-
-#[repr(C)]
-#[allow(
-    dead_code,
-    reason = "macOS fills every field; ChiBeChi reads only the PID version"
-)]
-struct UniqueIdentifierInfo {
-    uuid: [u8; 16],
-    unique_id: u64,
-    parent_unique_id: u64,
-    id_version: i32,
-    reserved: [u32; 5],
-}
-
-/// The PID version: macOS changes it when it gives the PID to a new Process,
-/// and when the Process runs another program (`exec`).
-pub(super) fn pid_version(pid: u32) -> Value<u32> {
-    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
-    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
-    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
-        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
-        Ok(()) => Value::Available(info.id_version as u32),
-        Err(reason) => Value::Unavailable(reason),
     }
 }
 

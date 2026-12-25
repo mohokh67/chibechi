@@ -34,6 +34,17 @@ pub trait Platform {
         action: ProcessAction,
     ) -> Result<(), ActionError>;
 
+    /// Runs `action` on exactly the Protected Process `target` through the
+    /// Helper, which has admin rights. Returns [`ActionError::NeedsHelper`]
+    /// when no Helper answers, and [`ActionError::Ended`] in the same cases
+    /// as [`run_action`](Platform::run_action). The core calls it only after
+    /// the user confirmed the action.
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError>;
+
     /// Asks the App whose own Process is `target` to quit, the way Cmd-Q
     /// does, so it can ask to save work and end its helpers. Returns
     /// [`ActionError::Ended`] in the same cases as
@@ -91,7 +102,11 @@ pub struct FakePlatform {
     /// The Processes of the newest replayed Sample: the only ones a Process
     /// Action can reach.
     running: Vec<ActionTarget>,
+    /// Whether a Helper answers: the Helper read every Protected Process of
+    /// the newest replayed Sample.
+    helper: bool,
     ran: Vec<(ActionTarget, ProcessAction)>,
+    ran_through_helper: Vec<(ActionTarget, ProcessAction)>,
     quit_apps: Vec<ActionTarget>,
     /// Whether replayed Samples keep their Wi-Fi details: only while they
     /// are watched, as the real Platform reads them only then.
@@ -118,7 +133,9 @@ impl FakePlatform {
         Self {
             samples: samples.into_iter(),
             running: Vec::new(),
+            helper: false,
             ran: Vec::new(),
+            ran_through_helper: Vec::new(),
             quit_apps: Vec::new(),
             watching_wifi: false,
             location_requests: 0,
@@ -184,9 +201,16 @@ impl FakePlatform {
     }
 
     /// Every Process Action this Platform ran, oldest first. An App asked
-    /// to quit is in [`FakePlatform::quit_apps`] instead.
+    /// to quit is in [`FakePlatform::quit_apps`] instead, and an action
+    /// through the Helper in [`FakePlatform::helper_actions`].
     pub fn ran_actions(&self) -> &[(ActionTarget, ProcessAction)] {
         &self.ran
+    }
+
+    /// Every Process Action this Platform ran on a Protected Process through
+    /// the Helper, oldest first.
+    pub fn helper_actions(&self) -> &[(ActionTarget, ProcessAction)] {
+        &self.ran_through_helper
     }
 
     /// The own Process of every App this Platform asked to quit the way
@@ -216,9 +240,14 @@ impl Platform for FakePlatform {
         if !self.watching_wifi {
             sample.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
-        self.running = match &sample.processes {
-            Value::Available(processes) => processes.iter().filter_map(ActionTarget::of).collect(),
-            Value::Unavailable(_) => Vec::new(),
+        (self.running, self.helper) = match &sample.processes {
+            Value::Available(processes) => (
+                processes.iter().filter_map(ActionTarget::of).collect(),
+                !processes
+                    .iter()
+                    .any(|process| process.is_protected() && process.needs_helper()),
+            ),
+            Value::Unavailable(_) => (Vec::new(), false),
         };
         sample
     }
@@ -249,6 +278,23 @@ impl Platform for FakePlatform {
             return Err(ActionError::Ended);
         }
         self.ran.push((target, action));
+        Ok(())
+    }
+
+    /// Runs `action` through the Helper when the Helper read the newest
+    /// replayed Sample and `target` is in it, and records it.
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        if !self.helper {
+            return Err(ActionError::NeedsHelper);
+        }
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.ran_through_helper.push((target, action));
         Ok(())
     }
 

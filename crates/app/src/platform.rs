@@ -26,6 +26,7 @@ use chibechi_core::{
     ActionError, ActionTarget, DetailFields, LaunchdDefinitions, Platform, ProcessAction, Sample,
     Timestamp,
 };
+use chibechi_helper::Client;
 use mach2::mach_init::mach_host_self;
 use mach2::mach_port::mach_port_deallocate;
 use mach2::port::mach_port_t;
@@ -57,6 +58,9 @@ pub struct MacPlatform {
     detail: DetailReader,
     launchd_definitions: DefinitionReads,
     host_names: HostNames,
+    /// Asks the Helper to run Process Actions on Protected Processes. It
+    /// reaches the Helper only at the first one.
+    helper: Client,
 }
 
 impl MacPlatform {
@@ -75,6 +79,7 @@ impl MacPlatform {
             detail: DetailReader::new(),
             launchd_definitions: DefinitionReads::default(),
             host_names: HostNames::new(),
+            helper: Client::new(),
         }
     }
 }
@@ -119,6 +124,14 @@ impl Platform for MacPlatform {
         action: ProcessAction,
     ) -> Result<(), ActionError> {
         actions::run(target, action)
+    }
+
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        self.helper.run_action(target, action)
     }
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
