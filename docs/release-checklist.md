@@ -4,6 +4,15 @@ Do these checks by hand on a signed build before each release. Automatic tests c
 
 Use a Mac with an admin account. Write down the macOS version and the result of each step.
 
+## 0. Repository settings (once, before the first release)
+
+Do these in the GitHub web interface as the repository owner (`docs/release.md`, "One-time setup", step 4). Check them again if someone else gets write access to the repository.
+
+1. Settings > Environments has an environment named `release`, and `.github/workflows/release.yml` names it in its `release` job (`environment: release`).
+2. Under Deployment protection rules of `release`, Required reviewers is on, with you as a reviewer. Without it, anyone who can push a version tag gets a signed and notarized build of their commit.
+3. Under Deployment branches and tags of `release`, only the tag rule `v*.*.*` is listed.
+4. The six release secrets are environment secrets of `release` only. Settings > Secrets and variables > Actions lists none of them as a repository secret. `CHIBECHI_TEAM_ID` is a repository variable.
+
 ## 1. Build and sign
 
 1. Find the signing identity of the team: `security find-identity -v -p codesigning`. Use a "Developer ID Application: <name> (<Team ID>)" identity.
@@ -69,4 +78,6 @@ Do these when the release workflow is done. Use a Mac (or a new macOS user accou
 2. Open the disk image and drag ChiBeChi to Applications. Open ChiBeChi from Applications. macOS shows no warning about the developer or about malware. At most, it asks once whether to open an app downloaded from the internet.
 3. `spctl --assess --type execute --verbose=2 /Applications/ChiBeChi.app` says `accepted` and `source=Notarized Developer ID`. `xcrun stapler validate /Applications/ChiBeChi.app` says "The validate action worked!".
 4. Do section 3 (Install the Helper) on this copy, then section 7 (Uninstall the Helper).
-5. Remove the app. Then install it with Homebrew: `brew install --cask mohokh67/chibechi/chibechi`. It installs the new version and opens with no warning. `brew uninstall --cask chibechi` removes it.
+5. Remove the app. Then install it with Homebrew: `brew install --cask mohokh67/chibechi/chibechi`. It installs the new version and opens with no warning.
+6. In ChiBeChi's Settings, turn on "Open at login (hidden)". `~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist` exists. Quit ChiBeChi.
+7. `brew uninstall --cask chibechi` removes the app, and `~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist` is gone. `~/Library/Application Support/ChiBeChi` is still there. `brew uninstall --zap --cask chibechi` (after installing again) moves that folder to the Trash too.

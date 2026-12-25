@@ -19,6 +19,10 @@ cask "chibechi" do
 
   app "ChiBeChi.app"
 
+  # The "Open at login (hidden)" LaunchAgent. Removing the job also deletes
+  # ~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist.
+  uninstall launchctl: "io.github.mohokh67.chibechi"
+
   zap trash: "~/Library/Application Support/ChiBeChi"
 
   caveats <<~EOS

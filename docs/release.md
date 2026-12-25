@@ -50,7 +50,7 @@ You need a paid Apple Developer Program membership, as the Account Holder (only 
 
 ### 4. The release environment, secrets and variable
 
-1. In `mohokh67/chibechi`, go to Settings > Environments and make an environment named `release`. Under Deployment branches and tags, choose Selected branches and tags and add the tag rule `v*.*.*`. Then only a version tag can read its secrets. You can also add yourself as a required reviewer, so each release waits for your approval.
+1. In `mohokh67/chibechi`, go to Settings > Environments and make an environment named `release`. Under Deployment branches and tags, choose Selected branches and tags and add the tag rule `v*.*.*`. Then only a version tag can read its secrets. Under Deployment protection rules, turn on Required reviewers and add yourself. Do not skip this: anyone who can push to the repository can push a version tag, and the release job then hands the secrets to that commit's scripts. With a required reviewer, the release job waits for your approval before it gets any secret.
 2. Add these secrets to the `release` environment. Never add them anywhere else, and never put them in a file in the repository.
 
    | Secret | What it holds |
@@ -100,13 +100,17 @@ The cask downloads the disk image from the GitHub Release, and nobody can downlo
    ```
 
    The tag must be `v` plus the version in `Cargo.toml`, or the workflow stops.
-4. Watch the Release workflow in the Actions tab. It takes about 20 to 40 minutes, most of it the release build and Apple's notary service.
+4. Watch the Release workflow in the Actions tab. When the build job is done, the release job waits for you: click Review deployments, select `release` and approve. Approve only a run for a tag you pushed yourself. The whole run takes about 20 to 40 minutes, most of it the release build and Apple's notary service.
 5. When it is done, the GitHub Release has `ChiBeChi-<version>.dmg` and notes made from the merged pull requests, and the tap has a commit "chore: update chibechi to <version>".
 6. Do "After the release" in `docs/release-checklist.md`.
 
 A version with a hyphen, such as `0.2.0-beta.1`, becomes a GitHub prerelease, and the workflow does not change the cask, so Homebrew users do not get it.
 
-If the workflow fails, fix the cause and re-run the failed job. A re-run replaces the disk image on the Release and writes the cask again, so the cask always matches the disk image.
+If the workflow fails, first find where the cause is. A re-run (Re-run failed jobs) runs the same tagged commit again, with its workflow and scripts as they were when you tagged it:
+
+- **The cause is outside the repository** (Apple's notary service, the network, a missing or expired secret or token): fix it and re-run the failed jobs. A re-run replaces the disk image on the Release and writes the cask again, so the cask always matches the disk image. The build job's artifact is kept for 1 day, so after that choose Re-run all jobs.
+- **The fix is a change in the repository** (a script, the workflow or the code): a re-run would fail the same way. Merge the fix to `main`, bump the patch version (for example to 0.1.1) and cut a new release from that commit. Do not move or push again a tag that you already pushed.
+- **Only the last step, "Update the Homebrew cask", failed because of a script**: the GitHub Release is complete. Merge the fix to `main`, download the disk image from the Release, and run `scripts/update-tap.sh <version> <dmg>` from `main`, as in "Release by hand".
 
 ## Release by hand
 
@@ -144,6 +148,6 @@ The Developer ID certificate lives only in the `release` environment's secrets a
 ## Follow-ups
 
 - Tighten the Helper's code-signing requirement (`PeerRequirement`) to Developer ID certificates only (certificate OIDs `1.2.840.113635.100.6.2.6` and `1.2.840.113635.100.6.1.13`), and add a launchd SpawnConstraint to the Helper, as the Process Actions ticket (#10) suggests.
-- Keep the cask's `zap` stanza in step with the files ChiBeChi writes. Today that is `~/Library/Application Support/ChiBeChi` (settings and the version check, on `main`). Add History's files when they move elsewhere.
+- Keep the cask's `uninstall` and `zap` stanzas in step with the files ChiBeChi writes. Today `uninstall launchctl:` removes the "Open at login (hidden)" LaunchAgent (`~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist`, on `main`), and `zap` trashes `~/Library/Application Support/ChiBeChi` (settings, the version check and History, on `main`). Add new files when ChiBeChi writes them elsewhere.
 - Apply to the official Homebrew cask list when ChiBeChi meets its popularity rules.
 - `hdiutil create` prints a deprecation warning on macOS 27 (it suggests `diskutil image create from`), but it still works on every macOS that ChiBeChi supports.

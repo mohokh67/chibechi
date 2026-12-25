@@ -89,7 +89,9 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 60
     # Keep the secrets on this environment and let only v*.*.* tags use it
-    # (docs/release.md), so no other workflow or branch can read them.
+    # (docs/release.md), so no other workflow or branch can read them. Its
+    # required reviewers must approve each run before any secret is given
+    # out (docs/release-checklist.md, section 0).
     environment: release
     permissions:
       contents: write # create the GitHub Release and upload the disk image
