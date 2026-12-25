@@ -21,7 +21,7 @@ A note for #59, written on 2026-12-24 from Homebrew's own documentation. It answ
 
 ## What ChiBeChi needs first
 
-1. **A public repository.** `mohokh67/chibechi` is private today (checked with `gh repo view` on 2026-12-24). The cask cannot download from it, and Homebrew counts stars, forks and watchers on the public repository [2].
+1. **A public repository.** Done: `mohokh67/chibechi` was private on 2026-12-24 and is public since (checked with `gh repo view` on 2026-12-25). The cask can download from it, and Homebrew counts stars, forks and watchers on the public repository [2].
 2. **A first stable release through our tap.** A version tag without a hyphen, notarized, with the cask in our tap installing on a clean Mac with no Gatekeeper warning (the #59 criteria).
 3. **Age.** The repository was created on 2026-12-21, so it is normally not eligible before 2027-01-20.
 4. **Notability.** Today it has 1 star, 0 forks and 0 watchers. A self-submission needs 225 stars, 90 forks or 90 watchers. A submission by someone else (not the owner and not a commit author) needs 75 stars, 30 forks or 30 watchers.
