@@ -11,8 +11,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, FakePlatform, Monitor, Process,
-    ProcessAction, ProgramVolume, Sample, Signal, Timestamp, Unavailable, Value, apps, check_action,
-    check_app_action, read_sample_file,
+    ProcessAction, ProgramVolume, Sample, Signal, Timestamp, Unavailable, Value, apps,
+    check_action, check_app_action, read_sample_file,
 };
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
