@@ -12,6 +12,7 @@ chibechi-helper.workspace = true
 gpui.workspace = true
 gpui_platform.workspace = true
 gpui-component.workspace = true
+gpui-kit-assets.workspace = true
 core-foundation = "0.10"
 block2 = "0.6"
 libc = "0.2"

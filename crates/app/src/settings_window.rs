@@ -5,7 +5,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
 
-use crate::{settings, windows};
+use crate::{palette, settings, windows};
 
 /// The settings window: the update rate, the version check and open at
 /// login.
@@ -37,6 +37,7 @@ pub fn open(cx: &mut App) {
         ..Default::default()
     };
     let window = cx.open_window(options, |window, cx| {
+        palette::follow_system_appearance(window, cx);
         let settings_window = cx.new(SettingsWindow::new);
         cx.new(|cx| Root::new(settings_window, window, cx))
     });

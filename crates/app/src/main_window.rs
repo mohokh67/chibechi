@@ -1,20 +1,26 @@
 use chibechi_core::{ActionReport, ActionRequest};
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    Action, App, AppContext, Context, Entity, IntoElement, Menu, MenuItem, ParentElement, Render,
+    Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Root, Theme, h_flex,
+    ActiveTheme, Root, h_flex,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
     v_flex,
 };
 
+use crate::keyboard::{self, FocusSearch};
 use crate::process_actions::RunAction;
 use crate::processes_page::ProcessesPage;
 use crate::{
-    cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, sensors_page, settings,
-    version_check, windows,
+    cpu_page, disk_page, gpu_page, memory_page, network_page, palette, sampler, sensors_page,
+    settings, version_check, windows,
 };
+
+/// Shows a page of the main window, opening the window if it is closed.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = chibechi, no_json)]
+pub struct ShowPage(Page);
 
 /// A page of the main window, in sidebar order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +58,9 @@ impl Page {
     }
 }
 
+// Each page needs a shortcut.
+const _: () = assert!(Page::ALL.len() <= keyboard::PAGES.len());
+
 /// The main window: the sidebar and the page it selects. Closing it leaves
 /// ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
@@ -62,11 +71,62 @@ pub struct MainWindow {
     _version_check_changed: Subscription,
 }
 
+/// Registers what the main window does app-wide, and gives the action of each
+/// page, in sidebar order, for their shortcuts.
+pub fn init(cx: &mut App) -> [ShowPage; Page::ALL.len()] {
+    cx.on_action(|ShowPage(page): &ShowPage, cx| show_page(*page, cx));
+    cx.on_action(|_: &FocusSearch, cx| {
+        if let Some((root, main_window)) = windows::find::<MainWindow>(cx) {
+            root.update(cx, |_, window, cx| {
+                // Not from the Settings window.
+                if window.is_window_active() {
+                    main_window.update(cx, |this, cx| this.focus_search(window, cx));
+                }
+            })
+            .ok();
+        }
+    });
+    Page::ALL.map(ShowPage)
+}
+
+/// The View menu: the pages, each with its shortcut, and the search.
+pub fn view_menu() -> Menu {
+    let pages = Page::ALL.map(|page| MenuItem::action(page.name(), ShowPage(page)));
+    Menu {
+        name: "View".into(),
+        items: pages
+            .into_iter()
+            .chain([
+                MenuItem::separator(),
+                MenuItem::action("Search", FocusSearch),
+            ])
+            .collect(),
+        disabled: false,
+    }
+}
+
 /// Opens the main window, or brings it to the front when it is open.
 pub fn open(cx: &mut App) {
     if windows::activate::<MainWindow>(cx) {
         return;
     }
+    open_on(Page::Cpu, cx);
+}
+
+/// Shows `page`, in the main window brought to the front, or in a new one.
+fn show_page(page: Page, cx: &mut App) {
+    let Some((root, main_window)) = windows::find::<MainWindow>(cx) else {
+        open_on(page, cx);
+        return;
+    };
+    root.update(cx, |_, window, cx| {
+        window.activate_window();
+        main_window.update(cx, |this, cx| this.show_page(page, cx));
+    })
+    .ok();
+}
+
+fn open_on(page: Page, cx: &mut App) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions {
             title: Some("ChiBeChi".into()),
@@ -75,16 +135,9 @@ pub fn open(cx: &mut App) {
         window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
         ..Default::default()
     };
-    let window = cx.open_window(options, |window, cx| {
-        // Follow the system dark or light appearance, now and whenever it
-        // changes.
-        Theme::sync_system_appearance(Some(window), cx);
-        window
-            .observe_window_appearance(|window, cx| {
-                Theme::sync_system_appearance(Some(window), cx);
-            })
-            .detach();
-        let main_window = cx.new(|cx| MainWindow::new(window, cx));
+    let window = cx.open_window(options, move |window, cx| {
+        palette::follow_system_appearance(window, cx);
+        let main_window = cx.new(|cx| MainWindow::new(page, window, cx));
         cx.new(|cx| Root::new(main_window, window, cx))
     });
     cx.spawn(async move |_| {
@@ -97,21 +150,42 @@ pub fn open(cx: &mut App) {
 }
 
 impl MainWindow {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let processes_page = cx.new(|cx| ProcessesPage::new(window, cx));
         let run_actions = cx.subscribe(&processes_page, |_, page, RunAction(request), cx| {
             let report = run_action(request, cx);
             page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
         });
         let mut main_window = Self {
-            page: Page::Cpu,
+            page,
             processes_page,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
         };
-        main_window.sample_taken(cx);
+        main_window.show_page(page, cx);
         main_window
+    }
+
+    fn show_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        // Wi-Fi details cost CPU time to read, so only the Network page reads
+        // them.
+        sampler::monitor(cx)
+            .lock()
+            .watch_wifi(page == Page::Network);
+        if page == Page::Processes {
+            self.show_processes(cx);
+        }
+        cx.notify();
+    }
+
+    /// Puts the focus in the search field of the page on show, if it has one.
+    fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Processes {
+            self.processes_page
+                .update(cx, |page, cx| page.focus_search(window, cx));
+        }
     }
 
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
@@ -147,18 +221,7 @@ impl Render for MainWindow {
         let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
             SidebarMenuItem::new(page.name())
                 .active(page == self.page)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.page = page;
-                    // Wi-Fi details cost CPU time to read, so only the
-                    // Network page reads them.
-                    sampler::monitor(cx)
-                        .lock()
-                        .watch_wifi(page == Page::Network);
-                    if page == Page::Processes {
-                        this.show_processes(cx);
-                    }
-                    cx.notify();
-                }))
+                .on_click(cx.listener(move |this, _, _, cx| this.show_page(page, cx)))
         }));
         let interval = settings::get(cx).update_rate.interval();
         let body =
