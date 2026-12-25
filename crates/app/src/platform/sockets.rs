@@ -117,6 +117,7 @@ impl SocketReader {
             local: found.local,
             remote: found.remote,
             owner_pid: found.pid,
+            owner_pid_version: found.pid_version,
             bytes_in: Value::Available(found.bytes_in as f64),
             bytes_out: Value::Available(found.bytes_out as f64),
             opened_at: self.opened_at(found.age_ticks, now),

@@ -118,9 +118,16 @@ pub struct SocketList {
 }
 
 impl SocketList {
-    /// The list of `sockets`, cut to the first [`MAX_SOCKETS`] when there
-    /// are more, and then marked cut short.
+    /// The list of `sockets`: Listening Ports first, then Connections, then
+    /// sockets the Ports page does not show, each in the order read. It is
+    /// cut to the first [`MAX_SOCKETS`] when there are more, and then marked
+    /// cut short, so Connections go before any Listening Port does.
     pub fn capped(mut sockets: Vec<Found>) -> Self {
+        // A stable sort: `None` (no list) goes last.
+        sockets.sort_by_cached_key(|socket| {
+            let list = socket.port_list();
+            (list.is_none(), list)
+        });
         let cut_short = sockets.len() > MAX_SOCKETS;
         sockets.truncate(MAX_SOCKETS);
         Self { sockets, cut_short }

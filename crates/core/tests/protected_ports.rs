@@ -11,8 +11,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionTarget, Cpu, DetailFields, Exposure, FakePlatform, HelperSockets, LaunchdDefinitions,
-    LaunchdService, ListeningPort, Monitor, Ports, Process, Protocol, Sample, Socket, SocketId,
-    TcpState, Timestamp, Unavailable, Value, Volume,
+    LaunchdService, ListeningPort, Monitor, Owner, Ports, Process, Protocol, Sample, Socket,
+    SocketId, TcpState, Timestamp, Unavailable, Value, Volume,
 };
 
 const LISTEN: Protocol = Protocol::Tcp(TcpState::Listen);
@@ -94,6 +94,7 @@ fn socket(
         local: address(local),
         remote: remote.map(address),
         owner_pid: owner,
+        owner_pid_version: Some(owner + 10_000),
         bytes_in: Value::Available(4_000.0),
         bytes_out: Value::Available(1_000.0),
         opened_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
@@ -281,6 +282,69 @@ fn each_socket_comes_once_from_the_list_of_its_owners_process() {
     // a Protected Process gets the Helper's, though both lists hold each.
     assert_eq!(id_of(POSTGRES), own(1));
     assert_eq!(id_of(MDNS_RESPONDER), helpers(902));
+}
+
+#[test]
+fn a_socket_of_a_reused_pid_never_shows_under_the_process_that_has_the_pid_now() {
+    // By the Sample, the VPN helper the Helper's list names had ended, and a
+    // new Process had its PID with a new PID version. macOS gave no PID
+    // version with mDNSResponder's socket.
+    let mut processes = every_process();
+    let new_vpn = processes
+        .iter_mut()
+        .find(|process| process.pid == VPN_HELPER)
+        .unwrap();
+    new_vpn.pid_version = Value::Available(99_999);
+    let new_vpn = new_vpn.clone();
+    let sample = Sample {
+        processes: Value::Available(processes),
+        ..samples(1).remove(0)
+    };
+    let mut sockets = every_users_sockets();
+    for socket in &mut sockets {
+        if socket.owner_pid == MDNS_RESPONDER {
+            socket.owner_pid_version = None;
+        }
+    }
+    let platform = FakePlatform::new(vec![sample])
+        .with_helper_sockets(Value::Available(HelperSockets {
+            sockets,
+            cut_short: false,
+        }))
+        .with_detail(target(&new_vpn), vpn_helper_fields());
+    let mut monitor = watching(platform);
+
+    let ports = monitor.ports().unwrap();
+
+    // The rows stay, with the PID the kernel named, but no Process or App.
+    assert_eq!(
+        listening(&ports),
+        [
+            (445, LAUNCHD),
+            (5353, MDNS_RESPONDER),
+            (5432, POSTGRES),
+            (8443, VPN_HELPER)
+        ]
+    );
+    let unknown: Vec<&Owner> = ports
+        .listening_ports
+        .iter()
+        .map(|port| &port.owner)
+        .chain(ports.connections.iter().map(|connection| &connection.owner))
+        .filter(|owner| [VPN_HELPER, MDNS_RESPONDER].contains(&owner.pid))
+        .collect();
+    assert_eq!(unknown.len(), 3);
+    for owner in unknown {
+        assert_eq!((&owner.process, &owner.app), (&None, &None), "{owner:#?}");
+    }
+    // The new Process's network section holds none of them.
+    let detail = monitor.process_detail(&new_vpn).unwrap();
+    let network = detail
+        .network
+        .available()
+        .unwrap_or_else(|| panic!("network: {:?}", detail.network));
+    assert!(network.listening_ports.is_empty(), "{network:#?}");
+    assert!(network.connections.is_empty(), "{network:#?}");
 }
 
 #[test]

@@ -17,13 +17,16 @@
 //! socket is open, and answers each update request with one message per
 //! source.
 
+use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::mem;
 use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
-use chibechi_core::{Protocol, TcpState, Unavailable};
+use chibechi_core::{PortList, Protocol, TcpState, Unavailable, port_list};
 use serde::{Deserialize, Serialize};
+
+use crate::libproc;
 
 const CONTROL_NAME: &[u8] = b"com.apple.network.statistics";
 
@@ -98,6 +101,10 @@ pub struct Found {
     pub local: SocketAddr,
     pub remote: Option<SocketAddr>,
     pub pid: u32,
+    /// The PID version of `pid` right after the read, or `None` when macOS
+    /// did not give it, as when the Process ended. The app gives the socket
+    /// an owner only by PID and PID version (ADR 0004).
+    pub pid_version: Option<u32>,
     pub bytes_in: u64,
     pub bytes_out: u64,
     /// When the socket opened, in ticks of `mach_continuous_time`, if the
@@ -123,6 +130,11 @@ impl Found {
         )
             .hash(&mut hasher);
         hasher.finish()
+    }
+
+    /// The list of the Ports page the socket goes to, if any.
+    pub fn port_list(&self) -> Option<PortList> {
+        port_list(self.protocol, self.local, self.remote)
     }
 }
 
@@ -220,7 +232,8 @@ impl NetworkStatistics {
         Ok(client)
     }
 
-    /// Every socket the network statistics follow, each with its source id.
+    /// Every socket the network statistics follow, each with its source id
+    /// and the PID version of its PID.
     pub fn sockets(&mut self) -> Result<Vec<Found>, Unavailable> {
         let mut sockets = Vec::new();
         let mut request = self.header(GET_UPDATE, 24, CONTINUATION);
@@ -233,6 +246,13 @@ impl NetworkStatistics {
             }
             Ok(())
         })? {}
+        // One read per PID: many sockets share one.
+        let mut pid_versions = HashMap::new();
+        for socket in &mut sockets {
+            socket.pid_version = *pid_versions
+                .entry(socket.pid)
+                .or_insert_with(|| libproc::pid_version(socket.pid).available().copied());
+        }
         Ok(sockets)
     }
 
@@ -343,6 +363,8 @@ fn socket(update: &[u8]) -> Result<Option<Found>, Unavailable> {
         remote: socket_address(descriptor, layout.remote)?
             .filter(|remote| remote.port() != 0 || !remote.ip().is_unspecified()),
         pid: field(descriptor, layout.pid).ok_or_else(layout_error)?,
+        // `NetworkStatistics::sockets` reads it once per PID.
+        pid_version: None,
         bytes_in: field(update, UPDATE_BYTES_IN).ok_or_else(layout_error)?,
         bytes_out: field(update, UPDATE_BYTES_OUT).ok_or_else(layout_error)?,
         start_ticks,

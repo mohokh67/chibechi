@@ -12,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use crate::labels::is_known_system_process;
 use crate::launchd;
 use crate::{
-    App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp, Unavailable, Value, apps,
+    ActionTarget, App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp,
+    Unavailable, Value, apps,
 };
 
 /// launchd's PID. macOS never gives it to another Process.
@@ -37,6 +38,10 @@ pub struct Socket {
     pub remote: Option<SocketAddr>,
     /// The PID of the Process that used the socket last, which holds it.
     pub owner_pid: u32,
+    /// The PID version that PID had when the Platform read the socket, or
+    /// `None` when macOS did not give it. Only the Process with this PID
+    /// and PID version owns the socket (ADR 0004).
+    pub owner_pid_version: Option<u32>,
     /// How many bytes came in through the socket since it opened.
     pub bytes_in: Value<f64>,
     /// How many bytes went out through the socket since it opened.
@@ -202,8 +207,9 @@ impl Exposure {
 pub struct Owner {
     /// The PID the kernel names as the holder.
     pub pid: u32,
-    /// The Process with that PID in the same Sample, or `None` when no
-    /// running Process has it (it ended since).
+    /// The Process with that PID and the socket's PID version in the same
+    /// Sample, or `None` when no Process has both: it ended since, another
+    /// Process got its PID, or macOS gave no PID version.
     pub process: Option<Process>,
     /// The App of the Process, or `None` when it belongs to no App.
     pub app: Option<App>,
@@ -451,12 +457,17 @@ impl Ports {
             .iter()
             .map(|process| (process.pid, process))
             .collect();
-        let owner = |socket: &Socket| Owner {
-            pid: socket.owner_pid,
-            process: process_by_pid
+        let owner = |socket: &Socket| {
+            let process = process_by_pid
                 .get(&socket.owner_pid)
-                .map(|&process| process.clone()),
-            app: app_by_pid.get(&socket.owner_pid).map(|&app| app.clone()),
+                .filter(|process| socket.is_held_by(process));
+            Owner {
+                pid: socket.owner_pid,
+                process: process.map(|&process| process.clone()),
+                app: process
+                    .and_then(|_| app_by_pid.get(&socket.owner_pid))
+                    .map(|&app| app.clone()),
+            }
         };
 
         let launchd_services = |socket: &Socket| {
@@ -631,6 +642,34 @@ impl<'a, T> PortRows<'a, T> {
     }
 }
 
+/// A list of the Ports page, in the order the page shows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PortList {
+    ListeningPorts,
+    Connections,
+}
+
+/// The list a socket with this protocol, local address and remote end goes
+/// to: Listening Ports (TCP Listen, or UDP with no remote end), Connections
+/// (any other socket with a remote end), or neither (`None`): a socket with
+/// no port yet, or a TCP socket that neither listens nor connects.
+pub fn port_list(
+    protocol: Protocol,
+    local: SocketAddr,
+    remote: Option<SocketAddr>,
+) -> Option<PortList> {
+    if local.port() == 0 {
+        return None;
+    }
+    match (protocol, remote) {
+        (Protocol::Tcp(TcpState::Listen), _) | (Protocol::Udp, None) => {
+            Some(PortList::ListeningPorts)
+        }
+        (_, Some(_)) => Some(PortList::Connections),
+        (Protocol::Tcp(_), None) => None,
+    }
+}
+
 /// What the Ports queries make of a socket.
 enum Kind {
     Listening,
@@ -638,18 +677,25 @@ enum Kind {
 }
 
 impl Socket {
-    /// A Listening Port (TCP Listen, or UDP with no remote end), a
-    /// Connection (any other socket with a remote end), or neither: a socket
-    /// with no port yet, or a TCP socket that neither listens nor connects.
+    /// A Listening Port, a Connection, or neither (see [`port_list`]).
     fn kind(&self) -> Option<Kind> {
-        if self.local.port() == 0 {
-            return None;
+        match port_list(self.protocol, self.local, self.remote)? {
+            PortList::ListeningPorts => Some(Kind::Listening),
+            PortList::Connections => self.remote.map(Kind::Connection),
         }
-        match (self.protocol, self.remote) {
-            (Protocol::Tcp(TcpState::Listen), _) | (Protocol::Udp, None) => Some(Kind::Listening),
-            (_, Some(remote)) => Some(Kind::Connection(remote)),
-            (Protocol::Tcp(_), None) => None,
-        }
+    }
+
+    /// Whether exactly `process` holds the socket: the same PID and PID
+    /// version, as [`Process::is_same_process`] asks. Without a PID version
+    /// ChiBeChi cannot be sure, so the answer is no.
+    fn is_held_by(&self, process: &Process) -> bool {
+        self.owner_pid_version.is_some_and(|pid_version| {
+            ActionTarget::of(process)
+                == Some(ActionTarget {
+                    pid: self.owner_pid,
+                    pid_version,
+                })
+        })
     }
 }
 
@@ -686,10 +732,12 @@ fn is_hidden_char(char: char) -> bool {
 
 /// Adds to `own`, the socket list the Platform read itself, the sockets of
 /// Protected Processes from `helper`, the Helper's list of every user's
-/// sockets. Each Process gets its sockets from one list only: a Protected
-/// Process from the Helper's, every other Process (own, ended, or with an
-/// unknown label) from the Platform's own. So no socket comes twice, though
-/// the two lists number their sockets apart.
+/// sockets. The sockets of each PID come from one list only: the PID of a
+/// Protected Process from the Helper's, every other PID (own, ended, or
+/// with an unknown label) from the Platform's own. So no socket comes
+/// twice, though the two lists number their sockets apart. This picks a
+/// list, not an owner: [`Ports::of`] still checks the PID version, so a
+/// socket of a later Process that got the PID has no owner.
 pub(crate) fn add_helper_sockets(
     own: &mut Vec<Socket>,
     helper: Vec<Socket>,

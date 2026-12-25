@@ -122,6 +122,7 @@ fn socket(
         local: address(local),
         remote: remote.map(address),
         owner_pid,
+        owner_pid_version: Some(owner_pid + 10_000),
         bytes_in: Value::Available(4_000.0),
         bytes_out: Value::Available(1_000.0),
         opened_at: Value::Available(Timestamp::from(UNIX_EPOCH)),

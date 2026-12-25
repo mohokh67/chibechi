@@ -5,6 +5,7 @@
 use std::net::TcpListener;
 
 use chibechi_core::{Protocol, TcpState};
+use chibechi_helper::libproc::pid_version;
 use chibechi_helper::protocol::{ProtocolError, Reply, Request, decode_reply, encode_request};
 use chibechi_helper::server::answer;
 use chibechi_helper::sockets::{Found, read_sockets};
@@ -38,6 +39,12 @@ fn the_root_read_run_as_this_user_gives_this_users_own_sockets() {
 
     let socket = listening_socket_of(&listener, &sockets);
     assert_eq!(socket.pid, std::process::id());
+    // So the app can name exactly this Process as the owner.
+    assert_eq!(
+        socket.pid_version,
+        pid_version(std::process::id()).available().copied()
+    );
+    assert!(socket.pid_version.is_some());
     assert_eq!(socket.remote, None);
     assert!(socket.age_ticks.is_some(), "{socket:?}");
 }

@@ -1,7 +1,9 @@
 //! The messages between the app and the Helper, and the rules each side
 //! checks on what it receives.
 
-use chibechi_core::{ActionError, ProcessAction, Protocol, Signal, TcpState, Unavailable, Value};
+use chibechi_core::{
+    ActionError, PortList, ProcessAction, Protocol, Signal, TcpState, Unavailable, Value,
+};
 use chibechi_helper::detail::{Counters, Descriptor, Detail, MemorySizes, ThreadTime};
 use chibechi_helper::libproc::Usage;
 use chibechi_helper::protocol::{
@@ -390,6 +392,7 @@ fn found(id: u64) -> Found {
         local: "0.0.0.0:22".parse().unwrap(),
         remote: None,
         pid: 400,
+        pid_version: Some(10_400),
         bytes_in: 0,
         bytes_out: 0,
         start_ticks: Some(1_000_000),
@@ -408,6 +411,7 @@ fn longest_found() -> Found {
         local: widest,
         remote: Some(widest),
         pid: u32::MAX,
+        pid_version: Some(u32::MAX),
         bytes_in: u64::MAX,
         bytes_out: u64::MAX,
         start_ticks: Some(u64::MAX),
@@ -447,6 +451,7 @@ fn the_app_reads_the_socket_list_the_helper_wrote() {
                 Found {
                     protocol: Protocol::Tcp(TcpState::Established),
                     remote: Some("[2a04:4e42::1]:443".parse().unwrap()),
+                    pid_version: None,
                     start_ticks: None,
                     age_ticks: None,
                     ..found(2)
@@ -493,6 +498,38 @@ fn a_socket_list_longer_than_the_limit_is_cut_short_and_says_so() {
     let list = SocketList::capped(vec![found(1); 3]);
     assert_eq!(list.sockets.len(), 3);
     assert!(!list.cut_short);
+}
+
+#[test]
+fn a_cut_leaves_out_connections_before_any_listening_port() {
+    let connection = |id| Found {
+        protocol: Protocol::Tcp(TcpState::Established),
+        remote: Some("203.0.113.5:443".parse().unwrap()),
+        ..found(id)
+    };
+    let no_port = Found {
+        local: "0.0.0.0:0".parse().unwrap(),
+        ..found(u64::MAX)
+    };
+    // The kernel's order puts the Listening Ports last.
+    let mut sockets = vec![no_port];
+    sockets.extend((0..MAX_SOCKETS as u64).map(connection));
+    sockets.extend((1_000_000..1_000_010).map(found));
+
+    let list = SocketList::capped(sockets);
+
+    assert!(list.cut_short);
+    assert_eq!(list.sockets.len(), MAX_SOCKETS);
+    let ids: Vec<u64> = list.sockets.iter().map(|socket| socket.id).collect();
+    // Every Listening Port, then Connections, each in the order read; the
+    // socket the Ports page does not show goes first.
+    assert_eq!(ids[..10], (1_000_000..1_000_010).collect::<Vec<_>>());
+    assert_eq!(ids[10..], (0..MAX_SOCKETS as u64 - 10).collect::<Vec<_>>());
+    assert!(
+        list.sockets[..10]
+            .iter()
+            .all(|socket| socket.port_list() == Some(PortList::ListeningPorts))
+    );
 }
 
 #[test]
