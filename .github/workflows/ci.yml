@@ -33,11 +33,8 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-${{ github.ref }}
       cancel-in-progress: true
-    # macos-15 is an arm64 (Apple Silicon) runner, inside the app's supported
-    # range (LSMinimumSystemVersion 14.0). In December 2026 GitHub often gave
-    # macos-26 arm64 jobs no runner at all ("not acquired by Runner of type
-    # hosted"), so every run was cancelled before its first step.
-    runs-on: macos-15
+    # macos-26 is an arm64 (Apple Silicon) runner.
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
