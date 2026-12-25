@@ -8,6 +8,18 @@ The Memory page shows memory pressure for the last 60 seconds as a strip of gree
 
 The CPU page also shows each cluster on its own: performance cores apart from efficiency cores, with a bar for the load of each core and a chart of the cluster's clock speed. Then come the user/system split of the load, the load average over the last 1, 5 and 15 minutes as Terminal's `uptime` shows it, and CPU power in watts where the Mac reports it (an M6 with macOS 27.3 does not, so it reads "Unavailable"). None of this needs root. At the bottom, the CPU page lists the 5 Processes that use the most CPU. The Processes page lists every running Process with its CPU, memory, disk read and write speed, threads, user, PID and path. Click a column's sort arrow to sort by it, type in the search box to find a Process by name or PID, and hover a column header to learn what it means. macOS hides the CPU, memory, disk use and thread count of Protected Processes (those of other users, such as root) from normal apps. Without the Helper, ChiBeChi runs in Limited Mode and shows those values as "Unavailable", with the reason on hover, never as 0.
 
+## Install
+
+There is no release yet. From the first release on, each release on [GitHub Releases](https://github.com/mohokh67/chibechi/releases) has a disk image, `ChiBeChi-<version>.dmg`. Open it and drag ChiBeChi to Applications. It is signed with a Developer ID and notarized by Apple, so macOS opens it without a security warning.
+
+With Homebrew:
+
+```sh
+brew install --cask mohokh67/chibechi/chibechi
+```
+
+Maintainers: `docs/release.md` says how to cut a release.
+
 ## The Helper
 
 The Helper is an optional part of ChiBeChi that reads the hidden data of Protected Processes as root. It is a launch daemon inside ChiBeChi.app. Click Install Helper in the ChiBeChi menu, then allow ChiBeChi under Allow in the Background in System Settings (macOS asks for an admin password). ChiBeChi then shows CPU, memory and threads for every Process. Click Uninstall Helper to remove it, and ChiBeChi goes back to Limited Mode.
