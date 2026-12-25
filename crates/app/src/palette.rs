@@ -26,7 +26,9 @@ const TINT_OPACITY: f32 = 0.35;
 /// How strongly a Level's pattern covers its tint.
 const PATTERN_OPACITY: f32 = 0.6;
 
-/// The color of `level`, for a chart band, a legend swatch or a Level chip.
+/// The color of `level`, without its pattern: only for something that also
+/// gives the Level's name in text, such as a Level chip. Elsewhere use
+/// [`level_area`].
 pub fn level_color(level: Level) -> Hsla {
     rgb(base(level)).alpha(TINT_OPACITY).into()
 }
@@ -66,10 +68,11 @@ fn pattern_color(level: Level) -> Option<Hsla> {
 /// point on a Retina display.
 fn level_pattern(level: Level) -> Option<Background> {
     let color = pattern_color(level)?;
-    Some(match level {
-        Level::Red => checkerboard(color, 3.),
-        _ => pattern_slash(color, 2., 6.),
-    })
+    match level {
+        Level::Green => None,
+        Level::Yellow => Some(pattern_slash(color, 2., 6.)),
+        Level::Red => Some(checkerboard(color, 3.)),
+    }
 }
 
 /// Follows the system dark or light appearance in `window`, now and whenever
