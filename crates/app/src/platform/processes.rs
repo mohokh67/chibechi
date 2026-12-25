@@ -502,10 +502,10 @@ impl ProcessReader {
 /// details or in the same call: a Process Action names its Process with it.
 ///
 /// While the Process rests (`earlier`, at `now`), one call reads its PID
-/// version and short BSD info; when both still match, its task info is not
-/// read. macOS refuses task info by user. So when it refused this Process in
-/// the previous Sample and the Process still runs as the same user, ChiBeChi
-/// does not ask again.
+/// version and BSD info; when its PID version and user still match, its task
+/// info is not read. macOS refuses task info by user. So when it refused
+/// this Process in the previous Sample and the Process still runs as the
+/// same user, ChiBeChi does not ask again.
 fn read_info(
     pid: u32,
     earlier: Option<&Known>,
