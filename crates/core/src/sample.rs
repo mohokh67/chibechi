@@ -6,7 +6,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CpuCluster, LoadAverage, Memory};
+use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -21,12 +21,28 @@ pub struct Sample {
     /// System-wide CPU metrics.
     #[serde(default)]
     pub cpu: Cpu,
+    /// GPU load, clock speed and power.
+    #[serde(default)]
+    pub gpu: Gpu,
+    /// Disk read and write speed, the space on each volume and SSD health.
+    #[serde(default)]
+    pub disk: Disk,
+    /// Temperatures, fan speeds and power draw.
+    #[serde(default)]
+    pub sensors: Sensors,
+    /// Battery details, or why there are none (for example, this Mac has no
+    /// battery).
+    #[serde(default)]
+    pub battery: Value<Battery>,
     /// Every Process that was running.
     #[serde(default)]
     pub processes: Value<Vec<Process>>,
     /// System-wide memory metrics.
     #[serde(default)]
     pub memory: Memory,
+    /// The traffic of each Network Interface.
+    #[serde(default)]
+    pub network: Network,
 }
 
 /// System-wide CPU metrics.
@@ -68,6 +84,13 @@ pub struct Process {
     pub name: String,
     /// The user account the Process runs as, such as "root".
     pub user: String,
+    /// Whether this is a Protected Process: it runs as a user other than the
+    /// one ChiBeChi runs as.
+    #[serde(default)]
+    pub protected: Value<bool>,
+    /// The kind of volume that holds the program file.
+    #[serde(default)]
+    pub volume: Value<ProgramVolume>,
     /// Where the program file is on disk.
     #[serde(default)]
     pub path: Value<String>,
@@ -98,9 +121,30 @@ pub struct Process {
     /// compressed memory included, as in Activity Monitor's Memory column.
     #[serde(default)]
     pub memory_bytes: Value<f64>,
+    /// GPU use since the previous Sample, where 100 is the whole GPU busy all
+    /// the time. macOS gives it for every Process, Protected Processes
+    /// included, and a Process that has not used the GPU reads 0.
+    #[serde(default)]
+    pub gpu_percent: Value<f64>,
+    /// Bytes read from disk per second since the previous Sample. Data
+    /// macOS already held in memory does not count.
+    #[serde(default)]
+    pub disk_read_bytes_per_second: Value<f64>,
+    /// Bytes written to disk per second since the previous Sample.
+    #[serde(default)]
+    pub disk_write_bytes_per_second: Value<f64>,
     /// How many threads the Process runs.
     #[serde(default)]
     pub threads: Value<f64>,
+    /// Bytes per second the Process received from the network since the
+    /// previous Sample. Data between Processes inside this Mac (loopback) is
+    /// not counted.
+    #[serde(default)]
+    pub download_bytes_per_second: Value<f64>,
+    /// Bytes per second the Process sent to the network since the previous
+    /// Sample, loopback not counted.
+    #[serde(default)]
+    pub upload_bytes_per_second: Value<f64>,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.
@@ -128,6 +172,12 @@ impl From<SystemTime> for Timestamp {
     fn from(time: SystemTime) -> Self {
         let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+impl From<Timestamp> for SystemTime {
+    fn from(timestamp: Timestamp) -> Self {
+        UNIX_EPOCH + Duration::from_millis(timestamp.0)
     }
 }
 
@@ -174,6 +224,20 @@ pub enum Unavailable {
     /// The value is a clock speed, and the cores rested the whole time since
     /// the previous Sample, so they had no speed to measure.
     Resting,
+    /// The value is a battery detail, and this Mac has no battery.
+    NoBattery,
+    /// The value is about a charger, and none is connected.
+    NoCharger,
+    /// The value is the battery time left, and the Mac runs on its charger.
+    OnCharger,
+    /// macOS has not finished estimating the value yet.
+    Estimating,
+    /// macOS gives the value only to Apps that may use Location, such as
+    /// the Wi-Fi network name.
+    NeedsLocationPermission,
+    /// History has no Sample for this time: ChiBeChi was not running, or the
+    /// Mac was asleep.
+    NoSample,
 }
 
 impl fmt::Display for Unavailable {
@@ -187,6 +251,14 @@ impl fmt::Display for Unavailable {
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
             Unavailable::NotReported => f.write_str("this Mac does not report it"),
             Unavailable::Resting => f.write_str("the cores rested the whole time"),
+            Unavailable::NoBattery => f.write_str("this Mac has no battery"),
+            Unavailable::NoCharger => f.write_str("no charger is connected"),
+            Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
+            Unavailable::Estimating => f.write_str("macOS is still estimating it"),
+            Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
+            Unavailable::NoSample => f.write_str(
+                "no Sample saved for this time, ChiBeChi was not running or the Mac was asleep",
+            ),
         }
     }
 }

@@ -67,6 +67,45 @@ pub const PROCESS_MEMORY: Metric = Metric {
     levels: None,
 };
 
+/// How much GPU time one Process used.
+pub const PROCESS_GPU: Metric = Metric {
+    name: "GPU",
+    summary: "How much of the GPU's time this Process used in the last moment, where 100% is the \
+        whole GPU busy all the time.",
+    explanation: "The GPU (graphics processor) draws the screen and runs games, video effects and \
+        machine learning. This number is how much of the GPU's time the work of this Process \
+        took since the last Sample. Most Processes use none. Apps that draw a lot, such as \
+        games, video editors and web browsers that play video, use the most. macOS gives this \
+        number for every Process, Protected Processes included, so it needs no Helper.",
+    unit: Unit::Percent,
+    levels: None,
+};
+
+/// How fast one Process reads from disk.
+pub const PROCESS_DISK_READ: Metric = Metric {
+    name: "Disk read",
+    summary: "How much data this Process read from disk each second in the last moment.",
+    explanation: "A Process reads from the disk when it opens files, loads its own program or \
+        looks through folders. This number is how much it read from the disk each second since \
+        the last Sample. Data that macOS already keeps in memory is not counted, because \
+        reading it does not touch the disk. A Process that reads a lot for a long time can make \
+        other Apps wait for the disk.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
+/// How fast one Process writes to disk.
+pub const PROCESS_DISK_WRITE: Metric = Metric {
+    name: "Disk write",
+    summary: "How much data this Process wrote to disk each second in the last moment.",
+    explanation: "A Process writes to the disk when it saves files, keeps caches or writes logs. \
+        This number is how much it wrote to the disk each second since the last Sample. A \
+        Process that writes a lot for a long time can make other Apps wait for the disk, and \
+        it wears the SSD a little faster.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
 /// How many threads one Process runs.
 pub const PROCESS_THREADS: Metric = Metric {
     name: "Threads",
@@ -77,6 +116,30 @@ pub const PROCESS_THREADS: Metric = Metric {
         Processes run from a few to a few dozen threads. A high number is not a problem by \
         itself.",
     unit: Unit::Count,
+    levels: None,
+};
+
+/// How fast one Process receives data from the network.
+pub const PROCESS_DOWNLOAD: Metric = Metric {
+    name: "Download",
+    summary: "How fast this Process receives data from the network, in bytes each second.",
+    explanation: "This is how much data arrived over the network for this Process since the \
+        last Sample, counted each second. Data that Processes send each other inside this Mac \
+        is not counted, because it never leaves the Mac. macOS gives ChiBeChi this number for \
+        your own Processes only, so it is unavailable for Protected Processes.",
+    unit: Unit::FileSizePerSecond,
+    levels: None,
+};
+
+/// How fast one Process sends data to the network.
+pub const PROCESS_UPLOAD: Metric = Metric {
+    name: "Upload",
+    summary: "How fast this Process sends data to the network, in bytes each second.",
+    explanation: "This is how much data this Process sent over the network since the last \
+        Sample, counted each second. Data that Processes send each other inside this Mac is not \
+        counted, because it never leaves the Mac. macOS gives ChiBeChi this number for your own \
+        Processes only, so it is unavailable for Protected Processes.",
+    unit: Unit::FileSizePerSecond,
     levels: None,
 };
 
@@ -113,16 +176,18 @@ impl Metric {
                     .map(|level| (level, levels.name(level).to_owned())),
             );
         }
-        let yellow = self.unit.format_scale(levels.yellow_from);
-        let red = self.unit.format_scale(levels.red_from);
-        Some(
-            [
-                (Level::Green, format!("under {yellow}")),
-                (Level::Yellow, format!("{yellow} to {red}")),
-                (Level::Red, format!("{red} or more")),
-            ]
-            .map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))),
-        )
+        let [(bottom, _), (middle, low), (top, high)] = levels.bands();
+        let low = self.unit.format_scale(low);
+        let high = self.unit.format_scale(high);
+        let mut legend = [
+            (bottom, format!("under {low}")),
+            (middle, format!("{low} to {high}")),
+            (top, format!("{high} or more")),
+        ];
+        if levels.lower_is_worse() {
+            legend.reverse();
+        }
+        Some(legend.map(|(level, range)| (level, format!("{}: {range}", levels.name(level)))))
     }
 }
 
@@ -135,12 +200,16 @@ pub enum Level {
 }
 
 /// Where a metric turns yellow and red, and what each Level is called for it.
-/// A higher value is always the less healthy one.
+///
+/// Usually a higher value is the less healthy one. When `red_from` is below
+/// `yellow_from`, a lower value is the less healthy one, as for battery
+/// charge or Wi-Fi signal strength. Either way, each Level starts at its
+/// boundary value and goes up to the next boundary, not included.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Levels {
-    /// The lowest yellow value. Every lower value is green.
+    /// The value where yellow starts.
     pub yellow_from: f64,
-    /// The lowest red value.
+    /// The value where red starts.
     pub red_from: f64,
     /// What green means for this metric, in plain words.
     pub green_name: &'static str,
@@ -152,12 +221,36 @@ pub struct Levels {
 
 impl Levels {
     fn level(&self, value: f64) -> Level {
-        if value >= self.red_from {
-            Level::Red
-        } else if value >= self.yellow_from {
-            Level::Yellow
+        let [(bottom, _), (middle, low), (top, high)] = self.bands();
+        if value >= high {
+            top
+        } else if value >= low {
+            middle
         } else {
-            Level::Green
+            bottom
+        }
+    }
+
+    /// Whether a lower value is the less healthy one, as for battery charge.
+    fn lower_is_worse(&self) -> bool {
+        self.red_from < self.yellow_from
+    }
+
+    /// Each Level with the value where it starts, lowest values first. The
+    /// first Level covers every value below the second one's start.
+    pub fn bands(&self) -> [(Level, f64); 3] {
+        if self.lower_is_worse() {
+            [
+                (Level::Red, f64::NEG_INFINITY),
+                (Level::Yellow, self.red_from),
+                (Level::Green, self.yellow_from),
+            ]
+        } else {
+            [
+                (Level::Green, f64::NEG_INFINITY),
+                (Level::Yellow, self.yellow_from),
+                (Level::Red, self.red_from),
+            ]
         }
     }
 
@@ -180,17 +273,9 @@ pub enum Unit {
     /// A memory size in bytes, written like Activity Monitor's Memory column
     /// (base 1024): "1,000 bytes", "976 KB", "11.8 MB", "1.15 GB".
     MemorySize,
-    /// A whole number, with thousands separators: "1,234".
+    /// A whole number, with thousands separators, such as a battery's cycle
+    /// count: "1,024".
     Count,
-    /// A number with two decimals, as Terminal writes the load average:
-    /// "2.31".
-    Decimal,
-    /// A clock speed, given in megahertz and written like "972 MHz" or, from
-    /// 1,000 MHz, "3.21 GHz". A chart of it goes from 0 to `full_scale` MHz.
-    Megahertz { full_scale: u16 },
-    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
-    /// to `full_scale` watts.
-    Watts { full_scale: u16 },
     /// A memory size of the whole Mac, written like the memory summary under
     /// Activity Monitor's Memory table: the same as [`Unit::MemorySize`], but
     /// with every decimal kept and zero written as a number: "32.00 GB",
@@ -202,24 +287,61 @@ pub enum Unit {
     /// A Level that macOS reports itself instead of an amount: 0 is green, 1
     /// yellow and 2 red. It reads as the Level's name, such as "Normal".
     Level,
+    /// A number with two decimals, as Terminal writes the load average:
+    /// "2.31".
+    Decimal,
+    /// A clock speed, given in megahertz and written like "972 MHz" or, from
+    /// 1,000 MHz, "3.21 GHz". A chart of it goes from 0 to `full_scale` MHz.
+    Megahertz { full_scale: u16 },
+    /// Power in watts with one decimal: "4.2 W". A chart of it goes from 0
+    /// to `full_scale` watts.
+    Watts { full_scale: u16 },
+    /// A percent from 0 to 100 with no decimals, like Activity Monitor's
+    /// remaining battery charge: "87%".
+    WholePercent,
+    /// Degrees Celsius with no decimals: "45°C".
+    Celsius,
+    /// Fan speed in revolutions per minute: "1,200 rpm".
+    Rpm,
+    /// A duration in minutes, written as hours and minutes like Activity
+    /// Monitor's battery time remaining: "3:05".
+    Minutes,
+    /// A size in bytes, written like Finder writes file and disk sizes
+    /// (base 1000): "999 bytes", "1 KB", "12.3 MB", "494.38 GB".
+    FileSize,
+    /// Bytes moved each second, written like [`Unit::FileSize`] per second,
+    /// with zero as a number: "0 bytes/s", "12.3 MB/s".
+    FileSizePerSecond,
+    /// A radio signal level in decibel-milliwatts, as the Wi-Fi menu writes
+    /// it: "-57 dBm". It is below 0, and closer to 0 is stronger.
+    Dbm,
+    /// A link speed in megabits per second, with no decimals: "1,200 Mbps".
+    Mbps,
 }
 
 impl Unit {
-    fn format(self, value: f64) -> String {
+    pub(crate) fn format(self, value: f64) -> String {
         match self {
             Unit::Percent => format!("{value:.1}%"),
             Unit::MemorySize => format_memory_size(value, false),
             Unit::Count => group_thousands(value.round() as u64),
+            Unit::SystemMemorySize => format_memory_size(value, true),
+            Unit::MemorySizePerSecond => format!("{}/s", format_memory_size(value, true)),
+            // Only a Level metric without Levels gets here; it has no names.
+            Unit::Level => format!("{value:.0}"),
             Unit::Decimal => format!("{value:.2}"),
             Unit::Megahertz { .. } if value.round() >= 1000.0 => {
                 format!("{:.2} GHz", value / 1000.0)
             }
             Unit::Megahertz { .. } => format!("{value:.0} MHz"),
             Unit::Watts { .. } => format!("{value:.1} W"),
-            Unit::SystemMemorySize => format_memory_size(value, true),
-            Unit::MemorySizePerSecond => format!("{}/s", format_memory_size(value, true)),
-            // Only a Level metric without Levels gets here; it has no names.
-            Unit::Level => format!("{value:.0}"),
+            Unit::WholePercent => format!("{value:.0}%"),
+            Unit::Celsius | Unit::Rpm | Unit::Minutes => self.format_scale(value),
+            Unit::FileSize => format_file_size(value),
+            Unit::FileSizePerSecond if value.round() == 0.0 => String::from("0 bytes/s"),
+            Unit::FileSizePerSecond => format!("{}/s", format_file_size(value)),
+            Unit::Dbm => format!("{value:.0} dBm"),
+            Unit::Mbps => format!("{} Mbps", group_thousands(value.round() as u64)),
         }
     }
 
@@ -227,16 +349,25 @@ impl Unit {
     /// has no fixed top and a chart scales to its data.
     pub fn full_scale(self) -> Option<f64> {
         match self {
-            Unit::Percent => Some(100.0),
+            Unit::Percent | Unit::WholePercent => Some(100.0),
             Unit::Megahertz { full_scale } | Unit::Watts { full_scale } => {
                 Some(f64::from(full_scale))
             }
+            // Apple Silicon slows down to cool itself at about 100°C.
+            Unit::Celsius => Some(110.0),
+            // Mac fans top out at about 5,000 to 6,000 rpm.
+            Unit::Rpm => Some(6000.0),
+            Unit::Minutes => Some(600.0),
             Unit::MemorySize
             | Unit::Count
-            | Unit::Decimal
             | Unit::SystemMemorySize
             | Unit::MemorySizePerSecond
-            | Unit::Level => None,
+            | Unit::Level
+            | Unit::Decimal
+            | Unit::FileSize
+            | Unit::FileSizePerSecond
+            | Unit::Dbm
+            | Unit::Mbps => None,
         }
     }
 
@@ -244,7 +375,7 @@ impl Unit {
     /// boundary in a legend, with no decimals: "60%".
     pub fn format_scale(self, value: f64) -> String {
         match self {
-            Unit::Percent => format!("{value:.0}%"),
+            Unit::Percent | Unit::WholePercent => format!("{value:.0}%"),
             Unit::Decimal => trim_decimals(value, 2),
             Unit::Megahertz { .. } if value.round() >= 1000.0 => {
                 format!("{} GHz", trim_decimals(value / 1000.0, 1))
@@ -252,10 +383,20 @@ impl Unit {
             Unit::Watts { .. } => format!("{value:.0} W"),
             Unit::MemorySize
             | Unit::Count
-            | Unit::Megahertz { .. }
             | Unit::SystemMemorySize
             | Unit::MemorySizePerSecond
-            | Unit::Level => self.format(value),
+            | Unit::Level
+            | Unit::Megahertz { .. }
+            | Unit::FileSize
+            | Unit::FileSizePerSecond
+            | Unit::Dbm
+            | Unit::Mbps => self.format(value),
+            Unit::Celsius => format!("{value:.0}°C"),
+            Unit::Rpm => format!("{} rpm", group_thousands(value.round().max(0.0) as u64)),
+            Unit::Minutes => {
+                let minutes = value.round().max(0.0) as u64;
+                format!("{}:{:02}", minutes / 60, minutes % 60)
+            }
         }
     }
 }
@@ -318,6 +459,48 @@ fn format_memory_size(bytes: f64, pad: bool) -> String {
         }
     }
     unreachable!("a u64 byte count is under 16 EB")
+}
+
+/// Writes a size the way Finder writes it (`ByteCountFormatter.CountStyle
+/// .file`, checked on macOS 27.3): the same as [`format_memory_size`], but
+/// each unit is 1000 times the last and the rounded value stays under 1000:
+/// "999 bytes", "1 KB", "1 MB" for 999,500 bytes, "494.38 GB". It rounds in
+/// whole numbers, because dividing by 1000 is not exact in binary and
+/// 1,005,000,000 bytes must round up to "1.01 GB".
+fn format_file_size(bytes: f64) -> String {
+    const UNITS: [(&str, u32); 6] = [
+        ("KB", 0),
+        ("MB", 1),
+        ("GB", 2),
+        ("TB", 2),
+        ("PB", 2),
+        ("EB", 2),
+    ];
+    let bytes = bytes.round() as u64;
+    match bytes {
+        0 => return String::from("Zero KB"),
+        1 => return String::from("1 byte"),
+        2..1000 => return format!("{bytes} bytes"),
+        _ => {}
+    }
+    let mut unit_bytes: u128 = 1;
+    for (unit, decimals) in UNITS {
+        unit_bytes *= 1000;
+        let scale = 10_u128.pow(decimals);
+        // `bytes / unit_bytes` with `decimals` decimals, rounded half up.
+        let rounded = (u128::from(bytes) * scale * 2 + unit_bytes) / (unit_bytes * 2);
+        if rounded < 1000 * scale {
+            let whole = rounded / scale;
+            let fraction = format!("{:0width$}", rounded % scale, width = decimals as usize);
+            let fraction = fraction.trim_end_matches('0');
+            return if fraction.is_empty() {
+                format!("{whole} {unit}")
+            } else {
+                format!("{whole}.{fraction} {unit}")
+            };
+        }
+    }
+    unreachable!("a u64 byte count is under 19 EB")
 }
 
 /// A whole number with a comma between each group of three digits: "1,234".

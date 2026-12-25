@@ -185,6 +185,64 @@ impl History {
         Ok(points)
     }
 
+    /// Total CPU load over `count` equal stretches of time, each `every`
+    /// long, the last one holding `to`, oldest first. Each point is the
+    /// average of the values saved in its stretch, timed at the stretch's
+    /// start. Stretches start at whole multiples of `every` since the Unix
+    /// epoch, so a stretch keeps its value as `to` moves on.
+    ///
+    /// A stretch shorter than a minute averages every Sample. A longer one
+    /// averages the 1-minute averages (the minute in progress with its
+    /// Samples so far), which is far less to read. A stretch with no saved
+    /// value is unavailable ([`Unavailable::NoSample`]), never 0.
+    pub fn total_cpu_averages(
+        &self,
+        to: Timestamp,
+        every: Duration,
+        count: usize,
+    ) -> Result<Vec<Point>, HistoryError> {
+        let every = span_millis(every).max(1);
+        let last = start_of(millis(to), every);
+        let first = last - every * (count.saturating_sub(1) as i64);
+        let end = last + every - 1;
+        let mut averages: Vec<Average> = (0..count).map(|_| Average::default()).collect();
+        let mut add = |time: i64, value: &Value<f64>| {
+            if let Ok(index) = usize::try_from((time - first).div_euclid(every))
+                && let Some(average) = averages.get_mut(index)
+            {
+                average.add(value);
+            }
+        };
+        if every < MINUTE_MILLIS {
+            for point in self.total_cpu(timestamp(first), timestamp(end))? {
+                add(millis(point.timestamp), &point.value);
+            }
+        } else {
+            let in_progress = self.minute.as_ref().map(|minute| minute.start);
+            let mut statement = self.connection.prepare_cached(
+                // A minute saved at Quit can be in progress again after a
+                // restart: count it once.
+                "SELECT minute, total_cpu FROM minutes
+                 WHERE minute BETWEEN ?1 AND ?2 AND minute IS NOT ?3",
+            )?;
+            let mut rows = statement.query(params![first, end, in_progress])?;
+            while let Some(row) = rows.next()? {
+                add(row.get(0)?, &read_number(row.get_ref(1)?));
+            }
+            if let Some(minute) = &self.minute {
+                add(minute.start, &minute.total_cpu.value());
+            }
+        }
+        Ok(averages
+            .into_iter()
+            .enumerate()
+            .map(|(index, average)| Point {
+                timestamp: timestamp(first + every * index as i64),
+                value: average.value(),
+            })
+            .collect())
+    }
+
     /// The Processes saved for the minute that holds `moment`, in PID order:
     /// the top 20 for each resource, each with its averages over that minute.
     /// Empty when History has nothing for that minute.
@@ -202,6 +260,8 @@ impl History {
                     pid_version: Value::default(),
                     name: row.get(1)?,
                     user: row.get(2)?,
+                    protected: Value::default(),
+                    volume: Value::default(),
                     path: read_text(row.get_ref(3)?),
                     suspended: Value::default(),
                     parent_pid: Value::default(),
@@ -209,7 +269,12 @@ impl History {
                     started_at: Value::default(),
                     cpu_percent: read_number(row.get_ref(4)?),
                     memory_bytes: read_number(row.get_ref(5)?),
+                    gpu_percent: Value::default(),
+                    disk_read_bytes_per_second: Value::default(),
+                    disk_write_bytes_per_second: Value::default(),
                     threads: read_number(row.get_ref(6)?),
+                    download_bytes_per_second: Value::default(),
+                    upload_bytes_per_second: Value::default(),
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -308,12 +373,13 @@ impl Average {
         }
     }
 
-    /// The average, or why no value was available.
+    /// The average, or why no value was available. With no value added at
+    /// all, History had no Sample.
     fn value(&self) -> Value<f64> {
         if self.count > 0 {
             Value::Available(self.sum / f64::from(self.count))
         } else {
-            Value::Unavailable(self.unavailable.clone().unwrap_or(Unavailable::NotRecorded))
+            Value::Unavailable(self.unavailable.clone().unwrap_or(Unavailable::NoSample))
         }
     }
 }
@@ -462,5 +528,11 @@ fn span_millis(span: Duration) -> i64 {
 }
 
 fn start_of_minute(millis: i64) -> i64 {
-    millis - millis.rem_euclid(MINUTE_MILLIS)
+    start_of(millis, MINUTE_MILLIS)
+}
+
+/// The start of the stretch of `length` milliseconds that holds `millis`,
+/// counting stretches from the Unix epoch.
+fn start_of(millis: i64, length: i64) -> i64 {
+    millis - millis.rem_euclid(length)
 }

@@ -18,8 +18,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionTarget, Check, Evidence, FakePlatform, Finding, Level, MemoryMetric,
-    MemoryPressure, Monitor, NextStep, Process, ProcessAction, Sample, Subject, TOTAL_CPU,
-    Timestamp, Unavailable, Value, check_action, check_app_action, read_sample_file,
+    MemoryPressure, Monitor, NextStep, Process, ProcessAction, ProgramVolume, Sample, Subject,
+    TOTAL_CPU, Timestamp, Unavailable, Value, check_action, check_app_action, read_sample_file,
     write_sample_line,
 };
 
@@ -79,6 +79,8 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         pid_version: Value::Available(pid + 10_000),
         name: path.rsplit('/').next().unwrap().into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::Other),
         path: Value::Available(path.into()),
         suspended: Value::Available(false),
         parent_pid: Value::Available(1),
@@ -88,7 +90,12 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         )),
         cpu_percent: Value::Available(cpu),
         memory_bytes: Value::Available(memory),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(8.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
