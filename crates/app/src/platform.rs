@@ -14,7 +14,7 @@ mod processes;
 mod sensors;
 mod smc;
 
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chibechi_core::{ActionError, ActionTarget, Platform, ProcessAction, Sample, Timestamp};
 use mach2::mach_init::mach_host_self;
@@ -71,19 +71,67 @@ impl Drop for MacPlatform {
     }
 }
 
+/// Hears how much CPU time the sampling thread spent on each part of a
+/// Sample.
+type Spent<'a> = Option<&'a mut dyn FnMut(&'static str, Duration)>;
+
+impl MacPlatform {
+    /// Takes a Sample like [`Platform::sample`], and calls `spent` with the
+    /// CPU time this thread spent reading each part of it. For measuring what
+    /// a Sample costs (`examples/sample_costs.rs`).
+    pub fn sample_timed(&mut self, spent: &mut dyn FnMut(&'static str, Duration)) -> Sample {
+        self.read(Some(spent))
+    }
+
+    fn read(&mut self, mut spent: Spent<'_>) -> Sample {
+        let timestamp = Timestamp::from(SystemTime::now());
+        let cpu = timed("CPU", &mut spent, || self.cpu.read(self.host));
+        let gpu = timed("GPU", &mut spent, || self.gpu.read());
+        let disk = timed("Disk", &mut spent, || self.disk.read());
+        let sensors = timed("Sensors", &mut spent, || {
+            self.sensors
+                .read(cpu.power_watts.clone(), gpu.power_watts.clone())
+        });
+        Sample {
+            timestamp,
+            cpu,
+            gpu,
+            disk,
+            sensors,
+            battery: timed("Battery", &mut spent, battery::read),
+            processes: timed("Processes", &mut spent, || self.processes.read()),
+            memory: timed("Memory", &mut spent, || self.memory.read(self.host)),
+            network: timed("Network", &mut spent, || self.network.read()),
+        }
+    }
+}
+
+/// Runs `read`, and tells `spent`, if there is one, how much CPU time this
+/// thread spent in it.
+fn timed<T>(part: &'static str, spent: &mut Spent<'_>, read: impl FnOnce() -> T) -> T {
+    let Some(spent) = spent else {
+        return read();
+    };
+    let started = thread_cpu_time();
+    let value = read();
+    spent(part, thread_cpu_time().saturating_sub(started));
+    value
+}
+
+/// The CPU time this thread has used so far, user and system together.
+fn thread_cpu_time() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid `timespec` to fill in.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
 impl Platform for MacPlatform {
     fn sample(&mut self) -> Sample {
-        Sample {
-            timestamp: Timestamp::from(SystemTime::now()),
-            cpu: self.cpu.read(self.host),
-            gpu: self.gpu.read(),
-            disk: self.disk.read(),
-            sensors: self.sensors.read(),
-            battery: battery::read(),
-            processes: self.processes.read(),
-            memory: self.memory.read(self.host),
-            network: self.network.read(),
-        }
+        self.read(None)
     }
 
     fn run_action(
