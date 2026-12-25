@@ -188,6 +188,7 @@ fn recorded_interfaces_show_their_names_speeds_and_totals_vpn_included() {
 fn recorded_process_network_values_fill_own_processes_and_name_why_protected_ones_are_hidden() {
     let samples = recorded_samples();
     let mut monitor = Monitor::new(FakePlatform::new(samples.clone()));
+    monitor.watch_process_traffic(true);
 
     monitor.take_sample();
     let curl = |monitor: &Monitor<FakePlatform>| {
@@ -225,6 +226,39 @@ fn recorded_process_network_values_fill_own_processes_and_name_why_protected_one
     assert_eq!(top.processes.len(), 1);
     assert_eq!(top.processes[0].name, "curl");
     assert_eq!(top.unranked, 1, "launchd is not ranked as 0 bytes/s");
+}
+
+#[test]
+fn process_network_values_are_read_only_while_watched_and_never_zero_otherwise() {
+    let mut monitor = Monitor::new(FakePlatform::new(recorded_samples()));
+    let not_watched = Value::Unavailable(Unavailable::NotWatched);
+    let assert_not_watched = |monitor: &Monitor<FakePlatform>| {
+        let processes = monitor.processes().unwrap();
+        for process in processes {
+            assert_eq!(process.download_bytes_per_second, not_watched);
+            assert_eq!(process.upload_bytes_per_second, not_watched);
+        }
+        let top = top_processes(processes, Resource::Download, 5);
+        assert!(top.processes.is_empty(), "nothing is ranked as 0 bytes/s");
+        assert_eq!(top.unranked, processes.len());
+    };
+
+    monitor.take_sample();
+    monitor.take_sample();
+    assert_not_watched(&monitor);
+
+    monitor.watch_process_traffic(true);
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    let curl = processes
+        .iter()
+        .find(|process| process.name == "curl")
+        .unwrap();
+    assert!(curl.download_bytes_per_second.available().is_some());
+
+    monitor.watch_process_traffic(false);
+    monitor.take_sample();
+    assert_not_watched(&monitor);
 }
 
 #[test]

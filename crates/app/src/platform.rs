@@ -150,6 +150,10 @@ impl Platform for MacPlatform {
         self.network.watch_wifi(watch);
     }
 
+    fn watch_process_traffic(&mut self, watch: bool) {
+        self.processes.watch_traffic(watch);
+    }
+
     fn request_location_permission(&mut self) {
         self.network.request_location_permission();
     }

@@ -143,6 +143,15 @@ impl<P: Platform> Monitor<P> {
         }
     }
 
+    /// Whether the next Samples read each Process's download and upload
+    /// speed. The UI turns it on only while it shows a page with them,
+    /// because reading them costs CPU time. While it is off they are
+    /// [`Unavailable::NotWatched`], never 0, so a query or History that
+    /// ranks or averages them leaves those Samples out.
+    pub fn watch_process_traffic(&mut self, watch: bool) {
+        self.platform.watch_process_traffic(watch);
+    }
+
     /// The History this Monitor records to, if any.
     pub fn history(&self) -> Option<&History> {
         self.history.as_ref()

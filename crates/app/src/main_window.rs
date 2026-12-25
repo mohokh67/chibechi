@@ -149,11 +149,14 @@ impl Render for MainWindow {
                 .active(page == self.page)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.page = page;
-                    // Wi-Fi details cost CPU time to read, so only the
-                    // Network page reads them.
-                    sampler::monitor(cx)
-                        .lock()
-                        .watch_wifi(page == Page::Network);
+                    // Wi-Fi details and each Process's network use cost CPU
+                    // time to read, so only the pages that show them read
+                    // them.
+                    let monitor = sampler::monitor(cx);
+                    let mut monitor = monitor.lock();
+                    monitor.watch_wifi(page == Page::Network);
+                    monitor.watch_process_traffic(matches!(page, Page::Network | Page::Processes));
+                    drop(monitor);
                     if page == Page::Processes {
                         this.show_processes(cx);
                     }

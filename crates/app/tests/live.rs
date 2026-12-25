@@ -202,6 +202,17 @@ fn every_running_process_appears_including_protected_processes() {
     let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
+    // Network use is read only while a page that shows it is open.
+    for process in monitor.processes().unwrap() {
+        for value in [
+            &process.download_bytes_per_second,
+            &process.upload_bytes_per_second,
+        ] {
+            assert_eq!(value, &Value::Unavailable(Unavailable::NotWatched));
+        }
+    }
+    monitor.watch_process_traffic(true);
+    monitor.take_sample();
     thread::sleep(Duration::from_millis(200));
     monitor.take_sample();
 
@@ -914,6 +925,7 @@ fn own_process_upload_counts_what_it_sends_to_the_network_but_not_loopback() {
     const NETWORK_BYTES: usize = 64_000;
     let started = Instant::now();
     let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.watch_process_traffic(true);
     monitor.take_sample();
 
     // 1 MB to another socket of this Process, over loopback.

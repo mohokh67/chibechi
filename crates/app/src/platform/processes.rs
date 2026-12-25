@@ -1,5 +1,6 @@
 //! Reads every running Process from macOS with libproc, its GPU use from the
-//! IORegistry and its network use from NetworkStatistics.
+//! IORegistry and, while a page shows it, its network use from
+//! NetworkStatistics.
 //!
 //! What macOS gives a normal app, checked on macOS 27.3: the PID list, the
 //! short BSD info (name, user, parent, run state), the PID version, the
@@ -59,7 +60,7 @@ pub(super) struct ProcessReader {
     own_uid: libc::uid_t,
     /// Asks the Helper for the usage of Protected Processes.
     helper: Client,
-    /// What each Process moves over the network.
+    /// What each Process moves over the network, while it is watched.
     traffic: TrafficReader,
 }
 
@@ -354,6 +355,11 @@ impl ProcessReader {
         self.known = known;
         self.previous_read = Some(now);
         Value::Available(processes)
+    }
+
+    /// Whether [`ProcessReader::read`] reads each Process's network use.
+    pub(super) fn watch_traffic(&mut self, watch: bool) {
+        self.traffic.watch(watch);
     }
 
     /// Asks the Helper for the usage that macOS refused this app, for each

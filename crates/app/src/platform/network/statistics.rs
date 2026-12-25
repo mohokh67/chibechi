@@ -43,9 +43,13 @@ unsafe extern "C" {
     fn dispatch_release(object: *mut c_void);
 }
 
-/// Reads how fast each Process moved data over the network between Samples.
+/// Reads how fast each Process moved data over the network between Samples,
+/// only while it is watched: the framework works on threads of its own (about
+/// 2.4 ms of CPU time per Sample on a Mac with about 100 sockets).
 pub(in crate::platform) struct TrafficReader {
-    watch: Result<Watch, Unavailable>,
+    /// The manager while the speeds are watched, or why it could not start.
+    /// `None` while they are not watched.
+    watch: Option<Result<Watch, Unavailable>>,
     /// When the previous Sample was read.
     previous: Option<Instant>,
     own_uid: libc::uid_t,
@@ -68,18 +72,30 @@ struct Speeds {
 impl TrafficReader {
     pub(in crate::platform) fn new() -> Self {
         Self {
-            watch: Watch::start(),
+            watch: None,
             previous: None,
             // SAFETY: no preconditions.
             own_uid: unsafe { libc::getuid() },
         }
     }
 
+    /// Whether [`TrafficReader::read`] reads the speeds. Turning it on starts
+    /// a manager, so the first speeds come one Sample later; turning it off
+    /// stops the manager and its work.
+    pub(in crate::platform) fn watch(&mut self, watch: bool) {
+        if watch == self.watch.is_some() {
+            return;
+        }
+        self.watch = watch.then(Watch::start);
+        self.previous = None;
+    }
+
     /// The network speed of each Process since the previous call.
     pub(in crate::platform) fn read(&mut self) -> ProcessTraffic {
         let speeds = match &self.watch {
-            Ok(watch) => speeds(watch, &mut self.previous),
-            Err(reason) => Err(reason.clone()),
+            Some(Ok(watch)) => speeds(watch, &mut self.previous),
+            Some(Err(reason)) => Err(reason.clone()),
+            None => Err(Unavailable::NotWatched),
         };
         ProcessTraffic {
             speeds,
@@ -136,7 +152,8 @@ impl ProcessTraffic {
                 // An own Process that moved nothing.
                 None => (Value::Available(0.0), Value::Available(0.0)),
             },
-            Err(_) if protected => needs_helper(),
+            // While nothing is watched, nothing is read for any Process.
+            Err(reason) if protected && *reason != Unavailable::NotWatched => needs_helper(),
             Err(reason) => (
                 Value::Unavailable(reason.clone()),
                 Value::Unavailable(reason.clone()),

@@ -143,9 +143,11 @@ fn limited_mode_processes() -> Vec<Process> {
     ]
 }
 
-/// A Monitor that has taken one Sample with `processes`.
+/// A Monitor that has taken one Sample with `processes`, with their network
+/// use watched, as the Process table and the Network page do.
 fn monitor_with(processes: Vec<Process>) -> Monitor<FakePlatform> {
     let mut monitor = Monitor::new(FakePlatform::new(vec![sample(1, processes)]));
+    monitor.watch_process_traffic(true);
     monitor.take_sample();
     monitor
 }

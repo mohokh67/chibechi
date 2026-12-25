@@ -138,11 +138,13 @@ pub struct Process {
     pub threads: Value<f64>,
     /// Bytes per second the Process received from the network since the
     /// previous Sample. Data between Processes inside this Mac (loopback) is
-    /// not counted.
+    /// not counted. Read only while a page that shows it is open
+    /// ([`Monitor::watch_process_traffic`](crate::Monitor::watch_process_traffic)),
+    /// so [`Unavailable::NotWatched`] otherwise.
     #[serde(default)]
     pub download_bytes_per_second: Value<f64>,
     /// Bytes per second the Process sent to the network since the previous
-    /// Sample, loopback not counted.
+    /// Sample, loopback not counted. Read only while watched, as download.
     #[serde(default)]
     pub upload_bytes_per_second: Value<f64>,
 }
@@ -229,6 +231,9 @@ pub enum Unavailable {
     /// macOS gives the value only to Apps that may use Location, such as
     /// the Wi-Fi network name.
     NeedsLocationPermission,
+    /// ChiBeChi reads the value only while a page that shows it is open, to
+    /// save CPU time, and no such page was open at this Sample.
+    NotWatched,
 }
 
 impl fmt::Display for Unavailable {
@@ -247,6 +252,7 @@ impl fmt::Display for Unavailable {
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
             Unavailable::Estimating => f.write_str("macOS is still estimating it"),
             Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
+            Unavailable::NotWatched => f.write_str("read only while a page that shows it is open"),
         }
     }
 }

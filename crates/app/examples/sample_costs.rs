@@ -3,11 +3,12 @@
 //! answering the start page's queries, at the 1-second update rate. It does
 //! what `tests/cpu_budget.rs` does, part by part.
 //!
-//! Usage: `cargo run -p chibechi --example sample_costs -- [count]`
+//! Usage: `cargo run -p chibechi --example sample_costs -- [count] [traffic]`
 //!
 //! Takes `count` Samples (default 30), one per second, after a first one
 //! that is not counted. With `--release` it measures the build that ships,
-//! which CI runs the CPU budget test in.
+//! which CI runs the CPU budget test in. With `traffic` it also reads each
+//! Process's network use, as the Network and Processes pages do.
 
 use std::fs;
 use std::thread;
@@ -19,7 +20,7 @@ use chibechi_core::{
     TimeRange, UpdateRate,
 };
 
-const USAGE: &str = "usage: sample_costs [count]";
+const USAGE: &str = "usage: sample_costs [count] [traffic]";
 
 /// The real Platform, keeping how much CPU time each part of the newest
 /// Sample took.
@@ -46,6 +47,10 @@ impl Platform for TimedPlatform {
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
         self.platform.quit_app(target)
+    }
+
+    fn watch_process_traffic(&mut self, watch: bool) {
+        self.platform.watch_process_traffic(watch);
     }
 
     fn request_location_permission(&mut self) {
@@ -79,6 +84,11 @@ fn main() {
     let count: usize = std::env::args()
         .nth(1)
         .map_or(30, |count| count.parse().expect(USAGE));
+    let traffic = match std::env::args().nth(2).as_deref() {
+        None => false,
+        Some("traffic") => true,
+        Some(_) => panic!("{USAGE}"),
+    };
     let interval = UpdateRate::OneSecond.interval();
     // Like the app, record every Sample to History.
     let folder = std::env::temp_dir().join(format!("chibechi-sample-costs-{}", std::process::id()));
@@ -89,6 +99,7 @@ fn main() {
         newest: Vec::new(),
     };
     let mut monitor = Monitor::with_history(platform, history);
+    monitor.watch_process_traffic(traffic);
     // The first Sample looks up every Process's program, so it costs more
     // than the rest and is not counted.
     monitor.take_sample();
