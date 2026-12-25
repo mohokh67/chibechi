@@ -2,10 +2,14 @@
 //! Helper listens on an anonymous listener instead of its launchd service, so
 //! nothing is installed. Each test checks what the app gets back.
 
+use std::os::unix::process::ExitStatusExt;
 use std::process::Command;
 use std::sync::mpsc;
 use std::time::Duration;
 
+use chibechi_core::{ActionError, ActionTarget, ProcessAction};
+
+use crate::admin;
 use crate::client::{Client, ClientError};
 use crate::config::{APP_IDENTIFIER, HELPER_IDENTIFIER};
 use crate::libproc;
@@ -131,6 +135,51 @@ fn refuses_a_request_that_breaks_a_rule() {
     assert_eq!(
         app.read_usage(&[1, 1]),
         Err(ClientError::Protocol(ProtocolError::RepeatedPid { pid: 1 }))
+    );
+}
+
+#[test]
+fn runs_a_process_action_only_for_a_caller_whose_user_is_an_admin() {
+    // The only Process this test signals is the child it starts.
+    let mut child = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+    let target = ActionTarget {
+        pid: child.id(),
+        pid_version: *libproc::pid_version(child.id()).available().unwrap(),
+    };
+    let helper = helper(this_program());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+    // XPC tells the Helper which user runs this test program.
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+
+    let result = app.run_action(target, ProcessAction::ForceKill);
+
+    if admin::is_admin(uid) {
+        assert_eq!(result, Ok(()));
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    } else {
+        let refused = ProtocolError::NotAdmin { uid }.to_string();
+        assert_eq!(result, Err(ActionError::Helper(refused)));
+        assert_eq!(child.try_wait().unwrap(), None, "the child still runs");
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+}
+
+#[test]
+fn a_process_action_needs_the_helper_when_no_helper_answers() {
+    let helper = helper(PeerRequirement::from_text("not a requirement"));
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+    // The Helper closes the connection before it reads the request, so the
+    // PID is never used.
+    let target = ActionTarget {
+        pid: 2,
+        pid_version: 2,
+    };
+
+    assert_eq!(
+        app.run_action(target, ProcessAction::Suspend),
+        Err(ActionError::NeedsHelper)
     );
 }
 

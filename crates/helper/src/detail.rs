@@ -8,7 +8,9 @@
 //! time, every open file, the memory breakdown (`TASK_VM_INFO` through
 //! `task_name_for_pid`) and the counters (`PROC_PIDTASKINFO`). The
 //! environment only of programs that do not ship with macOS: for Apple's own
-//! programs, such as `/bin/zsh` or Finder, `KERN_PROCARGS2` leaves it out.
+//! programs, such as `/bin/zsh` or Finder, `KERN_PROCARGS2` leaves it out
+//! while System Integrity Protection is on. With SIP off, as on GitHub's
+//! macOS runners, it gives it, and ChiBeChi shows it.
 //! For a Process of another user every read fails (EPERM from libproc,
 //! EINVAL from `KERN_PROCARGS2`, KERN_FAILURE from `task_name_for_pid`), and
 //! ChiBeChi reports "needs the Helper" (ADR 0002).
@@ -206,8 +208,9 @@ fn procargs_error(full_rights: bool) -> Unavailable {
 /// The arguments and environment in a `KERN_PROCARGS2` buffer: the number of
 /// arguments (a C int), the program's path, NULs up to the first argument,
 /// the arguments, then the environment variables up to an empty string. Each
-/// string ends with a NUL. For Apple's own programs the buffer ends after the
-/// arguments: macOS leaves the environment out (checked only without root).
+/// string ends with a NUL. For Apple's own programs, while SIP is on, the
+/// buffer ends after the arguments: macOS leaves the environment out (checked
+/// only without root).
 fn parse_procargs(buffer: &[u8]) -> Option<(Strings, Strings)> {
     let (count, rest) = buffer.split_first_chunk::<4>()?;
     let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;

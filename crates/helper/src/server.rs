@@ -1,13 +1,13 @@
 //! The Helper's side of the XPC connection: it checks every caller's code
 //! signature, then answers its requests.
 
-use std::ffi::c_int;
 use std::process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chibechi_core::Value;
+use chibechi_core::{ActionError, ActionTarget, ProcessAction, Value};
 
+use crate::admin;
 use crate::config::HELPER_IDENTIFIER;
 use crate::protocol::{
     self, MAX_REPLY_BYTES, ProcessUsage, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request,
@@ -74,7 +74,7 @@ fn accept(
     caller.set_event_handler(move |event| match event {
         Event::Message(message) => {
             let request = message.data(REQUEST_KEY).unwrap_or_default();
-            message.reply(REPLY_KEY, &answer(request, caller.peer_user()));
+            message.reply(REPLY_KEY, &answer(request, caller.peer_euid()));
         }
         // The connection's last event: it is closed for good.
         Event::Error(ErrorKind::Invalid) => {
@@ -88,11 +88,12 @@ fn accept(
     caller.resume();
 }
 
-/// The reply to the request `bytes`, which a caller that met the requirement
-/// sent, running as the user `caller`. The request is still checked: it is
-/// read-only work, and only on valid PIDs. A reply larger than the app reads
-/// is refused instead.
-fn answer(bytes: &[u8], caller: libc::uid_t) -> Vec<u8> {
+/// The reply to the request `bytes`, which a caller that met the code-signing
+/// requirement sent, running as the user `caller_uid`. The request is still
+/// checked ([`protocol::decode_request`]): data reads only on valid PIDs, and
+/// one of the five Process Actions, never on a Critical Process, and only
+/// for an admin. A reply larger than the app reads is refused instead.
+pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
             pids.into_iter()
@@ -102,7 +103,12 @@ fn answer(bytes: &[u8], caller: libc::uid_t) -> Vec<u8> {
                 })
                 .collect(),
         ),
-        Ok(Request::ReadDetail { pid, pid_version }) => read_detail(pid, pid_version, caller),
+        Ok(Request::RunAction {
+            pid,
+            pid_version,
+            action,
+        }) => run_action(ActionTarget { pid, pid_version }, action, caller_uid),
+        Ok(Request::ReadDetail { pid, pid_version }) => read_detail(pid, pid_version, caller_uid),
         Err(error) => Reply::Refused(error),
     };
     let bytes = protocol::encode_reply(&reply);
@@ -138,30 +144,19 @@ fn read_detail(pid: u32, pid_version: u32, caller: libc::uid_t) -> Reply {
 /// environment of another user's Process can hold that user's passwords and
 /// keys.
 pub fn may_read_detail(caller: libc::uid_t, owner: libc::uid_t) -> bool {
-    caller == 0 || caller == owner || is_admin(caller)
+    caller == owner || admin::is_admin(caller)
 }
 
-/// The admin group, gid 80 on every Mac.
-const ADMIN_GROUP: libc::gid_t = 80;
-
-unsafe extern "C" {
-    // From `membership.h` in libSystem. A UUID is 16 bytes.
-    fn mbr_uid_to_uuid(uid: libc::uid_t, uuid: *mut u8) -> c_int;
-    fn mbr_gid_to_uuid(gid: libc::gid_t, uuid: *mut u8) -> c_int;
-    fn mbr_check_membership(user: *const u8, group: *const u8, is_member: *mut c_int) -> c_int;
-}
-
-/// Whether the user `user` is in the admin group, as Directory Services says.
-fn is_admin(user: libc::uid_t) -> bool {
-    let mut user_uuid = [0_u8; 16];
-    let mut group_uuid = [0_u8; 16];
-    let mut is_member: c_int = 0;
-    // SAFETY: each UUID buffer has the 16 bytes the calls write, and
-    // `is_member` is a valid place for the answer.
-    let answered = unsafe {
-        mbr_uid_to_uuid(user, user_uuid.as_mut_ptr()) == 0
-            && mbr_gid_to_uuid(ADMIN_GROUP, group_uuid.as_mut_ptr()) == 0
-            && mbr_check_membership(user_uuid.as_ptr(), group_uuid.as_ptr(), &mut is_member) == 0
-    };
-    answered && is_member == 1
+/// Runs `action` on exactly the Process `target`, with the Helper's root
+/// rights, if the user `caller_uid` is an admin.
+fn run_action(target: ActionTarget, action: ProcessAction, caller_uid: u32) -> Reply {
+    if !admin::is_admin(caller_uid) {
+        return Reply::Refused(ProtocolError::NotAdmin { uid: caller_uid });
+    }
+    Reply::Action(
+        libproc::send_signal(target, action.signal()).map_err(|error| match error.raw_os_error() {
+            Some(libc::ESRCH) => ActionError::Ended,
+            _ => ActionError::MacOsError(error.to_string()),
+        }),
+    )
 }
