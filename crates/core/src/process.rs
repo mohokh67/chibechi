@@ -3,12 +3,27 @@
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
+use std::time::Duration;
 
 use crate::app::{app_bundles, app_name};
 use crate::{
     Metric, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD, PROCESS_GPU,
-    PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, Process, Subject, Value,
+    PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, Process, Subject, Timestamp, Value,
 };
+
+/// How long a Process's CPU time must stay the same before ChiBeChi reads its
+/// CPU, memory, disk and thread values only once in that long. Most
+/// Processes sit idle, and reading one costs CPU time.
+pub const IDLE_READ_INTERVAL: Duration = Duration::from_secs(5);
+
+impl Process {
+    /// Whether the CPU, memory, disk and thread values were read for the
+    /// Sample at `timestamp`, not kept from an earlier read of an idle
+    /// Process ([`Process::idle_read_at`]).
+    pub(crate) fn usage_read_for(&self, timestamp: Timestamp) -> bool {
+        self.idle_read_at.is_none_or(|read_at| read_at == timestamp)
+    }
+}
 
 /// A column of the Process table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +140,33 @@ impl ProcessColumn {
             ProcessColumn::ProtectedProcess => label_text(&process.protected),
             ProcessColumn::Path => process.path.clone(),
         }
+    }
+
+    /// The note a cell of this column shows for `processes` (one Process, or
+    /// every Process of an App) when its value can be up to
+    /// [`IDLE_READ_INTERVAL`] old, because one of them is idle
+    /// ([`Process::idle_read_at`]). `None` when the value is from the newest
+    /// Sample.
+    pub fn idle_note(self, processes: &[Process]) -> Option<String> {
+        let read_less_often = matches!(
+            self,
+            ProcessColumn::Cpu
+                | ProcessColumn::Memory
+                | ProcessColumn::DiskRead
+                | ProcessColumn::DiskWrite
+                | ProcessColumn::Threads
+        );
+        let idle = processes
+            .iter()
+            .any(|process| process.idle_read_at.is_some());
+        (read_less_often && idle).then(|| {
+            let seconds = IDLE_READ_INTERVAL.as_secs();
+            format!(
+                "From an earlier read: ChiBeChi reads a Process whose CPU time has not grown for \
+                 {seconds} seconds only once every {seconds} seconds, to save CPU time. This \
+                 value can be up to {seconds} seconds old."
+            )
+        })
     }
 
     /// What the column shows for the row of `subject`: for a Process, as
@@ -416,7 +458,8 @@ impl Resource {
         }
     }
 
-    fn column(self) -> ProcessColumn {
+    /// The Process table's column for this resource.
+    pub fn column(self) -> ProcessColumn {
         match self {
             Resource::Cpu => ProcessColumn::Cpu,
             Resource::Memory => ProcessColumn::Memory,

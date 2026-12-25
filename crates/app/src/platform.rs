@@ -99,7 +99,7 @@ impl MacPlatform {
             disk,
             sensors,
             battery: timed("Battery", &mut spent, battery::read),
-            processes: timed("Processes", &mut spent, || self.processes.read()),
+            processes: timed("Processes", &mut spent, || self.processes.read(timestamp)),
             memory: timed("Memory", &mut spent, || self.memory.read(self.host)),
             network: timed("Network", &mut spent, || self.network.read()),
         }

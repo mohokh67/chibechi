@@ -3,8 +3,8 @@
 
 use chibechi_core::{Process, Resource, Unavailable, top_processes};
 use gpui::{
-    App, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
-    Styled, div,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, div,
 };
 use gpui_component::{ActiveTheme, h_flex, v_flex};
 
@@ -41,13 +41,18 @@ pub fn render(
             });
             v_flex()
                 .gap_1()
-                .children(top.processes.into_iter().map(|process| {
-                    h_flex()
-                        .justify_between()
-                        .gap_4()
-                        .child(div().min_w_0().truncate().child(process.name.clone()))
-                        .child(metric.format(resource.value(process)))
-                }))
+                .children(
+                    top.processes
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, process)| {
+                            h_flex()
+                                .justify_between()
+                                .gap_4()
+                                .child(div().min_w_0().truncate().child(process.name.clone()))
+                                .child(value(resource, process, index, cx))
+                        }),
+                )
                 .children(not_ranked)
                 .into_any_element()
         }
@@ -68,4 +73,20 @@ pub fn render(
                 .tooltip(plain_words_tooltip(metric.summary)),
         )
         .child(body)
+}
+
+/// How much of `resource` the `index`th `process` uses, as the card shows it:
+/// muted, with a note on hover, when it is from an earlier read of an idle
+/// Process.
+fn value(resource: Resource, process: &Process, index: usize, cx: &App) -> AnyElement {
+    let value = resource.metric().format(resource.value(process));
+    match resource.column().idle_note(std::slice::from_ref(process)) {
+        Some(note) => div()
+            .id(("idle", index))
+            .text_color(cx.theme().muted_foreground)
+            .child(value)
+            .tooltip(plain_words_tooltip(note))
+            .into_any_element(),
+        None => div().child(value).into_any_element(),
+    }
 }

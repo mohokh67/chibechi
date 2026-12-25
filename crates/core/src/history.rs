@@ -3,7 +3,8 @@
 //!
 //! History is one SQLite file. It keeps every Sample for 24 hours and
 //! 1-minute averages for 30 days. For each minute it also keeps the top 20
-//! Processes for each [`Resource`], with their averages over that minute.
+//! Processes for each [`Resource`], with their averages over that minute (an
+//! idle Process's over its reads, [`Process::idle_read_at`]).
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!
@@ -217,6 +218,8 @@ impl History {
                     threads: read_number(row.get_ref(6)?),
                     download_bytes_per_second: Value::default(),
                     upload_bytes_per_second: Value::default(),
+                    // Each value is an average of the minute's reads.
+                    idle_read_at: None,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -265,6 +268,11 @@ impl MinuteAverages {
             // A new Process can get the PID of one that ended.
             if averages.process.name != process.name {
                 *averages = ProcessAverages::new(process);
+            }
+            // An idle Process is read only now and then, and its values are
+            // kept in between: each read counts once.
+            if !process.usage_read_for(sample.timestamp) {
+                continue;
             }
             averages.cpu.add(&process.cpu_percent);
             averages.memory.add(&process.memory_bytes);

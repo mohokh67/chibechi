@@ -35,6 +35,7 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, gpu: f64, threads: f
         threads: Value::Available(threads),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 
@@ -81,6 +82,7 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str, gpu: f64) -> 
         threads: hidden(),
         download_bytes_per_second: hidden(),
         upload_bytes_per_second: hidden(),
+        idle_read_at: None,
     }
 }
 
@@ -250,6 +252,35 @@ fn hidden_values_show_as_unavailable_with_a_reason_never_as_zero() {
             assert_eq!(reason.text(), "Unavailable: needs the Helper");
         }
     }
+}
+
+#[test]
+fn values_kept_from_an_idle_processs_earlier_read_carry_a_note_never_pass_as_fresh() {
+    let busy = own_process(812, "Safari", 12.5, 450_000_000.0, 3.4, 14.0);
+    let idle = Process {
+        idle_read_at: Some(Timestamp::from(UNIX_EPOCH)),
+        ..own_process(2048, "Notes", 0.0, 120_000_000.0, 0.0, 6.0)
+    };
+
+    for column in ProcessColumn::ALL {
+        let read_less_often = matches!(
+            column,
+            ProcessColumn::Cpu
+                | ProcessColumn::Memory
+                | ProcessColumn::DiskRead
+                | ProcessColumn::DiskWrite
+                | ProcessColumn::Threads
+        );
+        let note = column.idle_note(std::slice::from_ref(&idle));
+        assert_eq!(note.is_some(), read_less_often, "{}", column.name());
+        assert_eq!(column.idle_note(std::slice::from_ref(&busy)), None);
+        // An App row adds its Processes up, so one idle Process is enough.
+        assert_eq!(column.idle_note(&[busy.clone(), idle.clone()]), note);
+    }
+    let note = ProcessColumn::Cpu.idle_note(&[idle]).unwrap();
+    assert!(note.contains("up to 5 seconds old"), "{note}");
+    // A top list notes its values by the resource's column.
+    assert_eq!(Resource::Memory.column(), ProcessColumn::Memory);
 }
 
 #[test]

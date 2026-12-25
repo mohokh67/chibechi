@@ -147,6 +147,14 @@ pub struct Process {
     /// Sample, loopback not counted. Read only while watched, as download.
     #[serde(default)]
     pub upload_bytes_per_second: Value<f64>,
+    /// Set while the Process is idle: its CPU time has not grown for
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so ChiBeChi reads
+    /// its CPU, memory, disk and thread values only once in that time and
+    /// shows that read's values until the next one. This is the timestamp
+    /// of the Sample that read them. `None` when they are from this Sample's
+    /// own read and the Process is busy.
+    #[serde(default)]
+    pub idle_read_at: Option<Timestamp>,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.
