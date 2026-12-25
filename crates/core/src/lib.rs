@@ -51,7 +51,8 @@ pub use network::{
 pub use overview::{SavedOverview, Tile, TileValue};
 pub use platform::{FakePlatform, Platform};
 pub use process::{
-    ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
+    IDLE_READ_INTERVAL, ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses,
+    process_rows, top_processes,
 };
 pub use process_view::{ProcessView, TableRow, process_table};
 pub use sample::{

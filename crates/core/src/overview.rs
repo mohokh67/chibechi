@@ -211,6 +211,11 @@ fn summarize(value: impl Fn(SavedMetric) -> Value<f64>, period: Period) -> Strin
             && let Some(sentence) = top_memory_user(processes, physical_memory)
         {
             summary.say(sentence);
+            // That share counts every Process, so an idle one's memory from
+            // its newest read too, which says so.
+            if let Some(note) = Resource::Memory.column().idle_note(processes) {
+                summary.say(note);
+            }
         }
     }
 

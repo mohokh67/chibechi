@@ -196,11 +196,13 @@ impl MainWindow {
 
     fn open_page(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
-        // Wi-Fi details cost CPU time to read, so only the Network page
-        // reads them.
-        sampler::monitor(cx)
-            .lock()
-            .watch_wifi(page == Page::Network);
+        // Wi-Fi details and each Process's network use cost CPU time to read,
+        // so only the pages that show them read them.
+        let monitor = sampler::monitor(cx);
+        let mut monitor = monitor.lock();
+        monitor.watch_wifi(page == Page::Network);
+        monitor.watch_process_traffic(matches!(page, Page::Network | Page::Processes));
+        drop(monitor);
         // Fill the page now, as after a Sample.
         self.show_page(cx);
         cx.notify();

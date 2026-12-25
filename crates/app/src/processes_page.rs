@@ -566,7 +566,18 @@ impl TableDelegate for ProcessTable {
                     })
                     .into_any_element()
             }
-            Value::Available(text) => div().truncate().child(text).into_any_element(),
+            Value::Available(text) => match column.idle_note(row.subject.processes()) {
+                // From an earlier read of an idle Process: muted, and the
+                // note says why.
+                Some(note) => div()
+                    .id(("idle", col_ix))
+                    .truncate()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(text)
+                    .tooltip(plain_words_tooltip(note))
+                    .into_any_element(),
+                None => div().truncate().child(text).into_any_element(),
+            },
             // Too long for a cell: the reason is in the tooltip.
             Value::Unavailable(reason) => div()
                 .id(("unavailable", col_ix))
@@ -582,7 +593,10 @@ impl TableDelegate for ProcessTable {
         let row = self.rows.get(row_ix)?;
         let column = ProcessColumn::ALL[col_ix];
         let mut text = match column.subject_text(&row.subject) {
-            Value::Available(text) => text,
+            Value::Available(text) => match column.idle_note(row.subject.processes()) {
+                Some(note) => format!("{text}, {note}"),
+                None => text,
+            },
             Value::Unavailable(reason) => reason.text(),
         };
         if column == ProcessColumn::Name {

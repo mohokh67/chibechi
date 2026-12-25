@@ -1,5 +1,6 @@
 //! Reads every Sensor without root: temperatures, fan speeds and whole-Mac
-//! power from the SMC, and CPU, GPU and memory power from IOReport.
+//! power from the SMC, and memory power from IOReport. CPU and GPU power come
+//! from the CPU and GPU readers, which read the same IOReport counters.
 //!
 //! Apple does not document the SMC keys. ChiBeChi uses the key families that
 //! open-source tools such as macmon and Stats use on Apple Silicon: `Tp` for
@@ -8,15 +9,15 @@
 
 use chibechi_core::{Sensors, Unavailable, Value};
 
-use super::ioreport::{ChipPower, EnergyCounters};
-use super::smc::{Key, Smc};
+use super::ioreport::MemoryEnergy;
+use super::smc::{FloatKey, Key, Smc};
 
 /// Reads every Sensor this Mac reports.
 pub struct SensorReader {
     /// The SMC and the keys found on it, or why there is none.
     smc: Result<SmcSensors, Unavailable>,
-    /// The chip's energy counters, if macOS gives any.
-    energy: Option<EnergyCounters>,
+    /// The memory's energy counters, if macOS gives any.
+    memory: Option<MemoryEnergy>,
 }
 
 impl SensorReader {
@@ -27,19 +28,16 @@ impl SensorReader {
                 Some(Err(error)) => Err(Unavailable::MacOsError(error)),
                 Some(Ok(smc)) => Ok(SmcSensors::find(smc)),
             },
-            energy: EnergyCounters::new(),
+            memory: MemoryEnergy::new(),
         }
     }
 
-    /// Reads every Sensor now.
-    pub fn read(&mut self) -> Sensors {
-        let ChipPower { cpu, gpu, memory } = match &mut self.energy {
-            Some(energy) => energy.read(),
-            None => ChipPower {
-                cpu: Value::Unavailable(Unavailable::NotReported),
-                gpu: Value::Unavailable(Unavailable::NotReported),
-                memory: Value::Unavailable(Unavailable::NotReported),
-            },
+    /// Reads every Sensor now. `cpu_power` and `gpu_power` are what the CPU
+    /// and GPU readers measured for this Sample.
+    pub fn read(&mut self, cpu_power: Value<f64>, gpu_power: Value<f64>) -> Sensors {
+        let memory_power = match &mut self.memory {
+            Some(memory) => memory.read(),
+            None => Value::Unavailable(Unavailable::NotReported),
         };
         let smc = match &self.smc {
             Ok(smc) => smc.read(),
@@ -58,9 +56,9 @@ impl SensorReader {
             }
         };
         Sensors {
-            cpu_power: cpu,
-            gpu_power: gpu,
-            memory_power: memory,
+            cpu_power,
+            gpu_power,
+            memory_power,
             ..smc
         }
     }
@@ -69,14 +67,15 @@ impl SensorReader {
 /// The SMC and the keys of each Sensor on it.
 struct SmcSensors {
     smc: Smc,
-    performance_cores: Vec<Key>,
-    efficiency_cores: Vec<Key>,
-    gpu: Vec<Key>,
-    ssd: Vec<Key>,
-    /// The speed key of each fan, `F0Ac` first.
-    fans: Vec<Key>,
+    performance_cores: Vec<FloatKey>,
+    efficiency_cores: Vec<FloatKey>,
+    gpu: Vec<FloatKey>,
+    ssd: Vec<FloatKey>,
+    /// The speed key of each fan, `F0Ac` first, or `None` for a fan whose
+    /// key holds no float.
+    fans: Vec<Option<FloatKey>>,
     /// The whole-Mac power key, if this Mac has it.
-    system_power: Option<Key>,
+    system_power: Option<FloatKey>,
 }
 
 const FAN_COUNT: Key = Key::new(b"FNum");
@@ -93,9 +92,9 @@ impl SmcSensors {
             ssd: Vec::new(),
             // Fan keys go from `F0Ac` to `F9Ac`.
             fans: (0..smc.read_u8(FAN_COUNT).unwrap_or(0).min(10))
-                .map(|fan| Key::new(&[b'F', b'0' + fan, b'A', b'c']))
+                .map(|fan| smc.float_key(Key::new(&[b'F', b'0' + fan, b'A', b'c'])))
                 .collect(),
-            system_power: smc.is_float(SYSTEM_POWER).then_some(SYSTEM_POWER),
+            system_power: smc.float_key(SYSTEM_POWER),
             smc,
         };
         for key in sensors.smc.keys() {
@@ -106,9 +105,7 @@ impl SmcSensors {
                 [b'T', b'H', b'0', _] => &mut sensors.ssd,
                 _ => continue,
             };
-            if sensors.smc.is_float(key) {
-                family.push(key);
-            }
+            family.extend(sensors.smc.float_key(key));
         }
         sensors
     }
@@ -141,7 +138,7 @@ impl SmcSensors {
     }
 
     /// The hottest reading among `keys`, in °C.
-    fn hottest(&self, keys: &[Key]) -> Value<f64> {
+    fn hottest(&self, keys: &[FloatKey]) -> Value<f64> {
         if keys.is_empty() {
             return Value::Unavailable(Unavailable::NotReported);
         }
@@ -161,7 +158,10 @@ impl SmcSensors {
     fn fan_speeds(&self) -> Value<Vec<f64>> {
         self.fans
             .iter()
-            .map(|&key| self.read_f32(key, |rpm| rpm >= 0.0))
+            .map(|&key| match key {
+                Some(key) => self.read_f32(key, |rpm| rpm >= 0.0),
+                None => smc_error("the SMC gave no reading"),
+            })
             .map(|speed| match speed {
                 Value::Available(rpm) => Ok(rpm),
                 Value::Unavailable(reason) => Err(reason),
@@ -171,7 +171,7 @@ impl SmcSensors {
     }
 
     /// The value of a float key, if the SMC gives it and `valid` accepts it.
-    fn read_f32(&self, key: Key, valid: impl Fn(f64) -> bool) -> Value<f64> {
+    fn read_f32(&self, key: FloatKey, valid: impl Fn(f64) -> bool) -> Value<f64> {
         match self.smc.read_f32(key).map(f64::from) {
             Some(value) if valid(value) => Value::Available(value),
             _ => smc_error("the SMC gave no reading"),

@@ -31,6 +31,13 @@ pub trait Platform {
     /// A Platform that does not need to save that time ignores this.
     fn watch_wifi(&mut self, _watch: bool) {}
 
+    /// Whether the next Samples read each Process's download and upload
+    /// speed. Reading them costs CPU time, so the UI asks for them only while
+    /// it shows a page with them. Until then they are
+    /// [`Unavailable::NotWatched`]. A Platform that does not need to save
+    /// that time ignores this.
+    fn watch_process_traffic(&mut self, _watch: bool) {}
+
     /// Asks macOS for Location permission, which the Wi-Fi network name
     /// needs. macOS shows its dialog if the user was never asked. The core
     /// calls it only after the user opens the network-name section.
@@ -50,6 +57,10 @@ pub struct FakePlatform {
     /// Whether replayed Samples keep their Wi-Fi details: only while they
     /// are watched, as the real Platform reads them only then.
     watching_wifi: bool,
+    /// Whether replayed Processes keep their download and upload speeds:
+    /// only while they are watched, as the real Platform reads them only
+    /// then.
+    watching_traffic: bool,
     location_requests: usize,
 }
 
@@ -61,6 +72,7 @@ impl FakePlatform {
             ran: Vec::new(),
             quit_apps: Vec::new(),
             watching_wifi: false,
+            watching_traffic: false,
             location_requests: 0,
         }
     }
@@ -84,8 +96,8 @@ impl FakePlatform {
 }
 
 impl Platform for FakePlatform {
-    /// Returns the next recorded Sample, without its Wi-Fi details while
-    /// they are not watched.
+    /// Returns the next recorded Sample, without its Wi-Fi details and its
+    /// Processes' download and upload speeds while they are not watched.
     ///
     /// # Panics
     ///
@@ -97,6 +109,14 @@ impl Platform for FakePlatform {
             .expect("the FakePlatform has replayed every recorded Sample");
         if !self.watching_wifi {
             sample.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        if !self.watching_traffic
+            && let Value::Available(processes) = &mut sample.processes
+        {
+            for process in processes {
+                process.download_bytes_per_second = Value::Unavailable(Unavailable::NotWatched);
+                process.upload_bytes_per_second = Value::Unavailable(Unavailable::NotWatched);
+            }
         }
         self.running = match &sample.processes {
             Value::Available(processes) => processes.iter().filter_map(ActionTarget::of).collect(),
@@ -131,6 +151,10 @@ impl Platform for FakePlatform {
 
     fn watch_wifi(&mut self, watch: bool) {
         self.watching_wifi = watch;
+    }
+
+    fn watch_process_traffic(&mut self, watch: bool) {
+        self.watching_traffic = watch;
     }
 
     fn request_location_permission(&mut self) {

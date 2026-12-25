@@ -1,8 +1,11 @@
-//! Reads the chip's energy counters from IOReport, a private macOS interface
-//! that works without root, and turns them into power in watts.
+//! IOReport, a private macOS interface that works without root: subscribing
+//! to the channels a reader needs, and the memory's energy counters turned
+//! into power in watts.
 //!
-//! Which counters macOS gives depends on the Mac and the macOS version. A
-//! part with no counter reads as not reported.
+//! Which counters macOS gives depends on the Mac and the macOS version. A Mac
+//! with no memory counter reads as not reported. The CPU and GPU energy
+//! counters of the same group are read by the CPU and GPU readers, so each
+//! counter is read once per Sample.
 
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};
@@ -12,163 +15,212 @@ use chibechi_core::{Unavailable, Value};
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType, kCFAllocatorDefault};
 use core_foundation::dictionary::{
-    CFDictionary, CFDictionaryCreateMutableCopy, CFDictionaryRef, CFMutableDictionaryRef,
+    CFDictionary, CFDictionaryCreateMutableCopy, CFDictionaryRef, CFMutableDictionary,
+    CFMutableDictionaryRef,
 };
 use core_foundation::string::{CFString, CFStringRef};
 
-/// The power the CPU, GPU and memory used since the previous reading.
-pub struct ChipPower {
-    pub cpu: Value<f64>,
-    pub gpu: Value<f64>,
-    pub memory: Value<f64>,
-}
+/// The key of the channel list in IOReport's channel and sample dictionaries.
+const CHANNELS_KEY: &str = "IOReportChannels";
 
-/// A subscription to the chip's energy counters.
-pub struct EnergyCounters {
+/// A subscription to some IOReport channels.
+pub(super) struct Subscription {
     subscription: CFType,
     /// The channels the subscription delivers.
     channels: CFType,
-    /// The counters at the previous reading, and when it was.
-    previous: Option<(CFDictionary<CFString, CFType>, Instant)>,
 }
 
-// SAFETY: the CF objects are owned by `EnergyCounters` alone (CF retain and
-// release are thread-safe) and only used through `&mut self`, so from one
-// thread at a time. The sampler moves the Platform to a background thread to
-// sample.
-unsafe impl Send for EnergyCounters {}
-
-impl EnergyCounters {
-    /// Subscribes to the energy counters. `None` when macOS gives none.
-    pub fn new() -> Option<Self> {
-        let group = CFString::from_static_string("Energy Model");
-        // SAFETY: each call gets valid CF objects or null where the API takes
-        // null. Every object returned by a Create or Copy call is wrapped
-        // under the Create rule, so it is released once.
+impl Subscription {
+    /// Subscribes to the channels of `all` that `keep` accepts, and to no
+    /// other: each channel a Sample reads asks its driver, so one that no
+    /// page shows only costs time (on an M6 the "Energy Model" group also
+    /// has 5 PCIe channels). `NotReported` when `keep` accepts none.
+    pub(super) fn new(
+        all: &CFDictionary<CFString, CFType>,
+        keep: impl Fn(CFDictionaryRef) -> bool,
+    ) -> Result<Self, Unavailable> {
+        let kept: Vec<CFType> = channels(all)
+            .into_iter()
+            .filter(|&channel| keep(channel))
+            // SAFETY: each is a channel dictionary that `all` holds.
+            .map(|channel| unsafe { CFType::wrap_under_get_rule(channel.cast()) })
+            .collect();
+        if kept.is_empty() {
+            return Err(Unavailable::NotReported);
+        }
+        // SAFETY: each call gets valid CF objects, or null where the API
+        // takes null. Every object a Create call returns is wrapped under the
+        // Create rule, so it is released once.
         unsafe {
-            let all = IOReportCopyChannelsInGroup(group.as_concrete_TypeRef(), null(), 0, 0, 0);
-            if all.is_null() {
-                return None;
-            }
-            let all = CFType::wrap_under_create_rule(all.cast());
             let desired =
-                CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, all.as_CFTypeRef().cast());
+                CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, all.as_concrete_TypeRef());
             if desired.is_null() {
-                return None;
+                return Err(Unavailable::MacOsError("IOReport gave no channels".into()));
             }
-            let desired = CFType::wrap_under_create_rule(desired.cast());
+            let mut desired: CFMutableDictionary<CFString, CFType> =
+                CFMutableDictionary::wrap_under_create_rule(desired);
+            desired.set(
+                CFString::from_static_string(CHANNELS_KEY),
+                CFArray::from_CFTypes(&kept).into_CFType(),
+            );
             let mut subscribed: CFMutableDictionaryRef = null_mut();
             let subscription = IOReportCreateSubscription(
                 null(),
-                desired.as_CFTypeRef().cast_mut().cast(),
+                desired.as_concrete_TypeRef(),
                 &mut subscribed,
                 0,
                 null(),
             );
             if subscription.is_null() || subscribed.is_null() {
-                return None;
+                return Err(Unavailable::MacOsError(
+                    "IOReport refused the subscription".into(),
+                ));
             }
-            Some(Self {
+            Ok(Self {
                 subscription: CFType::wrap_under_create_rule(subscription),
                 // Retained here, so it lives as long as the subscription.
                 channels: CFType::wrap_under_get_rule(subscribed.cast()),
-                previous: None,
             })
         }
     }
 
-    /// The average power of each part since the previous reading.
-    pub fn read(&mut self) -> ChipPower {
-        let now = Instant::now();
+    /// The counters now, or `None` when IOReport gives none.
+    pub(super) fn read(&self) -> Option<CFDictionary<CFString, CFType>> {
         // SAFETY: the subscription and its channels are the pair that
         // IOReportCreateSubscription returned.
-        let current = unsafe {
+        let samples = unsafe {
             IOReportCreateSamples(
                 self.subscription.as_CFTypeRef(),
                 self.channels.as_CFTypeRef().cast_mut().cast(),
                 null(),
             )
         };
-        if current.is_null() {
-            self.previous = None;
-            let error =
-                || Value::Unavailable(Unavailable::MacOsError("IOReport gave no Sample".into()));
-            return ChipPower {
-                cpu: error(),
-                gpu: error(),
-                memory: error(),
-            };
-        }
         // SAFETY: IOReportCreateSamples follows the Create rule.
-        let current = unsafe { CFDictionary::wrap_under_create_rule(current) };
+        (!samples.is_null()).then(|| unsafe { CFDictionary::wrap_under_create_rule(samples) })
+    }
+}
 
-        let Some((previous, then)) = self.previous.replace((current.clone(), now)) else {
-            // The counters only count up, so power needs two readings.
-            return energy(&current).map(|_| Value::Unavailable(Unavailable::NeedsEarlierSample));
-        };
-        // SAFETY: both are Samples of the same subscription.
-        let delta = unsafe {
-            IOReportCreateSamplesDelta(
-                previous.as_concrete_TypeRef(),
-                current.as_concrete_TypeRef(),
-                null(),
-            )
-        };
-        if delta.is_null() {
-            return energy(&current).map(|_| {
-                Value::Unavailable(Unavailable::MacOsError("IOReport gave no change".into()))
-            });
-        }
-        // SAFETY: IOReportCreateSamplesDelta follows the Create rule.
-        let delta = unsafe { CFDictionary::wrap_under_create_rule(delta) };
-        let seconds = now.duration_since(then).as_secs_f64();
-        energy(&delta).map(|joules| {
-            if seconds > 0.0 {
-                Value::Available(joules / seconds)
-            } else {
-                Value::Unavailable(Unavailable::NeedsEarlierSample)
-            }
+/// The IOReport channels of `group`, or of only its `subgroup`, or `None`
+/// when this Mac has none.
+pub(super) fn channels_in_group(
+    group: &'static str,
+    subgroup: Option<&'static str>,
+) -> Option<CFDictionary<CFString, CFType>> {
+    let group = CFString::from_static_string(group);
+    let subgroup = subgroup.map(CFString::from_static_string);
+    // SAFETY: both names are CFStrings or null, and the result follows the
+    // Copy rule.
+    unsafe {
+        let channels = IOReportCopyChannelsInGroup(
+            group.as_concrete_TypeRef(),
+            subgroup
+                .as_ref()
+                .map_or(null(), TCFType::as_concrete_TypeRef),
+            0,
+            0,
+            0,
+        );
+        (!channels.is_null()).then(|| CFDictionary::wrap_under_create_rule(channels))
+    }
+}
+
+/// The channel dictionaries in an IOReport channel or sample dictionary,
+/// valid while it lives.
+pub(super) fn channels(dictionary: &CFDictionary<CFString, CFType>) -> Vec<CFDictionaryRef> {
+    dictionary
+        .find(CFString::from_static_string(CHANNELS_KEY))
+        .and_then(|channels| channels.downcast::<CFArray>())
+        .map(|channels| {
+            channels
+                .get_all_values()
+                .into_iter()
+                .map(|channel| channel.cast())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// How long a state channel spent in each state from `earlier` to `now`,
+/// by state name, or `None` when the two list other states. IOReport can
+/// compute this too (`IOReportCreateSamplesDelta`), but builds a new
+/// dictionary of every channel for it, which costs more than the subtraction.
+pub(super) fn states_since(
+    now: &[(String, i64)],
+    earlier: &[(String, i64)],
+) -> Option<Vec<(String, i64)>> {
+    (now.len() == earlier.len()).then(|| {
+        now.iter()
+            .zip(earlier)
+            .map(|((state, now), (_, then))| (state.clone(), now - then))
+            .collect()
+    })
+}
+
+/// The memory's energy counters.
+pub struct MemoryEnergy {
+    subscription: Subscription,
+    /// The memory's energy in joules at the previous reading, and when it
+    /// was.
+    previous: Option<(f64, Instant)>,
+}
+
+// SAFETY: the CF objects are owned by `MemoryEnergy` alone (CF retain and
+// release are thread-safe) and only used through `&mut self`, so from one
+// thread at a time. The sampler moves the Platform to a background thread to
+// sample.
+unsafe impl Send for MemoryEnergy {}
+
+impl MemoryEnergy {
+    /// Subscribes to the memory's energy counters. `None` when macOS gives
+    /// none, so a Mac without them pays nothing for them. On an M6 with
+    /// macOS 27.3 the "Energy Model" group has none, only GPU energy and
+    /// five PCIe channels of other drivers, which made the group cost about
+    /// 2 ms of CPU per Sample.
+    pub fn new() -> Option<Self> {
+        let all = channels_in_group("Energy Model", None)?;
+        let subscription = Subscription::new(&all, |channel| {
+            // SAFETY: a channel dictionary; the name follows the Get rule.
+            is_memory(&string(unsafe { IOReportChannelGetChannelName(channel) }))
+        })
+        .ok()?;
+        Some(Self {
+            subscription,
+            previous: None,
         })
     }
-}
 
-/// Energy per part in joules, from a Sample or a change between two.
-/// A part without a counter stays `None`.
-struct PartEnergy {
-    cpu: Option<f64>,
-    gpu: Option<f64>,
-    memory: Option<f64>,
-}
-
-impl PartEnergy {
-    /// Turns each part's energy into a value; a part with no counter reads as
-    /// not reported.
-    fn map(self, value: impl Fn(f64) -> Value<f64>) -> ChipPower {
-        let part = |joules: Option<f64>| {
-            joules.map_or(Value::Unavailable(Unavailable::NotReported), &value)
+    /// The memory's average power since the previous reading.
+    pub fn read(&mut self) -> Value<f64> {
+        let now = Instant::now();
+        let Some(samples) = self.subscription.read() else {
+            self.previous = None;
+            return Value::Unavailable(Unavailable::MacOsError("IOReport gave no Sample".into()));
         };
-        ChipPower {
-            cpu: part(self.cpu),
-            gpu: part(self.gpu),
-            memory: part(self.memory),
+        let Some(joules) = energy(&samples) else {
+            return Value::Unavailable(Unavailable::NotReported);
+        };
+        // The counters only count up, so power needs two readings.
+        let Some((earlier, then)) = self.previous.replace((joules, now)) else {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
+        };
+        let seconds = now.duration_since(then).as_secs_f64();
+        if seconds <= 0.0 {
+            return Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
+        Value::Available((joules - earlier) / seconds)
     }
 }
 
-fn energy(samples: &CFDictionary<CFString, CFType>) -> PartEnergy {
-    let mut energy = PartEnergy {
-        cpu: None,
-        gpu: None,
-        memory: None,
-    };
-    let channels = samples
-        .find(CFString::from_static_string("IOReportChannels"))
-        .and_then(|channels| channels.downcast::<CFArray>());
-    for channel in channels
-        .iter()
-        .flat_map(|channels| channels.get_all_values())
-    {
-        let channel: CFDictionaryRef = channel.cast();
+/// Whether the channel named `name` counts the memory's energy.
+fn is_memory(name: &str) -> bool {
+    name.starts_with("DRAM")
+}
+
+/// The memory's energy in joules in a Sample, or `None` when it has no
+/// counter. A Mac can split it into several channels, so they are added up.
+fn energy(samples: &CFDictionary<CFString, CFType>) -> Option<f64> {
+    let mut joules = None;
+    for channel in channels(samples) {
         // SAFETY: each array item is a channel dictionary, and both getters
         // follow the Get rule.
         let (name, unit, count) = unsafe {
@@ -184,20 +236,11 @@ fn energy(samples: &CFDictionary<CFString, CFType>) -> PartEnergy {
             "nJ" => 1e-9,
             _ => continue,
         };
-        // Bigger chips split a part into several channels, such as
-        // "DIE_0_CPU Energy" and "DIE_1_CPU Energy", so add them up.
-        let part = if name.ends_with("CPU Energy") {
-            &mut energy.cpu
-        } else if name.ends_with("GPU Energy") {
-            &mut energy.gpu
-        } else if name.starts_with("DRAM") {
-            &mut energy.memory
-        } else {
-            continue;
-        };
-        *part.get_or_insert(0.0) += count as f64 * joules_per_count;
+        if is_memory(&name) {
+            *joules.get_or_insert(0.0) += count as f64 * joules_per_count;
+        }
     }
-    energy
+    joules
 }
 
 fn string(string: CFStringRef) -> String {
@@ -227,11 +270,6 @@ unsafe extern "C" {
     fn IOReportCreateSamples(
         subscription: CFTypeRef,
         channels: CFMutableDictionaryRef,
-        options: CFTypeRef,
-    ) -> CFDictionaryRef;
-    fn IOReportCreateSamplesDelta(
-        previous: CFDictionaryRef,
-        current: CFDictionaryRef,
         options: CFTypeRef,
     ) -> CFDictionaryRef;
     fn IOReportChannelGetChannelName(channel: CFDictionaryRef) -> CFStringRef;

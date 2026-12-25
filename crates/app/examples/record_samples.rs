@@ -20,6 +20,8 @@ fn main() -> io::Result<()> {
     let count: usize = args.next().map_or(10, |count| count.parse().expect(USAGE));
 
     let mut platform = MacPlatform::new();
+    // Record every value a page can show.
+    platform.watch_process_traffic(true);
     let mut file = BufWriter::new(File::create(path)?);
     for index in 0..count {
         if index > 0 {

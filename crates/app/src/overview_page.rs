@@ -136,6 +136,7 @@ fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
             cx,
         )
         .child(div().child(finding.explanation.clone()))
+        .children(finding.idle_note.clone().map(|note| muted(note, cx)))
         .into_any_element(),
         TopFinding::Saved(range, None) => muted(
             format!("The Diagnosis found nothing that slowed this Mac down in the last {range}."),

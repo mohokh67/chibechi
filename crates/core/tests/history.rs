@@ -105,6 +105,7 @@ fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
         threads: Value::Available(4.0),
         download_bytes_per_second: Value::default(),
         upload_bytes_per_second: Value::default(),
+        idle_read_at: None,
     }
 }
 
@@ -132,6 +133,7 @@ fn protected_process(pid: u32) -> Process {
         threads: hidden(),
         download_bytes_per_second: Value::default(),
         upload_bytes_per_second: Value::default(),
+        idle_read_at: None,
     }
 }
 
@@ -274,6 +276,28 @@ fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
     assert_eq!(
         history.processes_at(at(0)).unwrap(),
         vec![own_process(100, 50.0, 1e9)]
+    );
+}
+
+#[test]
+fn an_idle_process_counts_each_read_once_not_the_samples_that_keep_it() {
+    let folder = TempFolder::new("idle");
+    // Read at 0 s, kept by the Samples at 1 to 4 s, read again at 5 s.
+    let idle = |read_at: u64, memory: f64| Process {
+        idle_read_at: Some(at(read_at)),
+        ..own_process(100, 0.0, memory)
+    };
+    let mut samples: Vec<Sample> = (0..5)
+        .map(|seconds| sample(seconds, cpu(10.0), vec![idle(0, 1e9)]))
+        .collect();
+    samples.push(sample(5, cpu(10.0), vec![idle(5, 3e9)]));
+    samples.push(sample(MINUTE, cpu(10.0), vec![]));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+
+    assert_eq!(
+        history(&monitor).processes_at(at(0)).unwrap(),
+        vec![own_process(100, 0.0, 2e9)],
+        "the two reads average 2 GB; counting the Samples that kept a read would give 1.33 GB"
     );
 }
 
