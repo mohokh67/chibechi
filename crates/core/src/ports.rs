@@ -745,7 +745,7 @@ pub(crate) fn add_helper_sockets(
 ) {
     let protected: HashSet<u32> = processes
         .iter()
-        .filter(|process| process.protected == Value::Available(true))
+        .filter(|process| process.is_protected())
         .map(|process| process.pid)
         .collect();
     own.retain(|socket| !protected.contains(&socket.owner_pid));

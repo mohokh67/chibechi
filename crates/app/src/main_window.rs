@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{ActionRequest, Monitor, Process, UpdateRate, Value};
+use chibechi_core::{ActionRequest, Monitor, Process, UpdateRate};
 use gpui::{
     AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription, Task,
     Window, div, px,
@@ -168,7 +168,7 @@ impl MainWindow {
         let (watch, through_helper) = match detail.process() {
             Some(process) => (
                 detail.shows_network(),
-                detail.shows_network() && process.protected == Value::Available(true),
+                detail.shows_network() && process.is_protected(),
             ),
             None => (self.page == Page::Ports, self.page == Page::Ports),
         };
