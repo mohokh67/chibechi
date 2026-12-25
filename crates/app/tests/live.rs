@@ -1,38 +1,200 @@
 //! Live suite: the core API against the real Platform on this Mac.
 
-use std::process::Command;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream, UdpSocket};
+use std::os::unix::process::ExitStatusExt;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{Monitor, Process, TimeRange, Unavailable, Value};
+use chibechi_core::{
+    ActionCheck, ActionError, ActionResult, App, BatteryDetail, ClusterKind, CpuDetail, DiskMetric,
+    GpuMetric, InterfaceKind, LocationPermission, MemoryMetric, Monitor, NetworkName, NetworkSpeed,
+    NetworkTotal, Point, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView,
+    ProgramVolume, Sensor, Signal, SortOrder, Subject, TableRow, TimeRange, Unavailable, Value,
+    apps, check_action, check_app_action, process_table,
+};
 
 #[test]
 fn total_cpu_is_measured_from_the_second_sample() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();
-    // macOS rate-limits host_statistics to a few calls per second for each
-    // process, and the other test here samples too. Past the limit it repeats
-    // the last answer, which makes the load unmeasurable. A second apart, the
-    // second call is always fresh.
-    thread::sleep(Duration::from_millis(1100));
-    monitor.take_sample();
+    // macOS adds CPU ticks in bursts, with gaps of up to about a second, so
+    // a Sample right after another may have no ticks to measure yet.
+    let percent = (0..30)
+        .find_map(|_| {
+            thread::sleep(Duration::from_millis(100));
+            monitor.take_sample();
+            let points = monitor.total_cpu(TimeRange::Live).unwrap();
+            points.last().unwrap().value.available().copied()
+        })
+        .expect("a later Sample measures total CPU load");
 
     let points = monitor.total_cpu(TimeRange::Live).unwrap();
 
-    assert_eq!(points.len(), 2);
     assert_eq!(
         points[0].value,
         Value::Unavailable(Unavailable::NeedsEarlierSample)
     );
-    let percent = *points[1]
-        .value
-        .available()
-        .expect("the second Sample measures total CPU load");
     assert!(
         (0.0..=100.0).contains(&percent),
         "{percent}% is out of range"
     );
+}
+
+#[test]
+fn cpu_details_are_measured_from_the_second_sample() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    // macOS adds CPU ticks in bursts, so wait as long as a real update.
+    thread::sleep(Duration::from_secs(1));
+    monitor.take_sample();
+
+    let newest = |detail: CpuDetail| {
+        let points = monitor.cpu(detail, TimeRange::Live).unwrap();
+        points.last().unwrap().value.clone()
+    };
+    let total = monitor.total_cpu(TimeRange::Live).unwrap();
+    let total = *total.last().unwrap().value.available().unwrap();
+    let user = *newest(CpuDetail::UserLoad).available().expect("user load");
+    let system = *newest(CpuDetail::SystemLoad)
+        .available()
+        .expect("system load");
+    assert!((user + system - total).abs() < 1e-9, "{user} + {system}");
+
+    let load = monitor.load_average();
+    let load = load.available().expect("the load average");
+    assert!(load.one_minute >= 0.0, "{load:?}");
+
+    match newest(CpuDetail::Power) {
+        Value::Available(watts) => assert!(watts >= 0.0, "{watts} W"),
+        other => assert_eq!(other, Value::Unavailable(Unavailable::NotReported)),
+    }
+
+    // A virtual Mac, such as a CI runner, may list no clusters.
+    let clusters = match monitor.cpu_clusters() {
+        Ok(clusters) => clusters,
+        Err(reason) => {
+            eprintln!("no CPU clusters on this Mac: {reason}");
+            return;
+        }
+    };
+    assert_eq!(clusters[0].kind, ClusterKind::Performance);
+    let cores: usize = clusters.iter().map(|cluster| cluster.cores.len()).sum();
+    assert_eq!(cores, thread::available_parallelism().unwrap().get());
+    for (index, cluster) in clusters.iter().enumerate() {
+        for core in &cluster.cores {
+            let load = *core.load_percent.available().expect("core load");
+            assert!(
+                (0.0..=100.0).contains(&load),
+                "core {}: {load}%",
+                core.number
+            );
+        }
+        let Some(&top) = cluster.top_clock_speed_mhz.available() else {
+            continue;
+        };
+        let points = monitor.cluster_clock_speed(index, TimeRange::Live).unwrap();
+        match points.last().unwrap().value {
+            Value::Available(speed) => {
+                assert!(speed > 0.0 && speed <= top, "{speed} MHz, top {top} MHz")
+            }
+            ref other => assert_eq!(other, &Value::Unavailable(Unavailable::Resting)),
+        }
+    }
+}
+
+#[test]
+fn memory_is_measured_without_the_helper() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    let newest = |metric: MemoryMetric| {
+        let points = monitor.memory(metric, TimeRange::Live).unwrap();
+        assert_eq!(points.len(), 2, "{metric:?}");
+        points[1]
+            .value
+            .available()
+            .copied()
+            .unwrap_or_else(|| panic!("{metric:?} is measured: {:?}", points[1].value))
+    };
+    let physical = newest(MemoryMetric::Physical);
+    assert!(physical >= 4e9, "{physical} bytes of memory");
+    let used = newest(MemoryMetric::Used);
+    let cached = newest(MemoryMetric::CachedFiles);
+    assert!(used > 0.0 && used + cached <= physical, "{used} + {cached}");
+    for metric in [MemoryMetric::App, MemoryMetric::Wired] {
+        assert!(newest(metric) > 0.0, "{metric:?}");
+    }
+    for metric in [
+        MemoryMetric::Compressed,
+        MemoryMetric::SwapUsed,
+        MemoryMetric::SwapActivity,
+    ] {
+        assert!(newest(metric) >= 0.0, "{metric:?}");
+    }
+    let pressure = newest(MemoryMetric::Pressure);
+    assert!(
+        MemoryMetric::Pressure
+            .metric()
+            .level(&Value::Available(pressure))
+            .is_some()
+    );
+}
+
+#[test]
+fn every_sensor_is_measured_without_root_or_says_why() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+    let newest = |points: Vec<Point>| points.last().unwrap().value.clone();
+
+    let fans = match monitor.fan_count() {
+        Value::Available(fans) => fans,
+        Value::Unavailable(reason) => {
+            assert_ne!(reason, Unavailable::NotRecorded);
+            0
+        }
+    };
+    let sensors = Sensor::TEMPERATURES
+        .into_iter()
+        .chain(Sensor::POWER)
+        .chain((0..fans).map(Sensor::FanSpeed));
+    for sensor in sensors {
+        match newest(monitor.sensor(sensor, TimeRange::Live).unwrap()) {
+            Value::Available(value) => assert!(
+                value >= 0.0
+                    && sensor
+                        .metric()
+                        .unit
+                        .full_scale()
+                        .is_none_or(|top| value < 2.0 * top),
+                "{sensor:?} reads {value}"
+            ),
+            Value::Unavailable(reason) => assert!(
+                !matches!(
+                    reason,
+                    Unavailable::NotRecorded | Unavailable::NeedsEarlierSample
+                ),
+                "{sensor:?}: {reason}"
+            ),
+        }
+    }
+
+    // A Mac mini or a CI runner has no battery; a laptop has a charge.
+    match newest(
+        monitor
+            .battery(BatteryDetail::Charge, TimeRange::Live)
+            .unwrap(),
+    ) {
+        Value::Available(percent) => assert!((0.0..=100.0).contains(&percent), "{percent}%"),
+        Value::Unavailable(reason) => assert_eq!(reason, Unavailable::NoBattery),
+    }
 }
 
 #[test]
@@ -62,6 +224,15 @@ fn every_running_process_appears_including_protected_processes() {
     assert!(cpu >= 0.0, "{cpu}%");
     assert!(*own.memory_bytes.available().expect("own memory") > 1_000_000.0);
     assert!(*own.threads.available().expect("own threads") >= 1.0);
+    for value in [
+        &own.disk_read_bytes_per_second,
+        &own.disk_write_bytes_per_second,
+    ] {
+        assert!(*value.available().expect("own disk use is measured") >= 0.0);
+    }
+    for value in [&own.download_bytes_per_second, &own.upload_bytes_per_second] {
+        assert!(*value.available().expect("own network use is measured") >= 0.0);
+    }
 
     // launchd is a Protected Process: its name, user and path are known, but
     // macOS hides its usage without the Helper.
@@ -75,7 +246,11 @@ fn every_running_process_appears_including_protected_processes() {
     for value in [
         &launchd.cpu_percent,
         &launchd.memory_bytes,
+        &launchd.disk_read_bytes_per_second,
+        &launchd.disk_write_bytes_per_second,
         &launchd.threads,
+        &launchd.download_bytes_per_second,
+        &launchd.upload_bytes_per_second,
     ] {
         assert_eq!(value, &Value::Unavailable(Unavailable::NeedsHelper));
     }
@@ -87,4 +262,756 @@ fn every_running_process_appears_including_protected_processes() {
 
     child.kill().unwrap();
     child.wait().unwrap();
+}
+
+/// Whether `value` is in `range`, or unavailable because this Mac has no
+/// such counter (a virtual Mac, such as a CI runner, may have no GPU
+/// counters). Never 0 for a missing value.
+fn measured_or_not_reported(value: &Value<f64>, range: std::ops::RangeInclusive<f64>) -> bool {
+    match value {
+        Value::Available(value) => range.contains(value),
+        Value::Unavailable(reason) => *reason == Unavailable::NotReported,
+    }
+}
+
+#[test]
+fn gpu_is_measured_from_the_second_sample() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    for (metric, range) in [
+        (GpuMetric::Load, 0.0..=100.0),
+        (GpuMetric::ClockSpeed, 0.0..=5_000.0),
+        (GpuMetric::Power, 0.0..=500.0),
+    ] {
+        let points = monitor.gpu(metric, TimeRange::Live).unwrap();
+        assert!(
+            matches!(
+                points[0].value,
+                Value::Unavailable(Unavailable::NeedsEarlierSample | Unavailable::NotReported)
+            ),
+            "{metric:?}: {:?}",
+            points[0].value
+        );
+        assert!(
+            measured_or_not_reported(&points[1].value, range),
+            "{metric:?}: {:?}",
+            points[1].value
+        );
+    }
+
+    // launchd is a Protected Process, but its GPU use needs no Helper.
+    let launchd = monitor
+        .processes()
+        .unwrap()
+        .iter()
+        .find(|process| process.pid == 1)
+        .unwrap();
+    assert!(
+        measured_or_not_reported(&launchd.gpu_percent, 0.0..=100.0),
+        "{:?}",
+        launchd.gpu_percent
+    );
+}
+
+/// A CUPS filter that ships with macOS, in a folder on the data volume.
+const CUPS_FILTER: &str = "/usr/libexec/cups/filter/gziptoany";
+
+#[test]
+fn labels_follow_the_real_program_file_and_its_user() {
+    // A copy of sleep outside the system volume, started through a path
+    // that begins with /usr. macOS runs a copied system program only after
+    // it is signed again.
+    let folder = std::env::temp_dir().join(format!("chibechi-labels-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let copy = folder.join("sleep");
+    signed_copy("/bin/sleep", &copy);
+    let disguised = format!("/usr/bin/../..{}", copy.display());
+    let copied_sleep = Child::start(Command::new(&disguised).arg("30"));
+    let system_sleep = Child::start(Command::new("/bin/sleep").arg("30"));
+    // A CUPS filter: macOS links /usr/libexec/cups to the writable data
+    // volume. With no file named, it waits for its input.
+    let cups_filter = Child::start(
+        Command::new(CUPS_FILTER)
+            .args(["1", "alice", "title", "1", ""])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    );
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    let find = |pid: u32| -> &Process {
+        processes
+            .iter()
+            .find(|process| process.pid == pid)
+            .unwrap_or_else(|| panic!("PID {pid} is missing"))
+    };
+    let labels = |process: &Process| (process.is_system_process(), process.protected.clone());
+    let yes = || Value::Available(true);
+    let no = || Value::Available(false);
+
+    // macOS gives the real place of the copy, so ".." cannot fake a System
+    // Process.
+    let copied = find(copied_sleep.pid());
+    let real_path = std::fs::canonicalize(&copy).unwrap();
+    assert_eq!(
+        copied.path,
+        Value::Available(real_path.to_string_lossy().into_owned())
+    );
+    assert_eq!(labels(copied), (no(), no()));
+    // The same program in /bin is a System Process run by this user.
+    assert_eq!(labels(find(system_sleep.pid())), (yes(), no()));
+    // launchd ships with macOS and runs as root.
+    let launchd = find(1);
+    assert_eq!(launchd.volume, Value::Available(ProgramVolume::System));
+    assert_eq!(labels(launchd), (yes(), yes()));
+    // A program under /usr on the data volume is not a System Process.
+    let cups = find(cups_filter.pid());
+    assert_eq!(cups.path, Value::Available(CUPS_FILTER.to_owned()));
+    assert_eq!(cups.volume, Value::Available(ProgramVolume::Other));
+    assert_eq!(labels(cups), (no(), no()));
+    // This test's own program, built by cargo, is neither.
+    assert_eq!(labels(find(std::process::id())), (no(), no()));
+    // Safari and WebKit run from cryptexes of macOS, when they run at all.
+    let in_cryptex = |path: &String| {
+        ["OS", "App"].iter().any(|cryptex| {
+            path.starts_with(&format!("/System/Volumes/Preboot/Cryptexes/{cryptex}/"))
+        })
+    };
+    for process in processes
+        .iter()
+        .filter(|process| process.path.available().is_some_and(in_cryptex))
+    {
+        assert_eq!(
+            process.volume,
+            Value::Available(ProgramVolume::Cryptex),
+            "{process:?}"
+        );
+        assert_eq!(process.is_system_process(), yes(), "{process:?}");
+    }
+
+    drop((copied_sleep, system_sleep, cups_filter));
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
+    let folder = std::env::temp_dir().join(format!("chibechi-symlink-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let program = folder.join("program");
+    signed_copy("/bin/dash", &program);
+    // The program says when it runs, then waits for a line that never comes.
+    let mut child = Child::start(
+        Command::new(&program)
+            .args(["-c", "echo running; read line"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped()),
+    );
+    let mut running = String::new();
+    BufReader::new(child.0.stdout.take().unwrap())
+        .read_line(&mut running)
+        .unwrap();
+    // macOS still reads the file while the program starts, so only now does
+    // the file make way for a symlink to launchd's.
+    std::fs::remove_file(&program).unwrap();
+    std::os::unix::fs::symlink("/sbin/launchd", &program).unwrap();
+
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let process = wait_for(&mut monitor, child.pid(), |_| true);
+
+    assert_ne!(
+        process.volume,
+        Value::Available(ProgramVolume::System),
+        "{process:?}"
+    );
+    assert_ne!(
+        process.is_system_process(),
+        Value::Available(true),
+        "{process:?}"
+    );
+    drop(child);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Copies the macOS program at `from` to `to` and signs the copy again, as
+/// macOS runs a copy of its own program only then.
+fn signed_copy(from: &str, to: &std::path::Path) {
+    std::fs::copy(from, to).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+}
+
+/// A child Process this test starts. It is the only kind of Process the live
+/// tests act on. Dropping it ends it, even when a test fails half way.
+struct Child(std::process::Child);
+
+impl Child {
+    fn start(command: &mut Command) -> Self {
+        Self(command.spawn().unwrap())
+    }
+
+    fn pid(&self) -> u32 {
+        self.0.id()
+    }
+
+    /// Waits for the child to end, and returns the signal that ended it.
+    fn ending_signal(&mut self) -> Option<i32> {
+        self.0.wait().unwrap().signal()
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Takes Samples until the Process with `pid` matches `condition`, and
+/// returns it as the newest Sample shows it.
+fn wait_for(
+    monitor: &mut Monitor<MacPlatform>,
+    pid: u32,
+    condition: impl Fn(&Process) -> bool,
+) -> Process {
+    for _ in 0..100 {
+        monitor.take_sample();
+        let found = monitor
+            .processes()
+            .unwrap()
+            .iter()
+            .find(|process| process.pid == pid && condition(process));
+        if let Some(process) = found {
+            return process.clone();
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("PID {pid} never reached the expected state");
+}
+
+fn run(
+    monitor: &mut Monitor<MacPlatform>,
+    process: &Process,
+    action: ProcessAction,
+) -> ActionResult {
+    let request = match check_action(process, action) {
+        ActionCheck::RunsNow(request) => request,
+        ActionCheck::NeedsConfirmation(confirmation) => confirmation.confirm(),
+        ActionCheck::Blocked(reason) => panic!("{} is blocked: {reason}", action.name()),
+    };
+    monitor.run_action(request).result.clone()
+}
+
+#[test]
+fn a_child_process_is_suspended_resumed_and_force_killed() {
+    let mut child = Child::start(Command::new("/bin/sleep").arg("60"));
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+
+    let sleep = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(sleep.name, "sleep");
+    assert!(sleep.pid_version.available().is_some());
+    assert_eq!(sleep.suspended, Value::Available(false));
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::Suspend),
+        ActionResult::Done
+    );
+    let sleep = wait_for(&mut monitor, pid, |process| {
+        process.suspended == Value::Available(true)
+    });
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::Resume),
+        ActionResult::Done
+    );
+    let sleep = wait_for(&mut monitor, pid, |process| {
+        process.suspended == Value::Available(false)
+    });
+
+    assert!(matches!(
+        check_action(&sleep, ProcessAction::ForceKill),
+        ActionCheck::NeedsConfirmation(_)
+    ));
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::ForceKill),
+        ActionResult::Done
+    );
+    assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
+    monitor.take_sample();
+    assert!(
+        !monitor
+            .processes()
+            .unwrap()
+            .iter()
+            .any(|process| process.pid == pid && process.pid_version == sleep.pid_version),
+        "the Force Killed Process is gone"
+    );
+}
+
+#[test]
+fn quit_sends_sigterm_and_its_result_follows_the_process() {
+    let mut child = Child::start(Command::new("/bin/sleep").arg("60"));
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let sleep = wait_for(&mut monitor, child.pid(), |_| true);
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::Quit),
+        ActionResult::Waiting
+    );
+    assert_eq!(child.ending_signal(), Some(libc::SIGTERM));
+    monitor.take_sample();
+
+    assert_eq!(monitor.last_action().unwrap().result, ActionResult::Done);
+}
+
+#[test]
+fn send_signal_sends_the_signal_the_user_picks() {
+    for (signal, number) in [
+        (Signal::SIGHUP, libc::SIGHUP),
+        (Signal::SIGINT, libc::SIGINT),
+        (Signal::SIGALRM, libc::SIGALRM),
+        (Signal::SIGUSR1, libc::SIGUSR1),
+        (Signal::SIGUSR2, libc::SIGUSR2),
+    ] {
+        let mut child = Child::start(Command::new("/bin/sleep").arg("60"));
+        let mut monitor = Monitor::new(MacPlatform::new());
+        let sleep = wait_for(&mut monitor, child.pid(), |_| true);
+
+        assert_eq!(
+            run(&mut monitor, &sleep, ProcessAction::SendSignal(signal)),
+            ActionResult::Done
+        );
+
+        assert_eq!(child.ending_signal(), Some(number), "{}", signal.name());
+    }
+}
+
+#[test]
+fn a_process_action_never_reaches_a_process_once_it_runs_another_program() {
+    // The child waits for a line, then runs another program in the same PID.
+    let mut child = Child::start(
+        Command::new("/bin/sh")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let shell = wait_for(&mut monitor, pid, |_| true);
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let sleep = wait_for(&mut monitor, pid, |process| process.name == "sleep");
+    assert_ne!(sleep.pid_version, shell.pid_version);
+
+    // The user acts on the row they saw before the exec.
+    assert_eq!(
+        run(&mut monitor, &shell, ProcessAction::ForceKill),
+        ActionResult::Failed(ActionError::Ended)
+    );
+    thread::sleep(Duration::from_millis(100));
+    assert!(
+        child.0.try_wait().unwrap().is_none(),
+        "the child still runs"
+    );
+
+    assert_eq!(
+        run(&mut monitor, &sleep, ProcessAction::ForceKill),
+        ActionResult::Done
+    );
+    assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
+}
+
+/// The row of the Process with `pid`, at any depth of `rows`.
+fn find_row(rows: &[TableRow], pid: u32) -> Option<&TableRow> {
+    rows.iter().find_map(|row| match &row.subject {
+        Subject::Process(process) if process.pid == pid => Some(row),
+        _ => find_row(&row.children, pid),
+    })
+}
+
+#[test]
+fn a_child_process_is_under_this_test_in_the_tree_and_keeps_its_start_time() {
+    // The child waits for a line, then runs another program in the same PID.
+    let mut child = Child::start(
+        Command::new("/bin/sh")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let shell = wait_for(&mut monitor, pid, |_| true);
+    let processes = monitor.processes().unwrap();
+    let own = processes
+        .iter()
+        .find(|process| process.pid == std::process::id())
+        .unwrap();
+
+    assert_eq!(shell.parent_pid, Value::Available(std::process::id()));
+    // A child belongs to the same App as the Process that started it.
+    assert!(own.responsible_pid.available().is_some());
+    assert_eq!(shell.responsible_pid, own.responsible_pid);
+    let started = *shell.started_at.available().expect("a child's start time");
+    assert!(*own.started_at.available().expect("own start time") <= started);
+
+    let by_pid = ProcessSort {
+        column: ProcessColumn::Pid,
+        order: SortOrder::Ascending,
+    };
+    let rows = process_table(processes, ProcessView::Tree, &pid.to_string(), by_pid);
+    let own_row = find_row(&rows, std::process::id()).expect("this test leads to its child");
+    assert!(find_row(&own_row.children, pid).is_some());
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let sleep = wait_for(&mut monitor, pid, |process| process.name == "sleep");
+    assert_ne!(sleep.pid_version, shell.pid_version);
+    assert_eq!(sleep.started_at, shell.started_at);
+}
+
+/// An App this test builds and opens: an AppleScript App that stays open
+/// until it is asked to quit, and then leaves a file named `quit-asked` in
+/// its folder. A signal ends it without that file. Dropping it ends it, even
+/// when a test fails half way, and deletes it.
+struct TestApp {
+    folder: PathBuf,
+    bundle_path: String,
+}
+
+impl TestApp {
+    fn open(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("chibechi-live-app-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        // The path macOS gives, without links such as /var to /private/var.
+        let folder = folder.canonicalize().unwrap();
+        let bundle = folder.join(format!("{name}.app"));
+        let touch = format!(
+            "do shell script \"touch \" & quoted form of \"{}\"",
+            folder.join("quit-asked").display()
+        );
+        let built = Command::new("/usr/bin/osacompile")
+            .arg("-s")
+            .arg("-o")
+            .arg(&bundle)
+            .args(["-e", "on idle", "-e", "return 1", "-e", "end idle"])
+            .args([
+                "-e",
+                "on quit",
+                "-e",
+                &touch,
+                "-e",
+                "continue quit",
+                "-e",
+                "end quit",
+            ])
+            .output()
+            .unwrap();
+        assert!(built.status.success(), "{built:?}");
+        let opened = Command::new("/usr/bin/open")
+            .args(["-g", "-n"])
+            .arg(&bundle)
+            .status()
+            .unwrap();
+        assert!(opened.success());
+        Self {
+            folder,
+            bundle_path: bundle.to_string_lossy().into_owned(),
+        }
+    }
+
+    /// Takes Samples until the App runs, and returns it as the newest Sample
+    /// shows it.
+    fn wait_until_it_runs(&self, monitor: &mut Monitor<MacPlatform>) -> App {
+        for _ in 0..250 {
+            monitor.take_sample();
+            let found = apps(monitor.processes().unwrap())
+                .into_iter()
+                .find(|app| app.bundle_path == self.bundle_path);
+            if let Some(app) = found {
+                return app;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{} never ran", self.bundle_path);
+    }
+}
+
+impl Drop for TestApp {
+    fn drop(&mut self) {
+        // Only this test's App runs from this folder.
+        let _ = Command::new("/usr/bin/pkill")
+            .args(["-KILL", "-f"])
+            .arg(&self.bundle_path)
+            .status();
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
+#[test]
+fn quit_on_an_app_asks_it_to_quit_like_cmd_q() {
+    let test_app = TestApp::open("ChiBeChi Quit Test");
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let app = test_app.wait_until_it_runs(&mut monitor);
+    assert_eq!(app.name, "ChiBeChi Quit Test");
+
+    let ActionCheck::RunsNow(request) = check_app_action(&app, ProcessAction::Quit) else {
+        panic!("Quit on an App asks for more than a click");
+    };
+    assert_eq!(monitor.run_action(request).result, ActionResult::Waiting);
+
+    for _ in 0..250 {
+        monitor.take_sample();
+        if monitor.last_action().unwrap().result != ActionResult::Waiting {
+            break;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(monitor.last_action().unwrap().result, ActionResult::Done);
+    assert!(
+        test_app.folder.join("quit-asked").exists(),
+        "the App got the request to quit, not a signal"
+    );
+}
+
+#[test]
+fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
+    // macOS keeps only the first 16 characters of a program's name as its
+    // short name, so these two programs share one.
+    let folder = std::env::temp_dir().join(format!("chibechi-live-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // The path macOS gives, without links such as /var to /private/var.
+    let folder = folder.canonicalize().unwrap();
+    let first = folder.join("chibechi-program-first");
+    let second = folder.join("chibechi-program-second");
+    // Not /bin/sh: it runs another shell at once, a third program in the PID.
+    std::fs::copy("/bin/bash", &first).unwrap();
+    std::fs::copy("/bin/sleep", &second).unwrap();
+    // macOS runs a copy of its own program only once it is signed again.
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .args([&first, &second])
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
+
+    let mut child = Child::start(
+        Command::new(&first)
+            .arg("-c")
+            .arg(format!("read line; exec {} 60", second.display()))
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let before = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(before.name, "chibechi-program-first");
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    let after = wait_for(&mut monitor, pid, |process| {
+        process.pid_version != before.pid_version
+    });
+
+    assert_eq!(after.name, "chibechi-program-second");
+    assert_eq!(
+        after.path,
+        Value::Available(second.to_string_lossy().into_owned())
+    );
+    drop(child);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn disk_speed_volumes_and_ssd_health_are_read_without_the_helper() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    for metric in DiskMetric::ALL {
+        let points = monitor.disk(metric, TimeRange::Live).unwrap();
+        assert_eq!(
+            points[0].value,
+            Value::Unavailable(Unavailable::NeedsEarlierSample)
+        );
+        let speed = *points[1].value.available().expect("the second Sample");
+        assert!(speed >= 0.0, "{metric:?}: {speed}");
+    }
+
+    // The startup volume is mounted at "/" on every Mac.
+    let volumes = monitor.volumes().unwrap();
+    let startup = volumes
+        .iter()
+        .find(|volume| volume.mount_point == "/")
+        .unwrap_or_else(|| panic!("no startup volume in {volumes:?}"));
+    assert!(!startup.name.is_empty());
+    assert!(startup.free_bytes > 0.0 && startup.free_bytes < startup.total_bytes);
+    let used = *startup.used_percent().available().unwrap();
+    assert!((0.0..=100.0).contains(&used), "{used}%");
+
+    // A virtual Mac, such as a CI runner, may have no SSD that reports its
+    // health.
+    match monitor.ssds() {
+        Ok(ssds) => {
+            for ssd in ssds {
+                assert!(!ssd.name.is_empty());
+                let measured =
+                    |value: &Value<f64>| *value.available().unwrap_or_else(|| panic!("{ssd:?}"));
+                let wear = measured(&ssd.wear_percent);
+                assert!((0.0..=255.0).contains(&wear), "{wear}%");
+                assert!(measured(&ssd.data_written_bytes) > 0.0);
+            }
+        }
+        Err(reason) => assert_eq!(reason, Unavailable::NotReported),
+    }
+}
+
+#[test]
+fn connected_network_interfaces_show_their_speed_from_the_second_sample_without_loopback() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+
+    let interfaces = monitor.network_interfaces().unwrap();
+
+    for traffic in &interfaces {
+        let interface = traffic.interface;
+        assert!(
+            !interface.id.starts_with("lo"),
+            "{} is loopback",
+            interface.id
+        );
+        assert!(!interface.name.is_empty());
+        for speed in NetworkSpeed::ALL {
+            let value = traffic.speed(speed).available().copied();
+            assert!(
+                value.is_some_and(|value| value >= 0.0),
+                "{}: {value:?}",
+                interface.id
+            );
+        }
+        for total in NetworkTotal::ALL {
+            assert!(
+                traffic.total(total).available().is_some(),
+                "{}",
+                interface.id
+            );
+        }
+    }
+    for total in NetworkTotal::ALL {
+        assert!(monitor.network_total(total).available().is_some());
+    }
+}
+
+#[test]
+fn own_process_upload_counts_what_it_sends_to_the_network_but_not_loopback() {
+    const LOOPBACK_BYTES: usize = 1_000_000;
+    const NETWORK_BYTES: usize = 64_000;
+    let started = Instant::now();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+
+    // 1 MB to another socket of this Process, over loopback.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    let writer = thread::spawn(move || client.write_all(&vec![0; LOOPBACK_BYTES]).unwrap());
+    let mut received = Vec::new();
+    server.read_to_end(&mut received).unwrap();
+    writer.join().unwrap();
+    assert_eq!(received.len(), LOOPBACK_BYTES);
+    // 64 KB over the network, to TEST-NET-1 (RFC 5737), which no host
+    // answers. It fails on a Mac with no network.
+    let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
+    let sent_to_network =
+        (0..NETWORK_BYTES / 8_000).all(|_| udp.send_to(&[0; 8_000], "192.0.2.1:9").is_ok());
+    thread::sleep(Duration::from_millis(300));
+    monitor.take_sample();
+    let elapsed = started.elapsed().as_secs_f64();
+
+    let processes = monitor.processes().unwrap();
+    let own = processes
+        .iter()
+        .find(|process| process.pid == std::process::id())
+        .unwrap();
+    let upload = *own.upload_bytes_per_second.available().unwrap();
+    // The speed is over the time between the two Samples, which is shorter
+    // than `elapsed`, so this is the most it can have counted.
+    let counted = upload * elapsed;
+    assert!(
+        counted < LOOPBACK_BYTES as f64,
+        "loopback was counted: {counted}"
+    );
+    if sent_to_network {
+        assert!(counted >= NETWORK_BYTES as f64, "{counted} bytes counted");
+    }
+}
+
+/// Reads Wi-Fi but never opens the network-name section, so it only reads
+/// whether ChiBeChi may use Location and never asks: macOS shows no dialog.
+/// The messages never print the Wi-Fi details, which hold personal data.
+#[test]
+fn wifi_details_are_read_only_while_watched_and_the_name_waits_for_location_permission() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
+
+    monitor.watch_wifi(true);
+    monitor.take_sample();
+    let Some(wifi) = monitor.wifi().unwrap().cloned() else {
+        // Wi-Fi is off or not connected on this Mac: the section is hidden.
+        assert_eq!(monitor.network_name(), None);
+        return;
+    };
+
+    let signal = *wifi.signal_dbm.available().expect("signal strength");
+    assert!((-120.0..0.0).contains(&signal), "{signal} dBm");
+    if let Some(noise) = wifi.noise_dbm.available() {
+        assert!((-130.0..0.0).contains(noise), "{noise} dBm");
+    }
+    if let Some(speed) = wifi.link_speed_mbps.available() {
+        assert!(*speed > 0.0, "{speed} Mbps");
+    }
+    assert!(wifi.channel.available().expect("channel").number > 0);
+    let interfaces = monitor.network_interfaces().unwrap();
+    if let Some(traffic) = interfaces
+        .iter()
+        .find(|traffic| traffic.interface.id == wifi.interface_id)
+    {
+        assert_eq!(traffic.interface.kind, InterfaceKind::WiFi);
+        let addresses = wifi.ip_addresses.available().expect("IP addresses");
+        assert!(
+            !addresses.is_empty(),
+            "a connected interface has an address"
+        );
+        assert!(addresses.iter().all(|ip| !ip.is_loopback()));
+    }
+    if wifi.location_permission != LocationPermission::Allowed {
+        assert_eq!(
+            wifi.network_name,
+            Value::Unavailable(Unavailable::NeedsLocationPermission)
+        );
+    }
+    assert!(
+        matches!(monitor.network_name(), Some(NetworkName::Closed { .. })),
+        "the section stays closed until the user opens it"
+    );
+
+    // Read at most every few seconds: a Sample right after shows the same
+    // reading.
+    thread::sleep(Duration::from_millis(200));
+    monitor.take_sample();
+    assert!(
+        monitor.wifi().unwrap() == Some(&wifi),
+        "read again too soon"
+    );
+
+    monitor.watch_wifi(false);
+    monitor.take_sample();
+    assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
 }
