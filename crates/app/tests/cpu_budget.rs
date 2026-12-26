@@ -37,7 +37,7 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
         monitor.take_sample();
         // What the Overview, the page ChiBeChi opens on, reads for each
         // Sample: its summary, top Finding, tiles, total CPU load chart and
-        // top Processes.
+        // top Processes, and what the mode indicator reads.
         monitor.summary();
         monitor.diagnosis();
         for tile in Tile::ALL {
@@ -45,6 +45,7 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
         }
         monitor.total_cpu(TimeRange::Live).unwrap();
         top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);
+        monitor.data_mode();
         samples += 1;
     }
     let cpu_used = own_cpu_time() - cpu_before;

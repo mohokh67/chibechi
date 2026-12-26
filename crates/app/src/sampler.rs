@@ -35,6 +35,8 @@ struct Sampler {
     /// Record mode's Sample file, shared with the sampling thread.
     recorder: Arc<Mutex<Recorder>>,
     update_rate: UpdateRate,
+    /// Whether the Monitor looks up host names, as the Settings say.
+    looks_up_host_names: bool,
     _sampling: Task<()>,
     _settings_changed: Subscription,
     _quitting: Subscription,
@@ -69,6 +71,8 @@ impl Sampler {
         let monitor = SharedMonitor(Arc::new(Mutex::new(open_monitor())));
         let settings = settings::get(cx);
         let update_rate = settings.update_rate;
+        let looks_up_host_names = settings.look_up_host_names;
+        monitor.lock().look_up_host_names(looks_up_host_names);
         let mut recorder = Recorder::default();
         recorder.set(settings.record_samples);
         let recorder = Arc::new(Mutex::new(recorder));
@@ -82,6 +86,7 @@ impl Sampler {
             monitor,
             recorder,
             update_rate,
+            looks_up_host_names,
             _settings_changed: settings::observe(cx, Self::settings_changed),
             _quitting: cx.on_app_quit(|this, _| {
                 this.save_minute_in_progress();
@@ -150,6 +155,15 @@ impl Sampler {
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
         let settings = settings::get(cx);
         lock(&self.recorder).set(settings.record_samples);
+        if settings.look_up_host_names != self.looks_up_host_names {
+            self.looks_up_host_names = settings.look_up_host_names;
+            self.monitor
+                .lock()
+                .look_up_host_names(self.looks_up_host_names);
+            // Host names go at once when the user turns them off: observers
+            // show the Monitor again without waiting for the next Sample.
+            cx.notify();
+        }
         let update_rate = settings.update_rate;
         if update_rate != self.update_rate {
             self.update_rate = update_rate;

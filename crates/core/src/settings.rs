@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-/// The choices the user makes in the settings window and on the pages.
+/// The choices the user makes in the settings window, on the pages and on
+/// the onboarding screen.
 ///
 /// A settings file holds them as JSON. Every setting is optional in a file:
 /// a missing one reads as its default, so a file saved by an older version
@@ -28,6 +29,18 @@ pub struct Settings {
     /// Record mode, a developer setting: whether ChiBeChi saves every live
     /// Sample to a Sample file, so a real slowdown can become test data.
     pub record_samples: bool,
+    /// Whether the Ports page hides the ports of System Processes. On by
+    /// default, so the ports the user's own Apps opened stand out; a chip
+    /// says how many are hidden.
+    pub ports_page_hides_system_processes: bool,
+    /// Whether Connections show the host names of their remote addresses,
+    /// which needs a DNS query for each address. Off by default: while it is
+    /// off, ChiBeChi sends no DNS queries.
+    pub look_up_host_names: bool,
+    /// Whether the user has answered the onboarding screen of the first
+    /// launch, with Install Helper or Not now. A file saved before ChiBeChi
+    /// had that screen reads as not answered, so the screen shows once.
+    pub onboarding_seen: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +51,9 @@ impl Default for Settings {
             open_at_login: false,
             processes_page_hides_system_processes: false,
             record_samples: false,
+            ports_page_hides_system_processes: true,
+            look_up_host_names: false,
+            onboarding_seen: false,
         }
     }
 }

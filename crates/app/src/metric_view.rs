@@ -258,6 +258,17 @@ fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
         .rounded(cx.theme().radius)
 }
 
+/// One line with `metric`'s name, "?" button and `value`, for a page that
+/// shows a value without a chart.
+pub fn value_row(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
+    h_flex()
+        .id(metric.name)
+        .justify_between()
+        .gap_4()
+        .child(title(metric))
+        .child(reading(metric, Some(value)))
+}
+
 /// The name and "?" button, and the current value and Level. `when` names
 /// the stretch of time a value from History averages.
 fn header(

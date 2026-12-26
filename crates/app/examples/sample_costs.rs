@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 
 use chibechi::platform::{MacPlatform, thread_cpu_time};
 use chibechi_core::{
-    ActionError, ActionTarget, HISTORY_SIZE_CAP, History, Monitor, Platform, ProcessAction,
-    Resource, Sample, Tile, TimeRange, UpdateRate, top_processes,
+    ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, Platform,
+    ProcessAction, Resource, Sample, Tile, TimeRange, UpdateRate, top_processes,
 };
 
 const USAGE: &str = "usage: sample_costs [count] [traffic]";
@@ -37,12 +37,24 @@ impl Platform for TimedPlatform {
             .sample_timed(&mut |part, spent| newest.push((part, spent)))
     }
 
+    fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
+        self.platform.process_detail(target)
+    }
+
     fn run_action(
         &mut self,
         target: ActionTarget,
         action: ProcessAction,
     ) -> Result<(), ActionError> {
         self.platform.run_action(target, action)
+    }
+
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        self.platform.run_protected_action(target, action)
     }
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
@@ -119,7 +131,8 @@ fn main() {
         }
         let platform_spent: Duration = parts.iter().map(|(_, spent)| *spent).sum();
         costs.add("History and Monitor", whole.saturating_sub(platform_spent));
-        // The queries the start page, the Overview, makes for each Sample.
+        // The queries the start page, the Overview, and the mode indicator
+        // make for each Sample.
         costs.time("Overview queries", || {
             monitor.summary();
             monitor.diagnosis();
@@ -128,6 +141,7 @@ fn main() {
             }
             monitor.total_cpu(TimeRange::Live).unwrap();
             top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);
+            monitor.data_mode();
         });
     }
     let elapsed = started.elapsed();

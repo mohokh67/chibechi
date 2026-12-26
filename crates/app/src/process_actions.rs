@@ -1,5 +1,7 @@
 //! Process Actions in the UI: the buttons for the selected Process or App,
-//! the confirmation before a Force Kill, and the line with the result.
+//! the confirmation before a Force Kill or an action on a Protected Process,
+//! the offer to install the Helper in Limited Mode, and the line with the
+//! result.
 //!
 //! A page asks for a Process Action with [`request`] when the user clicks.
 //! Once the core allows it (and the user has confirmed, when asked), the page
@@ -7,8 +9,8 @@
 //! emits [`RunAction`], so a Process Action runs only from a click.
 
 use chibechi_core::{
-    ActionCheck, ActionReport, ActionRequest, ActionResult, Confirmation, ProcessAction, Signal,
-    Subject, check_action, check_app_action,
+    ActionCheck, ActionError, ActionReport, ActionRequest, ActionResult, Confirmation,
+    ProcessAction, Signal, Subject, check_action, check_app_action,
 };
 use gpui::{
     App, EventEmitter, IntoElement, ParentElement, Styled, WeakEntity, Window, div,
@@ -21,6 +23,8 @@ use gpui_component::{
     menu::{DropdownMenu, PopupMenuItem},
     v_flex,
 };
+
+use crate::helper_menu;
 
 /// The event a page emits to run a Process Action that the user clicked.
 pub struct RunAction(pub ActionRequest);
@@ -35,7 +39,8 @@ const BUTTONS: [ProcessAction; 4] = [
 ];
 
 /// Asks for `action` on `subject`, because the user clicked it. It runs at
-/// once, after the user confirms it, or not at all when it is blocked.
+/// once, after the user confirms it, or not at all when it needs the Helper
+/// or is blocked.
 pub fn request<T: EventEmitter<RunAction>>(
     subject: &Subject,
     action: ProcessAction,
@@ -48,9 +53,27 @@ pub fn request<T: EventEmitter<RunAction>>(
         ActionCheck::NeedsConfirmation(confirmation) => {
             confirm(confirmation, page.clone(), window, cx);
         }
+        ActionCheck::NeedsHelper(reason) => offer_helper(action, reason, window, cx),
         // The action bar turns blocked actions off and says why.
         ActionCheck::Blocked(_) => {}
     }
+}
+
+/// Says why `action` does not run in Limited Mode, and offers to install the
+/// Helper. Nothing is sent either way.
+fn offer_helper(action: ProcessAction, reason: String, window: &mut Window, cx: &mut App) {
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        alert
+            .title(format!("{} needs the Helper", action.name()))
+            .description(reason.clone())
+            .ok_text("Install Helper")
+            .cancel_text("Not Now")
+            .show_cancel(true)
+            .on_ok(|_, _, cx| {
+                helper_menu::install(cx);
+                true
+            })
+    });
 }
 
 /// Opens the confirmation. Only its confirm button runs the action.
@@ -188,7 +211,8 @@ fn signal_item<T: EventEmitter<RunAction>>(
 }
 
 /// The result of the newest Process Action: one word, such as "Done", then
-/// a sentence about what happened.
+/// a sentence about what happened. When a Protected Process got nothing
+/// because no Helper answers, it offers to install the Helper.
 pub fn result_line(report: &ActionReport, cx: &App) -> impl IntoElement + use<> {
     let color = match report.result {
         ActionResult::Done => cx.theme().success,
@@ -196,6 +220,14 @@ pub fn result_line(report: &ActionReport, cx: &App) -> impl IntoElement + use<> 
         ActionResult::Refused | ActionResult::PartlyDone { .. } => cx.theme().warning,
         ActionResult::Failed(_) => cx.theme().danger,
     };
+    let needs_helper = matches!(
+        report.result,
+        ActionResult::Failed(ActionError::NeedsHelper)
+            | ActionResult::PartlyDone {
+                error: ActionError::NeedsHelper,
+                ..
+            }
+    );
     h_flex()
         .gap_2()
         .text_sm()
@@ -206,4 +238,13 @@ pub fn result_line(report: &ActionReport, cx: &App) -> impl IntoElement + use<> 
                 .child(report.result.name()),
         )
         .child(div().min_w_0().child(report.text()))
+        .when(needs_helper, |line| {
+            line.child(
+                Button::new("install-helper")
+                    .label("Install Helper")
+                    .small()
+                    .link()
+                    .on_click(|_, _, cx| helper_menu::install(cx)),
+            )
+        })
 }

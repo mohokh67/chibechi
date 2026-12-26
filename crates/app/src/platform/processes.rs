@@ -41,6 +41,7 @@ use chibechi_core::{
 };
 use chibechi_helper::Client;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
+pub(super) use chibechi_helper::libproc::{c_string, pid_version};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 use rustc_hash::FxHashMap;
@@ -212,19 +213,9 @@ struct Program {
 
 impl ProcessReader {
     pub(super) fn new() -> Self {
-        let mut timebase = mach_timebase_info_data_t::default();
-        // SAFETY: `timebase` is a valid `mach_timebase_info` to fill in.
-        let result = unsafe { mach_timebase_info(&mut timebase) };
-        let nanos_per_tick = if result == KERN_SUCCESS && timebase.denom != 0 {
-            Ok(f64::from(timebase.numer) / f64::from(timebase.denom))
-        } else {
-            Err(Unavailable::MacOsError(format!(
-                "mach_timebase_info returned {result}"
-            )))
-        };
         Self {
             gpu_times: GpuTimeReader::new(),
-            nanos_per_tick,
+            nanos_per_tick: nanos_per_tick(),
             known: FxHashMap::default(),
             users: HashMap::new(),
             // SAFETY: no preconditions; geteuid always succeeds.
@@ -553,6 +544,21 @@ fn read_info(
     }
 }
 
+/// Nanoseconds per tick of the Mach clock (125/3 on Apple Silicon, so ticks
+/// are not nanoseconds).
+pub(super) fn nanos_per_tick() -> Result<f64, Unavailable> {
+    let mut timebase = mach_timebase_info_data_t::default();
+    // SAFETY: `timebase` is a valid `mach_timebase_info` to fill in.
+    let result = unsafe { mach_timebase_info(&mut timebase) };
+    if result == KERN_SUCCESS && timebase.denom != 0 {
+        Ok(f64::from(timebase.numer) / f64::from(timebase.denom))
+    } else {
+        Err(Unavailable::MacOsError(format!(
+            "mach_timebase_info returned {result}"
+        )))
+    }
+}
+
 impl Program {
     fn look_up(pid: u32, short_name: [c_char; libc::MAXCOMLEN]) -> Self {
         let path = executable_path(pid);
@@ -665,11 +671,9 @@ impl Rusage {
     }
 }
 
-/// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
-/// from XNU's private `sys/proc_info_private.h`. macOS gives it for every
-/// Process without root.
-const PROC_PIDUNIQIDENTIFIERINFO: c_int = 17;
-
+/// `struct proc_uniqidentifierinfo`, from XNU's private
+/// `sys/proc_info_private.h`, the layout `chibechi_helper::libproc` reads
+/// the PID version from.
 #[repr(C)]
 #[allow(
     dead_code,
@@ -692,18 +696,6 @@ const PROC_PIDT_BSDINFOWITHUNIQID: c_int = 18;
 struct BsdInfoWithUniqueId {
     bsd: libc::proc_bsdinfo,
     unique: UniqueIdentifierInfo,
-}
-
-/// The PID version: macOS changes it when it gives the PID to a new Process,
-/// and when the Process runs another program (`exec`).
-pub(super) fn pid_version(pid: u32) -> Value<u32> {
-    // SAFETY: all zeros is a valid `UniqueIdentifierInfo`.
-    let mut info: UniqueIdentifierInfo = unsafe { mem::zeroed() };
-    match pid_info(pid, PROC_PIDUNIQIDENTIFIERINFO, &mut info) {
-        // The kernel keeps it as a C int, but audit tokens carry it unsigned.
-        Ok(()) => Value::Available(info.id_version as u32),
-        Err(reason) => Value::Unavailable(reason),
-    }
 }
 
 /// The PID version, when the reads `before` and `after` a Process's other
@@ -815,6 +807,12 @@ fn program_volume(path: &str) -> Value<ProgramVolume> {
     // SAFETY: `fd` was just opened here and nothing else owns it, so the
     // `OwnedFd` closes it once.
     let file = unsafe { OwnedFd::from_raw_fd(fd) };
+    volume_of(&file, path)
+}
+
+/// The kind of volume that holds the open `file`, which was opened at
+/// `path`. The volume comes from the open file, never from the path alone.
+pub(super) fn volume_of(file: &impl AsRawFd, path: &str) -> Value<ProgramVolume> {
     // SAFETY: all zeros is a valid `statfs` to fill in.
     let mut info: libc::statfs = unsafe { mem::zeroed() };
     // SAFETY: `file` is an open descriptor and `info` a `statfs` to fill in.
@@ -875,16 +873,6 @@ fn look_up_user(uid: libc::uid_t) -> String {
     unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }
         .to_string_lossy()
         .into_owned()
-}
-
-/// The text of a fixed-size C string, which may lack its closing NUL.
-pub(super) fn c_string(chars: &[c_char]) -> String {
-    let bytes: Vec<u8> = chars
-        .iter()
-        .take_while(|&&char| char != 0)
-        .map(|&char| char as u8)
-        .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]
