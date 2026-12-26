@@ -5,10 +5,10 @@ use std::fs::File;
 use std::io::BufReader;
 
 use chibechi_core::{
-    DiskMetric, FakePlatform, GpuMetric, Level, Metric, Monitor, NetworkSpeed, NetworkTotal,
-    PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE, PROCESS_DOWNLOAD, PROCESS_GPU,
-    PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, SPACE_USED, SsdMetric, TOTAL_CPU, TimeRange,
-    Unavailable, Unit, Value, read_sample_file,
+    CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, DiskMetric, FakePlatform, GpuMetric, Level, Metric,
+    Monitor, NetworkSpeed, NetworkTotal, PROCESS_CPU, PROCESS_DISK_READ, PROCESS_DISK_WRITE,
+    PROCESS_DOWNLOAD, PROCESS_GPU, PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, SPACE_USED,
+    SsdMetric, TOTAL_CPU, TimeRange, Unavailable, Unit, Value, read_sample_file,
 };
 
 #[test]
@@ -187,6 +187,37 @@ fn memory_sizes_read_like_activity_monitor() {
 }
 
 #[test]
+fn connection_bytes_read_like_finder_file_sizes() {
+    // Each pair was written by macOS 27.3's ByteCountFormatter in file style.
+    for (bytes, text) in [
+        (0.0, "Zero KB"),
+        (1.0, "1 byte"),
+        (999.0, "999 bytes"),
+        (1_000.0, "1 KB"),
+        (1_499.0, "1 KB"),
+        (1_500.0, "2 KB"),
+        (999_499.0, "999 KB"),
+        (999_500.0, "1 MB"),
+        (1_234_567.0, "1.2 MB"),
+        (12_345_678.0, "12.3 MB"),
+        (999_949_999.0, "999.9 MB"),
+        (999_950_000.0, "1 GB"),
+        (1_100_000_000.0, "1.1 GB"),
+        (1_234_567_890.0, "1.23 GB"),
+        (1_500_000_000_000.0, "1.5 TB"),
+        (1_000_000_000_000_000.0, "1 PB"),
+    ] {
+        for metric in [CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT] {
+            assert_eq!(
+                metric.format(&Value::Available(bytes)),
+                text,
+                "{bytes} bytes"
+            );
+        }
+    }
+}
+
+#[test]
 fn counts_have_thousands_separators() {
     for (count, text) in [
         (0.0, "0"),
@@ -262,7 +293,7 @@ fn load_averages_read_with_two_decimals_like_terminal_tools() {
 
 #[test]
 fn a_metric_with_no_levels_has_no_level_and_no_legend() {
-    let metrics: [Metric; 9] = [
+    let metrics: [Metric; 11] = [
         PROCESS_CPU,
         PROCESS_MEMORY,
         PROCESS_GPU,
@@ -272,6 +303,8 @@ fn a_metric_with_no_levels_has_no_level_and_no_legend() {
         PROCESS_UPLOAD,
         PROCESS_THREADS,
         *SsdMetric::DataWritten.metric(),
+        CONNECTION_BYTES_IN,
+        CONNECTION_BYTES_OUT,
     ];
     for metric in metrics {
         assert_eq!(

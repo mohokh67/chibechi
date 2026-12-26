@@ -1,31 +1,28 @@
-use std::time::Duration;
-
 use chibechi_core::{
-    CLUSTER_LOAD, CpuDetail, LoadAverage, Metric, Monitor, Platform, Point, QueryError, Resource,
-    TOTAL_CPU, TimeRange, Value, cluster_names,
+    CLUSTER_LOAD, CpuDetail, LoadAverage, Monitor, Platform, Resource, TOTAL_CPU, Value,
+    cluster_names,
 };
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
 };
 use gpui_component::{h_flex, scroll::ScrollableElement, v_flex};
 
-use crate::{metric_view, top_list};
+use crate::metric_view;
+use crate::time_range::TimeRangeView;
 
-/// The CPU page: total CPU load, each cluster's per-core load and clock
-/// speed, the user/system split, the load average and CPU power, and the
-/// Processes that use the most CPU.
+/// The CPU page: total CPU load over the picked time range, each cluster's
+/// per-core load and clock speed, the user/system split, the load average
+/// and CPU power, and the Processes that use the most CPU, now or at the
+/// moment picked on a chart. Only total CPU load is in History so far, so
+/// the other charts say so for a past range.
 pub fn render(
     monitor: &Monitor<impl Platform>,
-    sample_interval: Duration,
+    time: &mut TimeRangeView,
     cx: &App,
 ) -> impl IntoElement {
-    let live = |metric: &Metric, points: Result<Vec<Point>, QueryError>| match points {
-        Ok(points) => {
-            metric_view::live_chart(metric, points, sample_interval, cx).into_any_element()
-        }
-        Err(error) => div().child(error.to_string()).into_any_element(),
+    let detail = |time: &mut TimeRangeView, detail: CpuDetail| {
+        time.chart(detail.metric(), |range| monitor.cpu(detail, range), cx)
     };
-    let detail = |detail: CpuDetail| live(detail.metric(), monitor.cpu(detail, TimeRange::Live));
 
     v_flex()
         .id("cpu-page")
@@ -33,33 +30,34 @@ pub fn render(
         .p_6()
         .gap_4()
         .child(div().text_2xl().child("CPU"))
-        .child(live(&TOTAL_CPU, monitor.total_cpu(TimeRange::Live)))
-        .child(clusters(monitor, &live, cx))
+        .child(time.chart(&TOTAL_CPU, |range| monitor.total_cpu(range), cx))
+        .child(clusters(monitor, time, cx))
         .child(
             h_flex()
                 .gap_4()
                 .items_start()
-                .child(div().flex_1().min_w_0().child(detail(CpuDetail::UserLoad)))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .child(detail(CpuDetail::SystemLoad)),
+                        .child(detail(time, CpuDetail::UserLoad)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(detail(time, CpuDetail::SystemLoad)),
                 ),
         )
         .child(load_average(monitor, cx))
-        .child(detail(CpuDetail::Power))
-        .child(top_list::render(Resource::Cpu, monitor.processes(), cx))
+        .child(detail(time, CpuDetail::Power))
+        .child(time.top_list(Resource::Cpu, monitor, cx))
         .overflow_y_scrollbar()
 }
 
 /// Each cluster under its own heading: the load of each of its cores, and
 /// its clock speed over time.
-fn clusters(
-    monitor: &Monitor<impl Platform>,
-    live: &impl Fn(&Metric, Result<Vec<Point>, QueryError>) -> AnyElement,
-    cx: &App,
-) -> AnyElement {
+fn clusters(monitor: &Monitor<impl Platform>, time: &mut TimeRangeView, cx: &App) -> AnyElement {
     let clusters = match monitor.cpu_clusters() {
         Ok(clusters) => clusters,
         Err(reason) => {
@@ -87,7 +85,11 @@ fn clusters(
                             (label, core.load_percent.clone())
                         })
                         .collect();
-                    let clock_speed = monitor.cluster_clock_speed(index, TimeRange::Live);
+                    let clock_speed = time.chart(
+                        &cluster.clock_speed_metric(),
+                        |range| monitor.cluster_clock_speed(index, range),
+                        cx,
+                    );
 
                     // Each cluster's cards have the same names, so each
                     // cluster gets its own ID.
@@ -101,7 +103,7 @@ fn clusters(
                             loads,
                             cx,
                         ))
-                        .child(live(&cluster.clock_speed_metric(), clock_speed))
+                        .child(clock_speed)
                 }),
         )
         .into_any_element()

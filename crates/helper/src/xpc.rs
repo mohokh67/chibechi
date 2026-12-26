@@ -53,6 +53,7 @@ unsafe extern "C" {
         requirement: *const c_char,
     ) -> c_int;
     fn xpc_connection_set_event_handler(connection: RawObject, handler: &Block<dyn Fn(RawObject)>);
+    fn xpc_connection_get_euid(connection: RawObject) -> libc::uid_t;
     fn xpc_connection_resume(connection: RawObject);
     fn xpc_connection_cancel(connection: RawObject);
     fn xpc_connection_send_message(connection: RawObject, message: RawObject);
@@ -249,6 +250,13 @@ impl ConnectionRef {
     pub(crate) fn resume(self) {
         // SAFETY: the connection is valid.
         unsafe { xpc_connection_resume(self.0) }
+    }
+
+    /// The effective user ID of the program at the other end, as of the
+    /// last message from it.
+    pub(crate) fn peer_euid(self) -> libc::uid_t {
+        // SAFETY: the connection is valid.
+        unsafe { xpc_connection_get_euid(self.0) }
     }
 
     pub(crate) fn cancel(self) {

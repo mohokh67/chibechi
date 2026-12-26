@@ -1,0 +1,32 @@
+# Made by scripts/render-cask.sh in mohokh67/chibechi for each release.
+# Change packaging/homebrew/chibechi.rb.template there, not this file.
+cask "chibechi" do
+  version "@VERSION@"
+  sha256 "@SHA256@"
+
+  url "https://github.com/mohokh67/chibechi/releases/download/v#{version}/ChiBeChi-#{version}.dmg"
+  name "ChiBeChi"
+  desc "Activity monitor that explains what the Mac is doing"
+  homepage "https://github.com/mohokh67/chibechi"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on arch: :arm64
+  depends_on macos: :sonoma
+
+  app "ChiBeChi.app"
+
+  # The "Open at login (hidden)" LaunchAgent. Removing the job also deletes
+  # ~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist.
+  uninstall launchctl: "io.github.mohokh67.chibechi"
+
+  zap trash: "~/Library/Application Support/ChiBeChi"
+
+  caveats <<~EOS
+    If you install the Helper, click Uninstall Helper in the ChiBeChi menu
+    before you uninstall ChiBeChi.
+  EOS
+end

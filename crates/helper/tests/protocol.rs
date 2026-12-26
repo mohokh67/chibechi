@@ -1,16 +1,58 @@
 //! The messages between the app and the Helper, and the rules each side
 //! checks on what it receives.
 
-use chibechi_core::{Unavailable, Value};
+use chibechi_core::{
+    ActionError, PortList, ProcessAction, Protocol, Signal, TcpState, Unavailable, Value,
+};
+use chibechi_helper::detail::{Counters, Descriptor, Detail, MemorySizes, ThreadTime};
 use chibechi_helper::libproc::Usage;
 use chibechi_helper::protocol::{
-    MAX_PID, MAX_PIDS, MAX_REQUEST_BYTES, ProcessUsage, ProtocolError, Reply, Request,
-    decode_reply, decode_request, encode_reply, encode_request,
+    MAX_PID, MAX_PIDS, MAX_REPLY_BYTES, MAX_REQUEST_BYTES, MAX_SOCKETS, ProcessUsage,
+    ProtocolError, Reply, Request, SocketList, VERSION, decode_reply, decode_request, encode_reply,
+    encode_request,
 };
+use chibechi_helper::sockets::Found;
 
 fn read_usage(pids: &[u32]) -> Request {
     Request::ReadUsage {
         pids: pids.to_vec(),
+    }
+}
+
+/// A message of this version with `body`, as JSON.
+fn message(body: &str) -> Vec<u8> {
+    format!(r#"{{"version":{VERSION},"body":{body}}}"#).into_bytes()
+}
+
+const READ_DETAIL: Request = Request::ReadDetail {
+    pid: 400,
+    pid_version: 7,
+};
+
+/// The Process Detail of a Process of the user, as the Helper reads it.
+fn detail() -> Detail {
+    Detail {
+        command_line: Value::Available(vec!["/usr/sbin/sshd".into(), "-i".into()]),
+        environment: Value::Available(vec!["API_KEY=secret-value".into()]),
+        threads: Value::Available(vec![ThreadTime {
+            id: 9,
+            name: "main".into(),
+            cpu_nanos: 1_500_000,
+        }]),
+        open_files: Value::Available(vec![Descriptor {
+            descriptor: 0,
+            kind: 1,
+            path: Some("/dev/null".into()),
+        }]),
+        memory: Value::Available(MemorySizes {
+            footprint: 1_000_000,
+            resident: 2_000_000,
+            compressed: 0,
+        }),
+        counters: Value::Available(Counters {
+            page_faults: 4_000,
+            context_switches: 300,
+        }),
     }
 }
 
@@ -37,26 +79,96 @@ fn the_helper_reads_the_request_the_app_wrote() {
 #[test]
 fn the_helper_reads_only_json_of_its_own_version_and_shape() {
     for bytes in [
-        &b""[..],
-        b"not json",
-        br#"{"job":"read_usage","pids":[1]}"#,
-        br#"{"version":1,"body":{"job":"read_usage","pids":[1]},"extra":1}"#,
-        br#"{"version":1,"body":{"job":"read_usage","pids":[1],"extra":1}}"#,
-        br#"{"version":1,"body":{"job":"kill","pids":[1]}}"#,
-        br#"{"version":1,"body":{"job":"read_usage","pids":[-1]}}"#,
-        br#"{"version":1,"body":{"job":"read_usage","pids":["1"]}}"#,
-        br#"{"version":1,"body":{"job":"read_usage","pids":[4294967296]}}"#,
+        b"".to_vec(),
+        b"not json".to_vec(),
+        br#"{"job":"read_usage","pids":[1]}"#.to_vec(),
+        format!(r#"{{"version":{VERSION},"body":{{"job":"read_usage","pids":[1]}},"extra":1}}"#)
+            .into_bytes(),
+        message(r#"{"job":"read_usage","pids":[1],"extra":1}"#),
+        message(r#"{"job":"kill","pids":[1]}"#),
+        message(r#"{"job":"read_usage","pids":[-1]}"#),
+        message(r#"{"job":"read_usage","pids":["1"]}"#),
+        message(r#"{"job":"read_usage","pids":[4294967296]}"#),
+        message(r#"{"job":"read_detail","pid":1}"#),
+        message(r#"{"job":"read_detail","pid":1,"pid_version":2,"environment":true}"#),
     ] {
         assert!(
-            malformed(decode_request(bytes)),
+            malformed(decode_request(&bytes)),
             "{}",
-            String::from_utf8_lossy(bytes)
+            String::from_utf8_lossy(&bytes)
         );
     }
+    let next = VERSION + 1;
     assert_eq!(
-        decode_request(br#"{"version":2,"body":{"job":"read_usage","pids":[1]}}"#),
-        Err(ProtocolError::WrongVersion { version: 2 })
+        decode_request(
+            format!(r#"{{"version":{next},"body":{{"job":"read_usage","pids":[1]}}}}"#).as_bytes()
+        ),
+        Err(ProtocolError::WrongVersion { version: next })
     );
+    assert_eq!(
+        decode_request(br#"{"version":1,"body":{"job":"read_usage","pids":[1]}}"#),
+        Err(ProtocolError::WrongVersion { version: 1 })
+    );
+}
+
+#[test]
+fn the_helper_reads_a_process_detail_request_for_one_valid_pid() {
+    assert_eq!(
+        decode_request(&encode_request(&READ_DETAIL)),
+        Ok(READ_DETAIL)
+    );
+    let out_of_range = Request::ReadDetail {
+        pid: MAX_PID + 1,
+        pid_version: 7,
+    };
+    assert_eq!(
+        decode_request(&encode_request(&out_of_range)),
+        Err(ProtocolError::PidOutOfRange { pid: MAX_PID + 1 })
+    );
+}
+
+#[test]
+fn the_app_reads_the_process_detail_the_helper_wrote() {
+    for reply in [
+        Reply::Detail(Some(detail())),
+        Reply::Detail(Some(Detail {
+            counters: Value::Unavailable(Unavailable::MacOsError("proc_pidinfo: gone".into())),
+            ..detail()
+        })),
+        // The PID named another Process by the time the Helper read it.
+        Reply::Detail(None),
+        Reply::Refused(ProtocolError::NotYourProcess { pid: 400 }),
+    ] {
+        assert_eq!(decode_reply(&encode_reply(&reply), &READ_DETAIL), Ok(reply));
+    }
+}
+
+#[test]
+fn a_reply_of_another_kind_is_never_read_as_the_answer() {
+    let usage = Reply::Usage(vec![ProcessUsage {
+        pid: 400,
+        usage: Ok(usage()),
+    }]);
+
+    assert_eq!(
+        decode_reply(&encode_reply(&usage), &READ_DETAIL),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(
+            &encode_reply(&Reply::Detail(Some(detail()))),
+            &read_usage(&[400])
+        ),
+        Err(ProtocolError::WrongReply)
+    );
+}
+
+#[test]
+fn the_debug_text_of_a_process_detail_never_shows_environment_values() {
+    let text = format!("{:?}", Reply::Detail(Some(detail())));
+
+    assert!(!text.contains("secret-value"), "{text}");
+    assert!(text.contains("1 variables"), "{text}");
 }
 
 #[test]
@@ -165,11 +277,289 @@ fn the_app_reads_only_replies_of_its_own_version_and_shape() {
 
     assert!(malformed(decode_reply(b"[]", &request)));
     assert!(malformed(decode_reply(
-        br#"{"version":1,"body":{"usage":[{"pid":1,"usage":{"Ok":{"started_at":1}}}]}}"#,
+        &message(r#"{"usage":[{"pid":1,"usage":{"Ok":{"started_at":1}}}]}"#),
         &request
     )));
     assert_eq!(
         decode_reply(br#"{"version":7,"body":{"usage":[]}}"#, &request),
         Err(ProtocolError::WrongVersion { version: 7 })
+    );
+}
+
+fn run_action(pid: u32, action: ProcessAction) -> Request {
+    Request::RunAction {
+        pid,
+        pid_version: 40_000,
+        action,
+    }
+}
+
+#[test]
+fn the_helper_reads_each_of_the_five_process_actions_the_app_wrote() {
+    for action in [
+        ProcessAction::Quit,
+        ProcessAction::ForceKill,
+        ProcessAction::Suspend,
+        ProcessAction::Resume,
+        ProcessAction::SendSignal(Signal::SIGUSR1),
+    ] {
+        let request = run_action(400, action);
+
+        assert_eq!(decode_request(&encode_request(&request)), Ok(request));
+    }
+}
+
+#[test]
+fn the_helper_reads_only_the_five_process_actions_and_nothing_else() {
+    for bytes in [
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"kill"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"SIGKILL"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":9}}"#),
+        message(
+            r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIG0"}}"#,
+        ),
+        message(
+            r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIGHUP","extra":1}}"#,
+        ),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"quit","extra":1}"#),
+        message(r#"{"job":"run_action","pid":400,"action":"quit"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":-1,"action":"quit"}"#),
+        message(r#"{"job":"exec","path":"/bin/sh"}"#),
+    ] {
+        assert!(
+            malformed(decode_request(&bytes)),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+}
+
+#[test]
+fn the_helper_never_acts_on_a_critical_process_or_an_invalid_pid() {
+    let cases = [
+        (0, ProtocolError::CriticalProcess { pid: 0 }),
+        (1, ProtocolError::CriticalProcess { pid: 1 }),
+        (
+            MAX_PID + 1,
+            ProtocolError::PidOutOfRange { pid: MAX_PID + 1 },
+        ),
+        (u32::MAX, ProtocolError::PidOutOfRange { pid: u32::MAX }),
+    ];
+    for (pid, error) in cases {
+        let request = run_action(pid, ProcessAction::ForceKill);
+
+        assert_eq!(decode_request(&encode_request(&request)), Err(error));
+    }
+}
+
+#[test]
+fn the_app_reads_what_came_of_a_process_action() {
+    let request = run_action(400, ProcessAction::Suspend);
+
+    for reply in [
+        Reply::Action(Ok(())),
+        Reply::Action(Err(ActionError::Ended)),
+        Reply::Action(Err(ActionError::MacOsError(String::from(
+            "Operation not permitted (os error 1)",
+        )))),
+        Reply::Refused(ProtocolError::NotAdmin { uid: 501 }),
+    ] {
+        assert_eq!(decode_reply(&encode_reply(&reply), &request), Ok(reply));
+    }
+}
+
+#[test]
+fn the_app_accepts_only_the_kind_of_reply_that_answers_its_request() {
+    let action = run_action(400, ProcessAction::Suspend);
+    let usage = Reply::Usage(vec![ProcessUsage {
+        pid: 400,
+        usage: Ok(usage()),
+    }]);
+
+    assert_eq!(
+        decode_reply(&encode_reply(&usage), &action),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(&encode_reply(&Reply::Action(Ok(()))), &read_usage(&[400])),
+        Err(ProtocolError::WrongReply)
+    );
+}
+
+const READ_SOCKETS: Request = Request::ReadSockets {};
+
+/// sshd's Listening Port, as the Helper reads it.
+fn found(id: u64) -> Found {
+    Found {
+        id,
+        protocol: Protocol::Tcp(TcpState::Listen),
+        local: "0.0.0.0:22".parse().unwrap(),
+        remote: None,
+        pid: 400,
+        pid_version: Some(10_400),
+        bytes_in: 0,
+        bytes_out: 0,
+        start_ticks: Some(1_000_000),
+        age_ticks: Some(2_000),
+    }
+}
+
+/// A socket whose every field takes as much JSON as it can.
+fn longest_found() -> Found {
+    let widest = "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535"
+        .parse()
+        .unwrap();
+    Found {
+        id: u64::MAX,
+        protocol: Protocol::Tcp(TcpState::SynReceived),
+        local: widest,
+        remote: Some(widest),
+        pid: u32::MAX,
+        pid_version: Some(u32::MAX),
+        bytes_in: u64::MAX,
+        bytes_out: u64::MAX,
+        start_ticks: Some(u64::MAX),
+        age_ticks: Some(u64::MAX),
+    }
+}
+
+#[test]
+fn the_helper_reads_a_socket_list_request_that_names_nothing() {
+    assert_eq!(
+        decode_request(&encode_request(&READ_SOCKETS)),
+        Ok(READ_SOCKETS)
+    );
+    assert_eq!(
+        decode_request(&message(r#"{"job":"read_sockets"}"#)),
+        Ok(READ_SOCKETS)
+    );
+    for bytes in [
+        message(r#"{"job":"read_sockets","extra":1}"#),
+        message(r#"{"job":"read_sockets","pid":1}"#),
+        message(r#"{"job":"read_sockets","uid":0}"#),
+    ] {
+        assert!(
+            malformed(decode_request(&bytes)),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+}
+
+#[test]
+fn the_app_reads_the_socket_list_the_helper_wrote() {
+    for reply in [
+        Reply::Sockets(Ok(SocketList {
+            sockets: vec![
+                found(1),
+                Found {
+                    protocol: Protocol::Tcp(TcpState::Established),
+                    remote: Some("[2a04:4e42::1]:443".parse().unwrap()),
+                    pid_version: None,
+                    start_ticks: None,
+                    age_ticks: None,
+                    ..found(2)
+                },
+            ],
+            cut_short: false,
+        })),
+        Reply::Sockets(Ok(SocketList {
+            sockets: Vec::new(),
+            cut_short: false,
+        })),
+        Reply::Sockets(Err(Unavailable::MacOsError(
+            "connect to the network statistics: busy".into(),
+        ))),
+        Reply::Refused(ProtocolError::NotYourSockets { uid: 501 }),
+    ] {
+        assert_eq!(
+            decode_reply(&encode_reply(&reply), &READ_SOCKETS),
+            Ok(reply)
+        );
+    }
+}
+
+#[test]
+fn a_socket_list_answers_only_a_socket_list_request() {
+    let sockets = Reply::Sockets(Ok(SocketList::capped(vec![found(1)])));
+
+    assert_eq!(
+        decode_reply(&encode_reply(&sockets), &READ_DETAIL),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(&encode_reply(&Reply::Detail(None)), &READ_SOCKETS),
+        Err(ProtocolError::WrongReply)
+    );
+}
+
+#[test]
+fn a_socket_list_longer_than_the_limit_is_cut_short_and_says_so() {
+    let list = SocketList::capped(vec![found(1); MAX_SOCKETS + 1]);
+    assert_eq!(list.sockets.len(), MAX_SOCKETS);
+    assert!(list.cut_short);
+
+    let list = SocketList::capped(vec![found(1); 3]);
+    assert_eq!(list.sockets.len(), 3);
+    assert!(!list.cut_short);
+}
+
+#[test]
+fn a_cut_leaves_out_connections_before_any_listening_port() {
+    let connection = |id| Found {
+        protocol: Protocol::Tcp(TcpState::Established),
+        remote: Some("203.0.113.5:443".parse().unwrap()),
+        ..found(id)
+    };
+    let no_port = Found {
+        local: "0.0.0.0:0".parse().unwrap(),
+        ..found(u64::MAX)
+    };
+    // The kernel's order puts the Listening Ports last.
+    let mut sockets = vec![no_port];
+    sockets.extend((0..MAX_SOCKETS as u64).map(connection));
+    sockets.extend((1_000_000..1_000_010).map(found));
+
+    let list = SocketList::capped(sockets);
+
+    assert!(list.cut_short);
+    assert_eq!(list.sockets.len(), MAX_SOCKETS);
+    let ids: Vec<u64> = list.sockets.iter().map(|socket| socket.id).collect();
+    // Every Listening Port, then Connections, each in the order read; the
+    // socket the Ports page does not show goes first.
+    assert_eq!(ids[..10], (1_000_000..1_000_010).collect::<Vec<_>>());
+    assert_eq!(ids[10..], (0..MAX_SOCKETS as u64 - 10).collect::<Vec<_>>());
+    assert!(
+        list.sockets[..10]
+            .iter()
+            .all(|socket| socket.port_list() == Some(PortList::ListeningPorts))
+    );
+}
+
+#[test]
+fn a_full_socket_list_fits_in_one_reply() {
+    let reply = Reply::Sockets(Ok(SocketList::capped(vec![
+        longest_found();
+        MAX_SOCKETS + 1
+    ])));
+
+    let bytes = encode_reply(&reply);
+
+    assert!(bytes.len() < MAX_REPLY_BYTES, "{} bytes", bytes.len());
+    assert_eq!(decode_reply(&bytes, &READ_SOCKETS), Ok(reply));
+}
+
+#[test]
+fn the_app_refuses_a_socket_list_longer_than_the_limit() {
+    let reply = Reply::Sockets(Ok(SocketList {
+        sockets: vec![found(1); MAX_SOCKETS + 1],
+        cut_short: false,
+    }));
+
+    assert_eq!(
+        decode_reply(&encode_reply(&reply), &READ_SOCKETS),
+        Err(ProtocolError::TooManySockets {
+            count: MAX_SOCKETS + 1
+        })
     );
 }

@@ -46,6 +46,7 @@ fn process(pid: u32, path: &str) -> Process {
         threads: Value::Available(2.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 
@@ -166,6 +167,8 @@ fn sample_at(millis: u64, processes: Vec<Process>) -> Sample {
         network: Network::default(),
         sensors: Default::default(),
         battery: Default::default(),
+        thermal_state: Value::default(),
+        sockets: Value::default(),
     }
 }
 
@@ -708,10 +711,11 @@ fn quit_on_an_app_is_blocked_when_no_process_is_the_app_itself() {
         "ChiBeChi cannot tell which Process of Backup Agent is the App itself, so it cannot ask \
          Backup Agent to quit the way Cmd-Q does. Quit its Processes one by one instead."
     );
-    // Every other Process Action still reaches each of its Processes.
+    // No other Process Action is blocked. Its one Process is a Protected
+    // Process, which needs the Helper in Limited Mode.
     assert!(matches!(
         check_app_action(&app, ProcessAction::Suspend),
-        ActionCheck::RunsNow(_)
+        ActionCheck::NeedsHelper(_)
     ));
 }
 

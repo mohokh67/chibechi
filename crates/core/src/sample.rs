@@ -6,7 +6,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors};
+use crate::{
+    Battery, CpuCluster, Disk, Gpu, LoadAverage, Memory, Network, ProgramVolume, Sensors, Socket,
+    ThermalState,
+};
 
 /// One snapshot of every metric at one moment.
 ///
@@ -43,6 +46,14 @@ pub struct Sample {
     /// The traffic of each Network Interface.
     #[serde(default)]
     pub network: Network,
+    /// How hot macOS says the Mac is.
+    #[serde(default)]
+    pub thermal_state: Value<ThermalState>,
+    /// The TCP and UDP sockets over IPv4 and IPv6 that the Platform can
+    /// read. Ports data is live only, so a Sample file never holds it: no log
+    /// of what the Mac connected to stays on disk.
+    #[serde(skip)]
+    pub sockets: Value<Vec<Socket>>,
 }
 
 /// System-wide CPU metrics.
@@ -138,13 +149,23 @@ pub struct Process {
     pub threads: Value<f64>,
     /// Bytes per second the Process received from the network since the
     /// previous Sample. Data between Processes inside this Mac (loopback) is
-    /// not counted.
+    /// not counted. Read only while a page that shows it is open
+    /// ([`Monitor::watch_process_traffic`](crate::Monitor::watch_process_traffic)),
+    /// so [`Unavailable::NotWatched`] otherwise.
     #[serde(default)]
     pub download_bytes_per_second: Value<f64>,
     /// Bytes per second the Process sent to the network since the previous
-    /// Sample, loopback not counted.
+    /// Sample, loopback not counted. Read only while watched, as download.
     #[serde(default)]
     pub upload_bytes_per_second: Value<f64>,
+    /// Set while the Process is idle: its CPU time has not grown for
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so ChiBeChi reads
+    /// its CPU, memory, disk and thread values only once in that time and
+    /// shows that read's values until the next one. This is the timestamp
+    /// of the Sample that read them. `None` when they are from this Sample's
+    /// own read and the Process is busy.
+    #[serde(default)]
+    pub idle_read_at: Option<Timestamp>,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.
@@ -172,6 +193,12 @@ impl From<SystemTime> for Timestamp {
     fn from(time: SystemTime) -> Self {
         let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
         Self(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+impl From<Timestamp> for SystemTime {
+    fn from(timestamp: Timestamp) -> Self {
+        UNIX_EPOCH + Duration::from_millis(timestamp.0)
     }
 }
 
@@ -229,6 +256,12 @@ pub enum Unavailable {
     /// macOS gives the value only to Apps that may use Location, such as
     /// the Wi-Fi network name.
     NeedsLocationPermission,
+    /// ChiBeChi reads the value only while a page that shows it is open, to
+    /// save CPU time, and no such page was open at this Sample.
+    NotWatched,
+    /// History has no Sample for this time: ChiBeChi was not running, or the
+    /// Mac was asleep.
+    NoSample,
 }
 
 impl fmt::Display for Unavailable {
@@ -247,6 +280,10 @@ impl fmt::Display for Unavailable {
             Unavailable::OnCharger => f.write_str("the Mac is running on its charger"),
             Unavailable::Estimating => f.write_str("macOS is still estimating it"),
             Unavailable::NeedsLocationPermission => f.write_str("needs Location permission"),
+            Unavailable::NotWatched => f.write_str("read only while a page that shows it is open"),
+            Unavailable::NoSample => f.write_str(
+                "no Sample saved for this time, ChiBeChi was not running or the Mac was asleep",
+            ),
         }
     }
 }

@@ -94,7 +94,7 @@ impl DiskMetric {
         }
     }
 
-    fn value(self, disk: &Disk) -> Value<f64> {
+    pub(crate) fn value(self, disk: &Disk) -> Value<f64> {
         match self {
             DiskMetric::ReadSpeed => disk.read_bytes_per_second.clone(),
             DiskMetric::WriteSpeed => disk.write_bytes_per_second.clone(),

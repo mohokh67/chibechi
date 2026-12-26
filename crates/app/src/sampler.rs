@@ -1,6 +1,7 @@
 //! The sampler: takes a Sample at the update rate and records it to History,
-//! for as long as ChiBeChi runs, with or without a window. The Sample is taken
-//! on a background thread, so the UI never waits for macOS.
+//! and in record mode to a Sample file, for as long as ChiBeChi runs, with or
+//! without a window. The Sample is taken on a background thread, so the UI
+//! never waits for macOS.
 
 use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -10,6 +11,7 @@ use chibechi::platform::MacPlatform;
 use chibechi_core::{HISTORY_SIZE_CAP, History, HistoryError, Monitor, UpdateRate};
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 
+use crate::recorder::Recorder;
 use crate::{settings, support_folder};
 
 const HISTORY_FILE: &str = "history.sqlite";
@@ -30,7 +32,11 @@ impl SharedMonitor {
 /// Runs the sampling loop at the update rate in the Settings.
 struct Sampler {
     monitor: SharedMonitor,
+    /// Record mode's Sample file, shared with the sampling thread.
+    recorder: Arc<Mutex<Recorder>>,
     update_rate: UpdateRate,
+    /// Whether the Monitor looks up host names, as the Settings say.
+    looks_up_host_names: bool,
     _sampling: Task<()>,
     _settings_changed: Subscription,
     _quitting: Subscription,
@@ -63,11 +69,24 @@ pub fn observe<V: 'static>(
 impl Sampler {
     fn new(cx: &mut Context<Self>) -> Self {
         let monitor = SharedMonitor(Arc::new(Mutex::new(open_monitor())));
-        let update_rate = settings::get(cx).update_rate;
+        let settings = settings::get(cx);
+        let update_rate = settings.update_rate;
+        let looks_up_host_names = settings.look_up_host_names;
+        monitor.lock().look_up_host_names(looks_up_host_names);
+        let mut recorder = Recorder::default();
+        recorder.set(settings.record_samples);
+        let recorder = Arc::new(Mutex::new(recorder));
         Self {
-            _sampling: Self::sample_every(update_rate.interval(), monitor.clone(), cx),
+            _sampling: Self::sample_every(
+                update_rate.interval(),
+                monitor.clone(),
+                recorder.clone(),
+                cx,
+            ),
             monitor,
+            recorder,
             update_rate,
+            looks_up_host_names,
             _settings_changed: settings::observe(cx, Self::settings_changed),
             _quitting: cx.on_app_quit(|this, _| {
                 this.save_minute_in_progress();
@@ -93,18 +112,29 @@ impl Sampler {
     fn sample_every(
         interval: Duration,
         monitor: SharedMonitor,
+        recorder: Arc<Mutex<Recorder>>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
             let mut reported: Option<HistoryError> = None;
             loop {
                 let sampled = monitor.clone();
+                let recorder = recorder.clone();
                 let error = cx
                     .background_executor()
                     .spawn(async move {
-                        let mut monitor = sampled.lock();
-                        monitor.take_sample();
-                        monitor.history_error().cloned()
+                        let recording = lock(&recorder).is_on();
+                        let (error, sample) = {
+                            let mut monitor = sampled.lock();
+                            monitor.take_sample();
+                            let sample = recording.then(|| monitor.newest_sample()).flatten();
+                            (monitor.history_error().cloned(), sample)
+                        };
+                        // Saved once the windows can have the Monitor again.
+                        if let Some(sample) = sample {
+                            lock(&recorder).record(&sample);
+                        }
+                        error
                     })
                     .await;
                 // Report a History failure once, not every second.
@@ -123,13 +153,34 @@ impl Sampler {
     }
 
     fn settings_changed(&mut self, cx: &mut Context<Self>) {
-        let update_rate = settings::get(cx).update_rate;
+        let settings = settings::get(cx);
+        lock(&self.recorder).set(settings.record_samples);
+        if settings.look_up_host_names != self.looks_up_host_names {
+            self.looks_up_host_names = settings.look_up_host_names;
+            self.monitor
+                .lock()
+                .look_up_host_names(self.looks_up_host_names);
+            // Host names go at once when the user turns them off: observers
+            // show the Monitor again without waiting for the next Sample.
+            cx.notify();
+        }
+        let update_rate = settings.update_rate;
         if update_rate != self.update_rate {
             self.update_rate = update_rate;
             // Dropping the old task stops its loop.
-            self._sampling = Self::sample_every(update_rate.interval(), self.monitor.clone(), cx);
+            self._sampling = Self::sample_every(
+                update_rate.interval(),
+                self.monitor.clone(),
+                self.recorder.clone(),
+                cx,
+            );
         }
     }
+}
+
+/// Record mode's Sample file. A panic while saving leaves it usable.
+fn lock(recorder: &Mutex<Recorder>) -> MutexGuard<'_, Recorder> {
+    recorder.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A Monitor that records to the History file, or, when History cannot

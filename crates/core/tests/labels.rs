@@ -53,6 +53,7 @@ fn process(pid: u32, user: &str, path: &str, volume: ProgramVolume) -> Process {
         threads: usage(4.0),
         download_bytes_per_second: usage(0.0),
         upload_bytes_per_second: usage(0.0),
+        idle_read_at: None,
     }
 }
 
@@ -98,6 +99,8 @@ fn sample(processes: Vec<Process>) -> Sample {
         network: Default::default(),
         sensors: Default::default(),
         battery: Default::default(),
+        thermal_state: Default::default(),
+        sockets: Default::default(),
     }
 }
 

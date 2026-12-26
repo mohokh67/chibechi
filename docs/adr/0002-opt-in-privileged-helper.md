@@ -12,4 +12,4 @@ macOS refuses a normal app CPU, memory, disk I/O, energy, open files and command
 
 - The Helper needs Developer ID signing, and it must accept requests only from the signed ChiBeChi app, because it is a root service that stops Processes on request.
 - Even the Helper cannot read memory region maps (like `vmmap`): `task_for_pid` fails even for the user's own Processes while System Integrity Protection is on. Process Detail shows memory sizes, not regions.
-- Per-process network and GPU time do not need the Helper: they are readable without root.
+- GPU time does not need the Helper: it is readable without root. Per-process network does for other users' Processes: the network statistics show a normal app only its own user's sockets (ADR 0005), so the Helper also reads the socket list as root. That is one more Protected Process data read, not a new job.
