@@ -22,7 +22,9 @@ Maintainers: `docs/release.md` says how to cut a release.
 
 ## The Helper
 
-The Helper is an optional part of ChiBeChi that reads the hidden data of Protected Processes as root, and runs Process Actions on them. It is a launch daemon inside ChiBeChi.app. Click Install Helper in the ChiBeChi menu, then allow ChiBeChi under Allow in the Background in System Settings (macOS asks for an admin password). ChiBeChi then shows CPU, memory and threads for every Process. Click Uninstall Helper to remove it, and ChiBeChi goes back to Limited Mode.
+The Helper is an optional part of ChiBeChi that reads the hidden data of Protected Processes as root, and runs Process Actions on them. It is a launch daemon inside ChiBeChi.app. On the first launch, a welcome screen explains Limited Mode and full data and offers Install Helper or Not now. Later, click Install Helper in the ChiBeChi menu, the Install Helper link at the bottom of the sidebar, or any value marked "needs the Helper" (hover an "Unavailable" value to see why it is missing). Then allow ChiBeChi under Allow in the Background in System Settings (macOS asks for an admin password). ChiBeChi then shows CPU, memory and threads for every Process. Click Uninstall Helper to remove it, and ChiBeChi goes back to Limited Mode.
+
+The bottom of the sidebar always says whether ChiBeChi has full data or runs in Limited Mode. It follows what the Helper actually gives: after an install it switches to full data within about 10 seconds, and after an uninstall it goes back to Limited Mode at the next Sample.
 
 The Helper does two jobs only: it reads Process data (usage, Process Detail and the socket list), and it runs the five Process Actions (Quit, Force Kill, Suspend, Resume and Send Signal). It runs a Process Action only when the user of ChiBeChi is an admin, never on `kernel_task` or `launchd`, and only on exactly the Process the user picked. It answers only a copy of ChiBeChi signed with ChiBeChi's Team ID and bundle identifier, and the app talks only to a Helper signed the same way. It has no UI, no network access and writes no files, and it runs only while ChiBeChi runs.
 

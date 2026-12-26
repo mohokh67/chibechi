@@ -11,9 +11,9 @@ use crate::network::NetworkTotals;
 use crate::ports::{add_helper_sockets, launchd_listening_sockets, remote_addresses};
 use crate::wifi::WiFiState;
 use crate::{
-    ActionError, HelperSockets, History, HistoryError, LaunchdDefinitions, Platform, Ports,
-    Process, ProcessAction, ProcessDetail, Protocol, Sample, Socket, SocketId, Subject, Timestamp,
-    Unavailable, Value,
+    ActionError, DataMode, HelperSockets, History, HistoryError, LaunchdDefinitions, Platform,
+    Ports, Process, ProcessAction, ProcessDetail, Protocol, Sample, Socket, SocketId, Subject,
+    Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -311,6 +311,12 @@ impl<P: Platform> Monitor<P> {
             Value::Available(processes) => Ok(processes),
             Value::Unavailable(reason) => Err(reason.clone()),
         }
+    }
+
+    /// Whether the newest Sample has full data or ChiBeChi runs in Limited
+    /// Mode.
+    pub fn data_mode(&self) -> DataMode {
+        DataMode::of(&self.processes)
     }
 
     /// The History this Monitor records to, if any.
