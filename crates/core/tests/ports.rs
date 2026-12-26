@@ -79,6 +79,7 @@ fn listening(id: u64, protocol: Protocol, local: &str, owner_pid: u32) -> Socket
         local: address(local),
         remote: None,
         owner_pid,
+        owner_pid_version: Some(owner_pid + 10_000),
         bytes_in: Value::Available(0.0),
         bytes_out: Value::Available(0.0),
         opened_at: Value::Available(second(10)),
@@ -93,6 +94,7 @@ fn connected(id: u64, protocol: Protocol, local: &str, remote: &str, owner_pid: 
         local: address(local),
         remote: Some(address(remote)),
         owner_pid,
+        owner_pid_version: Some(owner_pid + 10_000),
         bytes_in: Value::Available(12_345_678.0),
         bytes_out: Value::Available(2_000.0),
         opened_at: Value::Available(second(20)),
@@ -288,7 +290,8 @@ fn a_socket_with_no_port_yet_and_a_tcp_socket_that_neither_listens_nor_connects_
             listening(2, Protocol::Tcp(TcpState::Closed), "0.0.0.0:4000", 700),
         ],
     );
-    assert_eq!(ports, Ports::default());
+    assert!(ports.listening_ports.is_empty(), "{ports:#?}");
+    assert!(ports.connections.is_empty(), "{ports:#?}");
 }
 
 #[test]

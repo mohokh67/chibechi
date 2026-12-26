@@ -1157,6 +1157,21 @@ fn a_socket_keeps_its_id_while_watched_and_gets_a_new_one_after_a_break() {
 }
 
 #[test]
+fn without_the_helper_the_ports_of_protected_processes_say_they_need_it() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    // A plain cargo build has no Team ID, so it never asks the Helper: this
+    // is Limited Mode.
+    monitor.watch_protected_ports(true);
+    let ports = ports_now(&mut monitor);
+
+    assert_eq!(ports.protected_ports_hidden, Some(Unavailable::NeedsHelper));
+    assert!(!ports.cut_short);
+    // The user's own ports still come from ChiBeChi's own read.
+    find_port(&ports, "TCP", listener.local_addr().unwrap().port());
+}
+
+#[test]
 fn ipv6_and_udp_listening_ports_appear_too() {
     let ipv6 = TcpListener::bind("[::1]:0").unwrap();
     let udp = UdpSocket::bind("0.0.0.0:0").unwrap();
@@ -1339,6 +1354,9 @@ fn macos_hides_the_environment_of_its_own_programs_while_sip_is_on() {
 #[test]
 fn process_detail_of_a_protected_process_shows_its_tree_and_needs_the_helper_for_the_rest() {
     let mut monitor = Monitor::new(MacPlatform::new());
+    // As while its network part shows.
+    monitor.watch_ports(true);
+    monitor.watch_protected_ports(true);
     monitor.take_sample();
     let launchd = monitor
         .processes()
@@ -1370,7 +1388,9 @@ fn process_detail_of_a_protected_process_shows_its_tree_and_needs_the_helper_for
     ] {
         assert_eq!(value, &Value::Unavailable(hidden.clone()));
     }
-    // macOS leaves other users' sockets out of the socket list.
+    // macOS leaves other users' sockets out of the socket list, and a plain
+    // cargo build never asks the Helper.
+    assert_eq!(fields.sockets_hidden, Some(hidden.clone()));
     assert_eq!(detail.network, Value::Unavailable(hidden));
 }
 

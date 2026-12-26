@@ -23,8 +23,8 @@ use std::net::IpAddr;
 use std::time::SystemTime;
 
 use chibechi_core::{
-    ActionError, ActionTarget, DetailFields, LaunchdDefinitions, Platform, ProcessAction, Sample,
-    Timestamp,
+    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, Platform,
+    ProcessAction, Sample, Timestamp, Value,
 };
 use chibechi_helper::Client;
 use mach2::mach_init::mach_host_self;
@@ -140,6 +140,10 @@ impl Platform for MacPlatform {
 
     fn watch_wifi(&mut self, watch: bool) {
         self.network.watch_wifi(watch);
+    }
+
+    fn helper_sockets(&mut self) -> Value<HelperSockets> {
+        self.sockets.read_through_helper()
     }
 
     fn read_launchd_definitions(&mut self) {

@@ -237,6 +237,7 @@ impl MainWindow {
             let mut monitor = monitor.lock();
             monitor.watch_wifi(page == Page::Network);
             monitor.watch_ports(page == Page::Ports);
+            monitor.watch_protected_ports(page == Page::Ports);
         }
         // Fill the page now, as after a Sample.
         self.show_page(cx);
@@ -283,17 +284,24 @@ impl MainWindow {
     }
 
     /// Samples read the socket list only while the Ports page or the
-    /// network part of Process Detail shows: reading it costs CPU time.
-    /// Runs each time Process Detail changes, so picking its network part
-    /// starts the reads at once and leaving it stops them.
+    /// network part of Process Detail shows: reading it costs CPU time. They
+    /// ask the Helper for the sockets of Protected Processes only while the
+    /// Ports page or the network part of a Protected Process shows. Runs
+    /// each time Process Detail changes, so picking its network part starts
+    /// the reads at once and leaving it stops them.
     fn watch_sockets(&mut self, cx: &mut Context<Self>) {
         let detail = self.process_detail.read(cx);
-        let watch = if detail.process().is_some() {
-            detail.shows_network()
-        } else {
-            self.page == Page::Ports
+        let (watch, through_helper) = match detail.process() {
+            Some(process) => (
+                detail.shows_network(),
+                detail.shows_network() && process.is_protected(),
+            ),
+            None => (self.page == Page::Ports, self.page == Page::Ports),
         };
-        sampler::monitor(cx).lock().watch_ports(watch);
+        let monitor = sampler::monitor(cx);
+        let mut monitor = monitor.lock();
+        monitor.watch_ports(watch);
+        monitor.watch_protected_ports(through_helper);
     }
 
     /// Fills the Ports page with the newest Sample's Listening Ports and
@@ -341,6 +349,7 @@ impl MainWindow {
             let mut monitor = monitor.lock();
             monitor.watch_wifi(false);
             monitor.watch_ports(false);
+            monitor.watch_protected_ports(false);
         }
         self.process_detail
             .update(cx, |page, cx| page.open(process, cx));
