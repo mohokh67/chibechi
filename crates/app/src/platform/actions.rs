@@ -6,9 +6,11 @@
 //! too).
 
 use chibechi_core::{ActionError, ActionTarget, ProcessAction, Value};
-use chibechi_helper::libproc::{pid_version, send_signal};
+use chibechi_helper::libproc::send_signal;
 use objc2::rc::autoreleasepool;
 use objc2_app_kit::NSRunningApplication;
+
+use super::processes::pid_version;
 
 /// Sends the signal of `action` to exactly the Process `target`.
 pub(super) fn run(target: ActionTarget, action: ProcessAction) -> Result<(), ActionError> {

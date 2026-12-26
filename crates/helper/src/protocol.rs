@@ -59,13 +59,6 @@ pub const MAX_SOCKETS: usize = 16_384;
 pub enum Request {
     /// Read the usage of these Processes, each named once.
     ReadUsage { pids: Vec<u32> },
-    /// Read the Process Detail of exactly the Process with this PID and PID
-    /// version, which the user opened.
-    ReadDetail { pid: u32, pid_version: u32 },
-    /// Read the socket list of every user, which holds the Listening Ports
-    /// and Connections of Protected Processes. The Helper answers only an
-    /// admin (ADR 0005). It names no field, and no field is allowed.
-    ReadSockets {},
     /// Run one of the five Process Actions on exactly the Process with this
     /// PID and PID version (ADR 0004). The Helper runs it only for an admin,
     /// and never on a Critical Process.
@@ -74,6 +67,13 @@ pub enum Request {
         pid_version: u32,
         action: ProcessAction,
     },
+    /// Read the Process Detail of exactly the Process with this PID and PID
+    /// version, which the user opened.
+    ReadDetail { pid: u32, pid_version: u32 },
+    /// Read the socket list of every user, which holds the Listening Ports
+    /// and Connections of Protected Processes. The Helper answers only an
+    /// admin (ADR 0006). It names no field, and no field is allowed.
+    ReadSockets {},
 }
 
 /// The Helper's answer to one [`Request`].
@@ -83,6 +83,9 @@ pub enum Reply {
     /// The usage of each Process of a [`Request::ReadUsage`], in the order
     /// the request named them.
     Usage(Vec<ProcessUsage>),
+    /// What came of a [`Request::RunAction`]: the signal was sent, or why
+    /// nothing was sent.
+    Action(Result<(), ActionError>),
     /// The Process Detail of a [`Request::ReadDetail`], or `None` when the
     /// PID names another Process by now, or the Process runs another
     /// program.
@@ -90,9 +93,6 @@ pub enum Reply {
     /// The socket list of a [`Request::ReadSockets`], or why macOS did not
     /// give it even to root.
     Sockets(Result<SocketList, Unavailable>),
-    /// What came of a [`Request::RunAction`]: the signal was sent, or why
-    /// nothing was sent.
-    Action(Result<(), ActionError>),
     /// The Helper did not run the request, because it broke a rule.
     Refused(ProtocolError),
 }
@@ -158,11 +158,6 @@ pub enum ProtocolError {
     },
     /// A reply that does not answer for exactly the Processes asked about.
     WrongProcesses,
-    /// A caller that is not an admin asked for the Process Detail of
-    /// another user's Process.
-    NotYourProcess {
-        pid: u32,
-    },
     /// A reply of another kind than the request, such as usage for a
     /// Process Action.
     WrongReply,
@@ -173,6 +168,11 @@ pub enum ProtocolError {
     /// A Process Action asked by a user who is not an admin of this Mac.
     NotAdmin {
         uid: u32,
+    },
+    /// A caller that is not an admin asked for the Process Detail of
+    /// another user's Process.
+    NotYourProcess {
+        pid: u32,
     },
     /// A user who is not an admin of this Mac asked for the socket list of
     /// every user.
@@ -212,11 +212,6 @@ impl fmt::Display for ProtocolError {
             ProtocolError::WrongProcesses => {
                 f.write_str("the reply is not about the Processes asked about")
             }
-            ProtocolError::NotYourProcess { pid } => write!(
-                f,
-                "only an admin may read the Process Detail of PID {pid}, \
-                 a Process of another user"
-            ),
             ProtocolError::WrongReply => f.write_str("the reply does not answer the request"),
             ProtocolError::CriticalProcess { pid } => write!(
                 f,
@@ -225,6 +220,11 @@ impl fmt::Display for ProtocolError {
             ProtocolError::NotAdmin { uid } => write!(
                 f,
                 "only an admin can act on Protected Processes, and user {uid} is not one"
+            ),
+            ProtocolError::NotYourProcess { pid } => write!(
+                f,
+                "only an admin may read the Process Detail of PID {pid}, \
+                 a Process of another user"
             ),
             ProtocolError::NotYourSockets { uid } => write!(
                 f,
@@ -262,9 +262,9 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, ProtocolError> {
     let request = decode(bytes, MAX_REQUEST_BYTES)?;
     match &request {
         Request::ReadUsage { pids } => check_pids(pids)?,
+        Request::RunAction { pid, .. } => check_action_target(*pid)?,
         Request::ReadDetail { pid, .. } => check_pids(&[*pid])?,
         Request::ReadSockets {} => {}
-        Request::RunAction { pid, .. } => check_action_target(*pid)?,
     }
     Ok(request)
 }
@@ -280,8 +280,8 @@ pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolEr
     let reply = decode(bytes, MAX_REPLY_BYTES)?;
     match (request, &reply) {
         (_, Reply::Refused(_))
-        | (Request::ReadDetail { .. }, Reply::Detail(_))
-        | (Request::RunAction { .. }, Reply::Action(_)) => {}
+        | (Request::RunAction { .. }, Reply::Action(_))
+        | (Request::ReadDetail { .. }, Reply::Detail(_)) => {}
         (Request::ReadUsage { pids }, Reply::Usage(usages)) => {
             if !usages
                 .iter()

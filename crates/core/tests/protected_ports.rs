@@ -11,8 +11,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionTarget, Cpu, DetailFields, Exposure, FakePlatform, HelperSockets, LaunchdDefinitions,
-    LaunchdService, ListeningPort, Monitor, Owner, Ports, Process, Protocol, Sample, Socket,
-    SocketId, TcpState, Timestamp, Unavailable, Value, Volume,
+    LaunchdService, ListeningPort, Monitor, Owner, Ports, Process, ProgramVolume, Protocol, Sample,
+    Socket, SocketId, TcpState, Timestamp, Unavailable, Value,
 };
 
 const LISTEN: Protocol = Protocol::Tcp(TcpState::Listen);
@@ -24,7 +24,7 @@ const VPN_HELPER: u32 = 400;
 const POSTGRES: u32 = 500;
 
 /// A Process that runs the program at `path`, on `volume`, as `user`.
-fn process(pid: u32, path: &str, volume: Volume, user: &str) -> Process {
+fn process(pid: u32, path: &str, volume: ProgramVolume, user: &str) -> Process {
     Process {
         pid,
         pid_version: Value::Available(pid + 10_000),
@@ -39,7 +39,12 @@ fn process(pid: u32, path: &str, volume: Volume, user: &str) -> Process {
         started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -48,23 +53,23 @@ fn process(pid: u32, path: &str, volume: Volume, user: &str) -> Process {
 /// a Process of the user.
 fn every_process() -> Vec<Process> {
     vec![
-        process(LAUNCHD, "/sbin/launchd", Volume::System, "root"),
+        process(LAUNCHD, "/sbin/launchd", ProgramVolume::System, "root"),
         process(
             MDNS_RESPONDER,
             "/usr/sbin/mDNSResponder",
-            Volume::System,
+            ProgramVolume::System,
             "_mdnsresponder",
         ),
         process(
             VPN_HELPER,
             "/Library/PrivilegedHelperTools/com.example.vpn.helper",
-            Volume::Other,
+            ProgramVolume::Other,
             "root",
         ),
         process(
             POSTGRES,
             "/Applications/Postgres.app/Contents/Versions/16/bin/postgres",
-            Volume::Other,
+            ProgramVolume::Other,
             "alice",
         ),
     ]
@@ -178,6 +183,13 @@ fn samples(count: u64) -> Vec<Sample> {
             cpu: Cpu::default(),
             processes: Value::Available(every_process()),
             sockets: Value::Available(own_sockets()),
+            gpu: Default::default(),
+            disk: Default::default(),
+            memory: Default::default(),
+            network: Default::default(),
+            sensors: Default::default(),
+            battery: Default::default(),
+            thermal_state: Default::default(),
         })
         .collect()
 }

@@ -10,8 +10,8 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, Connection, Cpu, FakePlatform, HiddenPorts, LaunchdDefinitions, LaunchdService,
-    ListeningPort, Monitor, Ports, Process, ProcessAction, Protocol, Sample, Socket, SocketId,
-    TcpState, Timestamp, Unavailable, Value, Volume, check_action,
+    ListeningPort, Monitor, Ports, Process, ProcessAction, ProgramVolume, Protocol, Sample, Socket,
+    SocketId, TcpState, Timestamp, Unavailable, Value, check_action,
 };
 
 const LISTEN: Protocol = Protocol::Tcp(TcpState::Listen);
@@ -19,7 +19,7 @@ const ESTABLISHED: Protocol = Protocol::Tcp(TcpState::Established);
 
 /// A Process of the current user that runs the program at `path`, on
 /// `volume`.
-fn process(pid: u32, path: &str, volume: Volume) -> Process {
+fn process(pid: u32, path: &str, volume: ProgramVolume) -> Process {
     Process {
         pid,
         pid_version: Value::Available(pid + 10_000),
@@ -34,7 +34,12 @@ fn process(pid: u32, path: &str, volume: Volume) -> Process {
         started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(1.0),
         memory_bytes: Value::Available(1_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -42,25 +47,25 @@ fn launchd() -> Process {
     Process {
         user: "root".into(),
         protected: Value::Available(true),
-        ..process(1, "/sbin/launchd", Volume::System)
+        ..process(1, "/sbin/launchd", ProgramVolume::System)
     }
 }
 
 /// rapportd: a System Process that the user runs.
 fn rapportd() -> Process {
-    process(400, "/usr/libexec/rapportd", Volume::System)
+    process(400, "/usr/libexec/rapportd", ProgramVolume::System)
 }
 
 fn postgres() -> Process {
     process(
         500,
         "/Applications/Postgres.app/Contents/Versions/16/bin/postgres",
-        Volume::Other,
+        ProgramVolume::Other,
     )
 }
 
 fn node() -> Process {
-    process(700, "/opt/homebrew/bin/node", Volume::Other)
+    process(700, "/opt/homebrew/bin/node", ProgramVolume::Other)
 }
 
 fn every_process() -> Vec<Process> {
@@ -119,6 +124,13 @@ fn samples(count: u64, processes: Vec<Process>, sockets: Vec<Socket>) -> Vec<Sam
             cpu: Cpu::default(),
             processes: Value::Available(processes.clone()),
             sockets: Value::Available(sockets.clone()),
+            gpu: Default::default(),
+            disk: Default::default(),
+            memory: Default::default(),
+            network: Default::default(),
+            sensors: Default::default(),
+            battery: Default::default(),
+            thermal_state: Default::default(),
         })
         .collect()
 }
@@ -303,7 +315,7 @@ fn a_launchd_port_points_to_the_sharing_pane_that_turns_its_service_off() {
             )
         );
         assert_eq!(
-            step.settings_pane.map(|pane| pane.url),
+            step.settings_pane.map(|pane| pane.url()),
             Some(url),
             "{label}"
         );
@@ -332,7 +344,7 @@ fn a_launchd_port_of_another_apps_service_points_to_login_items() {
          & Extensions."
     );
     assert_eq!(
-        step.settings_pane.map(|pane| pane.url),
+        step.settings_pane.map(|pane| pane.url()),
         Some("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
     );
 }
@@ -346,7 +358,7 @@ fn a_definition_outside_macos_cannot_borrow_the_name_or_pane_of_a_macos_service(
 
     assert_eq!(impostor.name(), "com.apple.smbd");
     assert_eq!(
-        impostor.next_step().settings_pane.map(|pane| pane.url),
+        impostor.next_step().settings_pane.map(|pane| pane.url()),
         Some("x-apple.systempreferences:com.apple.LoginItems-Settings.extension")
     );
 }
@@ -409,6 +421,13 @@ fn samples_of(sockets: Vec<Vec<Socket>>) -> Vec<Sample> {
             cpu: Cpu::default(),
             processes: Value::Available(every_process()),
             sockets: Value::Available(sockets),
+            gpu: Default::default(),
+            disk: Default::default(),
+            memory: Default::default(),
+            network: Default::default(),
+            sensors: Default::default(),
+            battery: Default::default(),
+            thermal_state: Default::default(),
         })
         .collect()
 }
@@ -709,7 +728,7 @@ fn a_connection_launchd_holds_is_never_hidden() {
 fn a_port_whose_owner_ended_or_has_no_label_is_never_hidden_on_a_guess() {
     let no_volume = Process {
         volume: Value::Unavailable(Unavailable::NeedsHelper),
-        ..process(800, "/usr/sbin/mystery", Volume::System)
+        ..process(800, "/usr/sbin/mystery", ProgramVolume::System)
     };
     let platform = FakePlatform::new(samples(
         1,

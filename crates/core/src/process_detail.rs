@@ -94,7 +94,7 @@ pub struct DetailFields {
     pub context_switches: Value<f64>,
     /// Why the socket list of the Samples leaves out the sockets of this
     /// Process, or `None` when it holds them. macOS gives a normal app only
-    /// the sockets of its own user's Processes (ADR 0005), so for a
+    /// the sockets of its own user's Processes (ADR 0006), so for a
     /// Protected Process the Platform says [`Unavailable::NeedsHelper`].
     /// [`ProcessDetail`] clears it while the socket list holds the Helper's.
     pub sockets_hidden: Option<Unavailable>,

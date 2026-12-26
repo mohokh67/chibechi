@@ -23,7 +23,7 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread;
 
 use chibechi_core::{
-    LaunchdDefinitions, LaunchdService, Protocol, TcpState, Value as Label, Volume,
+    LaunchdDefinitions, LaunchdService, ProgramVolume, Protocol, TcpState, Value as Label,
 };
 use plist::Value;
 use plist::stream::{Event, Reader};
@@ -218,8 +218,11 @@ fn read_definition(
     // The same volume rule as for a System Process (#7), read from the open
     // file.
     let volume = volume_of(&file, &real_path.to_string_lossy());
-    let ships_with_macos =
-        in_macos_folder && matches!(volume, Label::Available(Volume::System | Volume::Cryptex));
+    let ships_with_macos = in_macos_folder
+        && matches!(
+            volume,
+            Label::Available(ProgramVolume::System | ProgramVolume::Cryptex)
+        );
     services_in(&bytes, ships_with_macos, port_names)
 }
 

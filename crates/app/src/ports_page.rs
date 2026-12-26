@@ -10,8 +10,8 @@ use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
     ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, Exposure, HiddenPorts,
-    ListeningPort, Metric, NextStep, Owner, Ports, Protocol, Subject, Timestamp, Unavailable,
-    Value,
+    LaunchdNextStep, ListeningPort, Metric, Owner, Ports, Protocol, Subject, Timestamp,
+    Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement,
@@ -286,7 +286,7 @@ fn hidden_chip(hidden: HiddenPorts) -> Option<Button> {
 
 /// What the user can do about a port launchd holds for a service, in place
 /// of the Process Actions, which are blocked on launchd.
-fn next_step_bar(step: NextStep, cx: &App) -> AnyElement {
+fn next_step_bar(step: LaunchdNextStep, cx: &App) -> AnyElement {
     h_flex()
         .gap_2()
         .max_w(px(560.))
@@ -297,13 +297,14 @@ fn next_step_bar(step: NextStep, cx: &App) -> AnyElement {
                 .child(step.text),
         )
         .children(step.settings_pane.map(|pane| {
-            // A fixed link of ChiBeChi's own, never made from a definition.
-            let url = pane.url;
+            // The URL comes only from the fixed list of panes in the core,
+            // never from a definition.
+            let url = pane.url();
             Button::new("open-system-settings")
                 .small()
                 .outline()
                 .label("Open System Settings")
-                .tooltip(pane.place)
+                .tooltip(format!("Opens {} in System Settings.", pane.name()))
                 .on_click(move |_, _, cx| cx.open_url(url))
         }))
         .into_any_element()

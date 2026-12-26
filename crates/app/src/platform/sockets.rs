@@ -2,7 +2,7 @@
 //! network statistics reader it shares with the Helper
 //! (`chibechi_helper::sockets`), and through the Helper, as root, the
 //! sockets of every user. Without the Helper, the Helper's list stays
-//! "needs the Helper" (Limited Mode, ADR 0005).
+//! "needs the Helper" (Limited Mode, ADR 0006).
 
 use std::time::{Duration, SystemTime};
 

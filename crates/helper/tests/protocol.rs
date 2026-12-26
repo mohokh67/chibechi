@@ -105,6 +105,10 @@ fn the_helper_reads_only_json_of_its_own_version_and_shape() {
         ),
         Err(ProtocolError::WrongVersion { version: next })
     );
+    assert_eq!(
+        decode_request(br#"{"version":1,"body":{"job":"read_usage","pids":[1]}}"#),
+        Err(ProtocolError::WrongVersion { version: 1 })
+    );
 }
 
 #[test]

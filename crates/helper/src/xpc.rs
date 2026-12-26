@@ -252,16 +252,16 @@ impl ConnectionRef {
         unsafe { xpc_connection_resume(self.0) }
     }
 
+    /// The effective user ID of the program at the other end, as of the
+    /// last message from it.
+    pub(crate) fn peer_euid(self) -> libc::uid_t {
+        // SAFETY: the connection is valid.
+        unsafe { xpc_connection_get_euid(self.0) }
+    }
+
     pub(crate) fn cancel(self) {
         // SAFETY: the connection is valid; cancelling twice does nothing.
         unsafe { xpc_connection_cancel(self.0) }
-    }
-
-    /// The user the program at the other end runs as, which the kernel
-    /// gives XPC with each message: the other end cannot choose it.
-    pub(crate) fn peer_user(self) -> libc::uid_t {
-        // SAFETY: the connection is valid.
-        unsafe { xpc_connection_get_euid(self.0) }
     }
 
     /// Closes a connection that is not resumed yet, without delivering any

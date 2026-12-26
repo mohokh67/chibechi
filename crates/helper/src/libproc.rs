@@ -112,16 +112,6 @@ pub fn pid_version(pid: u32) -> Value<u32> {
     }
 }
 
-/// The text of a fixed-size C string, which may lack its closing NUL.
-pub fn c_string(chars: &[c_char]) -> String {
-    let bytes: Vec<u8> = chars
-        .iter()
-        .take_while(|&&char| char != 0)
-        .map(|&char| char as u8)
-        .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
-}
-
 unsafe extern "C" {
     /// Sends `sig` to the Process in `audittoken` if its PID and PID version
     /// still match. Returns 0, or an errno value.
@@ -189,6 +179,16 @@ fn number(signal: Signal) -> c_int {
         Signal::SIGUSR1 => libc::SIGUSR1,
         Signal::SIGUSR2 => libc::SIGUSR2,
     }
+}
+
+/// The text of a fixed-size C string, which may lack its closing NUL.
+pub fn c_string(chars: &[c_char]) -> String {
+    let bytes: Vec<u8> = chars
+        .iter()
+        .take_while(|&&char| char != 0)
+        .map(|&char| char as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn thread_count(pid: u32) -> Value<f64> {

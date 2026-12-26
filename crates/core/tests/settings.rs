@@ -1,7 +1,7 @@
 //! Settings through the core API: the update rates on offer, the version
-//! check switch, each page's "Hide System Processes" toggle, the host-name
-//! switch and the settings file that keeps the user's choices between
-//! launches.
+//! check, open at login, record mode and host-name switches, each page's
+//! "Hide System Processes" toggle and the settings file that keeps the
+//! user's choices between launches.
 
 use std::time::Duration;
 
@@ -139,6 +139,50 @@ fn each_page_remembers_its_own_hide_toggle_and_host_names_stay_on_after_saving()
 fn a_version_check_turned_off_stays_off_after_saving() {
     let settings = Settings {
         check_for_new_versions: false,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn open_at_login_is_off_by_default_and_in_older_files() {
+    assert!(!Settings::default().open_at_login);
+    assert!(
+        !read_settings_file(&br#"{"update_rate": "two_seconds"}"#[..])
+            .unwrap()
+            .open_at_login
+    );
+}
+
+#[test]
+fn open_at_login_turned_on_stays_on_after_saving() {
+    let settings = Settings {
+        open_at_login: true,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn record_mode_is_off_by_default_and_in_older_files() {
+    assert!(!Settings::default().record_samples);
+    assert!(
+        !read_settings_file(&br#"{"open_at_login": true}"#[..])
+            .unwrap()
+            .record_samples
+    );
+}
+
+#[test]
+fn record_mode_turned_on_stays_on_after_saving() {
+    let settings = Settings {
+        record_samples: true,
         ..Settings::default()
     };
     let mut file = Vec::new();

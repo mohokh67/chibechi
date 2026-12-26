@@ -14,8 +14,8 @@
 //!
 //! Each end checks the other's code signature on every message
 //! ([`PeerRequirement`]), built from the identity in [`config`]. The Helper
-//! also gives another user's Process Detail only to an admin (ADR 0006),
-//! the socket list of every user only to an admin (ADR 0005), and runs a
+//! also gives another user's Process Detail only to an admin (ADR 0008),
+//! the socket list of every user only to an admin (ADR 0006), and runs a
 //! Process Action only for an admin (ADR 0007).
 
 pub mod config;

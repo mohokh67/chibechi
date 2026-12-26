@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chibechi_core::{ActionError, ActionTarget, ProcessAction, Value};
 
+use crate::admin;
 use crate::config::HELPER_IDENTIFIER;
 use crate::protocol::{
     self, MAX_REPLY_BYTES, ProcessUsage, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request,
@@ -14,7 +15,7 @@ use crate::protocol::{
 };
 use crate::requirement::PeerRequirement;
 use crate::xpc::{self, Connection, ConnectionRef, ErrorKind, Event};
-use crate::{admin, detail, libproc, sockets};
+use crate::{detail, libproc, sockets};
 
 /// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service.
 /// Exits when the last caller leaves, so the Helper runs only while ChiBeChi
@@ -74,7 +75,7 @@ fn accept(
     caller.set_event_handler(move |event| match event {
         Event::Message(message) => {
             let request = message.data(REQUEST_KEY).unwrap_or_default();
-            message.reply(REPLY_KEY, &answer(request, caller.peer_user()));
+            message.reply(REPLY_KEY, &answer(request, caller.peer_euid()));
         }
         // The connection's last event: it is closed for good.
         Event::Error(ErrorKind::Invalid) => {
@@ -89,12 +90,12 @@ fn accept(
 }
 
 /// The reply to the request `bytes`, which a caller that met the code-signing
-/// requirement sent, running as the user `caller`. The request is still
+/// requirement sent, running as the user `caller_uid`. The request is still
 /// checked ([`protocol::decode_request`]): data reads only on valid PIDs, the
 /// socket list only for an admin, and one of the five Process Actions, never
 /// on a Critical Process, and only for an admin. A reply larger than the app
 /// reads is refused instead.
-pub fn answer(bytes: &[u8], caller: libc::uid_t) -> Vec<u8> {
+pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
             pids.into_iter()
@@ -104,13 +105,13 @@ pub fn answer(bytes: &[u8], caller: libc::uid_t) -> Vec<u8> {
                 })
                 .collect(),
         ),
-        Ok(Request::ReadDetail { pid, pid_version }) => read_detail(pid, pid_version, caller),
-        Ok(Request::ReadSockets {}) => read_sockets(caller),
+        Ok(Request::ReadSockets {}) => read_sockets(caller_uid),
         Ok(Request::RunAction {
             pid,
             pid_version,
             action,
-        }) => run_action(ActionTarget { pid, pid_version }, action, caller),
+        }) => run_action(ActionTarget { pid, pid_version }, action, caller_uid),
+        Ok(Request::ReadDetail { pid, pid_version }) => read_detail(pid, pid_version, caller_uid),
         Err(error) => Reply::Refused(error),
     };
     let bytes = protocol::encode_reply(&reply);
@@ -171,7 +172,7 @@ pub fn may_read_sockets(caller: libc::uid_t) -> bool {
 
 /// Runs `action` on exactly the Process `target`, with the Helper's root
 /// rights, if the user `caller_uid` is an admin.
-fn run_action(target: ActionTarget, action: ProcessAction, caller_uid: libc::uid_t) -> Reply {
+fn run_action(target: ActionTarget, action: ProcessAction, caller_uid: u32) -> Reply {
     if !admin::is_admin(caller_uid) {
         return Reply::Refused(ProtocolError::NotAdmin { uid: caller_uid });
     }

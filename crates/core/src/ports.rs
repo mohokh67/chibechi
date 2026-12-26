@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::labels::is_known_system_process;
 use crate::launchd;
 use crate::{
-    ActionTarget, App, LaunchdDefinitions, LaunchdService, NextStep, Process, Timestamp,
+    ActionTarget, App, LaunchdDefinitions, LaunchdNextStep, LaunchdService, Process, Timestamp,
     Unavailable, Value, apps,
 };
 
@@ -282,7 +282,7 @@ impl ListeningPort {
 
     /// What the user can do instead of a Process Action when launchd holds
     /// the port for a service, or `None` when no definition asks for it.
-    pub fn launchd_next_step(&self) -> Option<NextStep> {
+    pub fn launchd_next_step(&self) -> Option<LaunchdNextStep> {
         launchd::next_step(&self.launchd_services)
     }
 

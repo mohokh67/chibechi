@@ -10,6 +10,6 @@ The Helper runs as root, so a Process Action through it can stop any Process on 
 
 ## Consequences
 
-- A standard user gets "the Helper gave an error (only an admin can act on Protected Processes ...)". Usage reads stay open to every signed caller (ADR 0006 limits Process Detail reads).
+- A standard user gets "the Helper gave an error (only an admin can act on Protected Processes ...)". Data reads stay open to every signed caller.
 - The admin check runs on every request, so a user removed from `admin` loses access at once.
 - The Helper's allowed jobs stay two: data reads and the five Process Actions. `Request::RunAction` carries a core `ProcessAction`, so Send Signal can name only a signal in core's `Signal` list, and the JSON accepts nothing else.
