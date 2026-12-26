@@ -23,6 +23,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::keyboard::{self, CloseRow, OpenRow};
 use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
@@ -88,6 +89,7 @@ impl ProcessesPage {
         });
         // The action bar follows the selected row.
         let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
+        // Return on a row sends the same event (`keyboard::table`).
         let row_double_clicked = cx.subscribe_in(&table, window, |_, table, event, window, cx| {
             if let TableEvent::DoubleClickedRow(row) = event {
                 let subject = table
@@ -185,6 +187,30 @@ impl ProcessesPage {
         cx.notify();
     }
 
+    /// Puts the focus in the search field, with its text selected.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |search, cx| {
+            search.focus(window, cx);
+            search.select_all(window, cx);
+        });
+    }
+
+    /// Shows (`open`) or hides the rows under the selected row.
+    fn open_selected(&mut self, open: bool, cx: &mut Context<Self>) {
+        self.table.update(cx, |table, cx| {
+            let Some(row) = table
+                .selected_row()
+                .and_then(|row| table.delegate().rows.get(row))
+            else {
+                return;
+            };
+            if row.opens && row.open != open {
+                let subject = row.subject.clone();
+                toggle(table, &subject, cx);
+            }
+        });
+    }
+
     /// Shows the result of the newest Process Action.
     pub fn show_last_action(&mut self, report: Option<&ActionReport>, cx: &mut Context<Self>) {
         if self.last_action.as_ref() != report {
@@ -239,10 +265,17 @@ impl Render for ProcessesPage {
                 } else {
                     format!("{} of {} Processes", rows.matches, processes.len())
                 };
-                let table = DataTable::new(&self.table)
-                    .stripe(true)
-                    .small()
-                    .accessibility_label("Processes");
+                let table = keyboard::table(&self.table)
+                    .on_action(cx.listener(|page, _: &OpenRow, _, cx| page.open_selected(true, cx)))
+                    .on_action(
+                        cx.listener(|page, _: &CloseRow, _, cx| page.open_selected(false, cx)),
+                    )
+                    .child(
+                        DataTable::new(&self.table)
+                            .stripe(true)
+                            .small()
+                            .accessibility_label("Processes"),
+                    );
                 (count, table.into_any_element())
             }
             Err(reason) => (

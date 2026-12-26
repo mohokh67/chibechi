@@ -13,7 +13,11 @@ use gpui::{
     App, AppContext, Context, Entity, Global, IntoElement, ParentElement, Styled, Subscription,
     Task,
 };
-use gpui_component::{ActiveTheme, h_flex, link::Link};
+use gpui_component::{
+    ActiveTheme, Sizable,
+    button::{Button, ButtonVariants},
+    h_flex,
+};
 
 use crate::{settings, support_folder};
 
@@ -70,11 +74,14 @@ pub fn notice(cx: &App) -> Option<impl IntoElement + use<>> {
             .border_b_1()
             .border_color(cx.theme().border)
             .child(format!("ChiBeChi {} is available.", release.version))
-            // Opens the page in the browser only when the user clicks.
+            // Opens the page in the browser only when the user clicks. A
+            // button, not a link, so Tab reaches it and Return opens it.
             .child(
-                Link::new("new-version")
-                    .href(release.url)
-                    .child("Open the release page"),
+                Button::new("new-version")
+                    .link()
+                    .small()
+                    .label("Open the release page")
+                    .on_click(move |_, _, cx| cx.open_url(&release.url)),
             ),
     )
 }
