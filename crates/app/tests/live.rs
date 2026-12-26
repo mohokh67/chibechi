@@ -11,12 +11,12 @@ use std::time::{Duration, Instant, SystemTime};
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, BatteryDetail, ClusterKind,
-    CpuDetail, DiskMetric, Environment, Exposure, GpuMetric, InterfaceKind, LaunchdService,
-    ListeningPort, LocationPermission, MemoryMetric, Monitor, NetworkName, NetworkSpeed,
-    NetworkTotal, OpenFileKind, Platform, Point, Ports, Process, ProcessAction, ProcessColumn,
-    ProcessSort, ProcessView, ProgramVolume, Protocol, Sensor, Signal, SortOrder, Subject,
-    TableRow, TcpState, Tile, TimeRange, Unavailable, Value, apps, check_action, check_app_action,
-    process_table,
+    CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, InterfaceKind,
+    LaunchdService, ListeningPort, LocationPermission, MemoryMetric, Monitor, NetworkName,
+    NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point, Ports, Process, ProcessAction,
+    ProcessColumn, ProcessSort, ProcessView, ProgramVolume, Protocol, Sensor, Signal, SortOrder,
+    Subject, TableRow, TcpState, Tile, TimeRange, Unavailable, Value, apps, check_action,
+    check_app_action, process_table,
 };
 
 #[test]
@@ -1532,4 +1532,14 @@ fn a_host_name_comes_in_the_background_only_while_host_names_are_on() {
 
     platform.look_up_host_names(false);
     assert_eq!(platform.host_name(localhost), None);
+}
+
+#[test]
+fn without_the_helper_chibechi_runs_in_limited_mode() {
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+
+    // A test build has no Team ID, so it never reaches a Helper, and macOS
+    // hides the usage of Protected Processes such as launchd.
+    assert_eq!(monitor.data_mode(), DataMode::LimitedMode);
 }

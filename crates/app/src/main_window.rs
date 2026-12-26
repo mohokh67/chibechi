@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use chibechi_core::{ActionReport, ActionRequest, Process, Tile, TimeRange, Timestamp};
 use gpui::{
-    App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled,
+    Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::{
     ActiveTheme, Root, Theme, h_flex,
@@ -19,8 +19,8 @@ use crate::process_detail_page::ProcessDetailPage;
 use crate::processes_page::ProcessesPage;
 use crate::time_range::{self, TimeRangeView};
 use crate::{
-    cpu_page, disk_page, gpu_page, memory_page, network_page, sampler, sensors_page, settings,
-    version_check, windows,
+    cpu_page, disk_page, gpu_page, limited_mode, memory_page, network_page, onboarding, sampler,
+    sensors_page, settings, version_check, windows,
 };
 
 /// A page of the main window, in sidebar order.
@@ -114,6 +114,10 @@ pub struct MainWindow {
     ports_page: Entity<PortsPage>,
     processes_page: Entity<ProcessesPage>,
     process_detail: Entity<ProcessDetailPage>,
+    /// The window, while the onboarding screen of the first launch waits
+    /// for a Sample: whether it shows depends on the data mode, and the
+    /// window can open before the first Sample.
+    onboarding_window: Option<AnyWindowHandle>,
     _sample_taken: Subscription,
     _run_actions: [Subscription; 4],
     _detail_changed: Subscription,
@@ -197,18 +201,21 @@ impl MainWindow {
             ports_page,
             processes_page,
             process_detail,
+            onboarding_window: None,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
             _detail_changed: detail_changed,
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
         };
         main_window.sample_taken(cx);
+        main_window.onboarding_window = Some(window.window_handle());
         main_window
     }
 
     /// Redraws for the new Sample. A range from History changes only about
     /// once a minute, so it costs nothing between its reads.
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
+        self.show_onboarding(cx);
         // Process Detail covers the page while it is open, so only it reads.
         if self.detail_open(cx) {
             self.read_detail(cx);
@@ -221,6 +228,21 @@ impl MainWindow {
         if range_changed || self.page.live_only() {
             self.show_page(cx);
             cx.notify();
+        }
+    }
+
+    /// Opens the onboarding screen of the first launch once a Sample tells
+    /// the data mode, unless the user answered it before.
+    fn show_onboarding(&mut self, cx: &mut Context<Self>) {
+        let Some(window) = self.onboarding_window else {
+            return;
+        };
+        let mode = sampler::monitor(cx).lock().data_mode();
+        let shown = window.update(cx, |_, window, cx| {
+            onboarding::show_on_first_launch(mode, window, cx);
+        });
+        if shown.is_ok() {
+            self.onboarding_window = None;
         }
     }
 
@@ -323,13 +345,14 @@ impl MainWindow {
     fn show_processes(&mut self, cx: &mut Context<Self>) {
         let monitor = sampler::monitor(cx);
         let monitor = monitor.lock();
+        let mode = monitor.data_mode();
         if self.time.range() == TimeRange::Live {
             self.processes_page
-                .update(cx, |page, cx| page.show(monitor.processes(), cx));
+                .update(cx, |page, cx| page.show(monitor.processes(), mode, cx));
         } else {
             let saved = self.time.saved_processes(&monitor);
             self.processes_page
-                .update(cx, |page, cx| page.show_saved(saved, cx));
+                .update(cx, |page, cx| page.show_saved(saved, mode, cx));
         }
         self.processes_page.update(cx, |page, cx| {
             page.show_last_action(monitor.last_action(), cx)
@@ -446,6 +469,8 @@ impl Render for MainWindow {
             cx,
         );
 
+        let mode = sampler::monitor(cx).lock().data_mode();
+
         h_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -453,7 +478,8 @@ impl Render for MainWindow {
             .child(
                 Sidebar::new("sidebar")
                     .w(px(200.))
-                    .child(SidebarGroup::new("Pages").child(menu)),
+                    .child(SidebarGroup::new("Pages").child(menu))
+                    .footer(limited_mode::indicator(mode, cx)),
             )
             .child(
                 v_flex()
