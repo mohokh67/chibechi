@@ -18,6 +18,18 @@ gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "9c586e
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Some optimization for our own crates in debug builds, so a debug Sample costs
+# closer to what a release one does. Dependencies stay at opt-level 0, so only
+# our crates build slower. A debugger can show fewer local variables.
+[profile.dev.package.chibechi]
+opt-level = 1
+
+[profile.dev.package.chibechi-core]
+opt-level = 1
+
+[profile.dev.package.chibechi-helper]
+opt-level = 1
+
 # gpui-component asks for the gpui crates from crates.io (`=0.3.0`). Point them at
 # the same pinned git revision as our direct gpui dependency, so the build has
 # one copy of each gpui crate. Update this rev together with the one above.

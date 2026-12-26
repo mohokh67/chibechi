@@ -31,6 +31,7 @@ fn process(pid: u32, pid_version: u32, name: &str) -> Process {
         threads: Value::Available(1.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 

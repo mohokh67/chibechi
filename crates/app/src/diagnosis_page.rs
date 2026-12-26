@@ -209,6 +209,7 @@ fn finding_card(
                 )
                 .children(top_users),
         )
+        .children(finding.idle_note.clone().map(|note| muted(note, cx)))
         .child(small_chart(&finding.chart, cx))
         .children(
             finding

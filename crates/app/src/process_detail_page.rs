@@ -7,7 +7,8 @@ use std::rc::Rc;
 use chibechi_core::{
     ActionReport, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES,
     PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, PROCESS_THREADS,
-    Ports, Process, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
+    Ports, Process, ProcessColumn, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread,
+    Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -471,7 +472,19 @@ fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
                     value_row(&PROCESS_PAGE_FAULTS, &fields.page_faults).into_any_element(),
                     value_row(&PROCESS_CONTEXT_SWITCHES, &fields.context_switches)
                         .into_any_element(),
-                ])),
+                ]))
+                // CPU and threads come from the newest Sample, which keeps an
+                // idle Process's earlier read.
+                .children(
+                    ProcessColumn::Cpu
+                        .idle_note(std::slice::from_ref(process))
+                        .map(|note| {
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(note)
+                        }),
+                ),
         )
         .overflow_y_scrollbar()
         .into_any_element()

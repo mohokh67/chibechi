@@ -31,6 +31,14 @@ impl Key {
     }
 }
 
+/// A key that holds a 32-bit float, with its type and size. A key's type
+/// never changes, so reading it again takes one SMC call instead of two.
+#[derive(Clone, Copy)]
+pub struct FloatKey {
+    key: Key,
+    info: KeyInfo,
+}
+
 /// An open connection to the SMC.
 pub struct Smc {
     connection: mach_port_t,
@@ -95,15 +103,15 @@ impl Smc {
             .collect()
     }
 
-    /// Whether `key` holds a 32-bit float.
-    pub fn is_float(&self, key: Key) -> bool {
-        self.key_info(key)
-            .is_some_and(|info| info.data_type == FLOAT && info.data_size == 4)
+    /// `key`, ready to read, when it holds a 32-bit float.
+    pub fn float_key(&self, key: Key) -> Option<FloatKey> {
+        let info = self.key_info(key)?;
+        (info.data_type == FLOAT && info.data_size == 4).then_some(FloatKey { key, info })
     }
 
     /// The value of a float key, or `None` when the SMC does not give it.
-    pub fn read_f32(&self, key: Key) -> Option<f32> {
-        let bytes = self.read(key, FLOAT, 4)?;
+    pub fn read_f32(&self, key: FloatKey) -> Option<f32> {
+        let bytes = self.read_bytes(key.key, key.info)?;
         // The SMC on Apple Silicon stores floats little-endian.
         Some(f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
     }
@@ -124,6 +132,11 @@ impl Smc {
         if info.data_type != data_type || info.data_size != data_size {
             return None;
         }
+        self.read_bytes(key, info)
+    }
+
+    /// The bytes of `key`, whose type and size are `info`.
+    fn read_bytes(&self, key: Key, info: KeyInfo) -> Option<[u8; 32]> {
         let output = self.call(KeyData {
             key: key.0,
             key_info: info,

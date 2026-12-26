@@ -92,6 +92,7 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         threads: Value::Available(8.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 
@@ -209,6 +210,28 @@ fn the_summary_names_the_app_that_uses_the_most_cpu_and_its_part_of_memory() {
         monitor.summary(),
         "The CPU is busy (72.0%). Google Chrome uses the most CPU. Memory pressure is high. \
          Google Chrome uses 38% of memory. The GPU, disk and network are idle."
+    );
+}
+
+#[test]
+fn a_memory_share_that_counts_a_process_read_less_often_says_so() {
+    let monitor = monitor_after(|sample| {
+        calm(sample);
+        sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+        let mut processes = browsers([(0.0, 10.0 * GB), (0.0, 2.16 * GB)], (0.0, 1.0 * GB));
+        // The Chrome helper is idle: its memory is from a read 3 s earlier.
+        processes[1].idle_read_at = Some(Timestamp::from(
+            UNIX_EPOCH + Duration::from_millis(1798125118253),
+        ));
+        sample.processes = Value::Available(processes);
+    });
+
+    assert_eq!(
+        monitor.summary(),
+        "Memory pressure is high. Google Chrome uses 38% of memory. Counts a Process read less \
+         often: ChiBeChi reads a Process whose CPU time has not grown for 5 seconds only once \
+         every 5 seconds, to save CPU time, so this can be up to 5 seconds old. The CPU, GPU, \
+         disk and network are idle."
     );
 }
 

@@ -37,8 +37,11 @@ fn process(pid: u32, path: &str) -> Process {
         disk_read_bytes_per_second: Value::Available(0.0),
         disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(2.0),
-        download_bytes_per_second: Value::Available(0.0),
-        upload_bytes_per_second: Value::Available(0.0),
+        // As the Platform gives them while no page shows per-Process
+        // network use.
+        download_bytes_per_second: Value::Unavailable(Unavailable::NotWatched),
+        upload_bytes_per_second: Value::Unavailable(Unavailable::NotWatched),
+        idle_read_at: None,
     }
 }
 

@@ -44,6 +44,7 @@ fn own(pid: u32, path: &str) -> Process {
         threads: Value::Available(2.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 

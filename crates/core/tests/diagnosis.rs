@@ -95,6 +95,8 @@ fn heavy() -> Vec<Sample> {
 fn monitor_with(samples: Vec<Sample>) -> Monitor<FakePlatform> {
     let count = samples.len();
     let mut monitor = Monitor::new(FakePlatform::new(samples));
+    // So next steps hold each Process as built here, network values too.
+    monitor.watch_process_traffic(true);
     for _ in 0..count {
         monitor.take_sample();
     }
@@ -153,6 +155,7 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         threads: Value::Available(8.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 
@@ -525,6 +528,31 @@ fn the_memory_check_fires_on_high_memory_pressure_and_lists_the_top_memory_users
         finding.next_step.as_ref().unwrap().label(),
         "Quit Google Chrome"
     );
+}
+
+#[test]
+fn a_finding_that_counts_a_process_read_less_often_says_so() {
+    let mut samples = calm();
+    run(&mut samples, 0, &memory_users());
+    set_pressure(&mut samples, 25, MemoryPressure::Warning);
+    assert_eq!(only_finding(&monitor_with(samples.clone())).idle_note, None);
+
+    // Xcode rests: its values are from a read a few Samples ago.
+    let mut processes = memory_users();
+    processes[3].idle_read_at = Some(samples[60].timestamp);
+    run(&mut samples, 60, &processes);
+    let finding = only_finding(&monitor_with(samples));
+
+    assert!(
+        finding
+            .idle_note
+            .as_ref()
+            .is_some_and(|note| note.contains("up to 5 seconds old")),
+        "{:?}",
+        finding.idle_note
+    );
+    // The numbers stay the same: only the note tells their age.
+    assert_eq!(finding.top_users[1], evidence("Xcode", "2 GB"));
 }
 
 #[test]
@@ -1218,6 +1246,9 @@ fn record_mode_saves_each_sample_as_the_platform_took_it() {
     samples.truncate(3);
     run(&mut samples, 0, &memory_users());
     let mut monitor = Monitor::new(FakePlatform::new(samples.clone()));
+    // Unwatched, each Process's network values would be saved as
+    // unavailable, as they were taken.
+    monitor.watch_process_traffic(true);
     let mut file = Vec::new();
 
     for _ in 0..samples.len() {

@@ -252,14 +252,15 @@ impl MainWindow {
         self.page = page;
         self.process_detail
             .update(cx, |detail, cx| detail.close(cx));
-        // Wi-Fi details and the socket list cost CPU time to read, so only
-        // the Network page and the Ports page read them.
+        // Wi-Fi details, the socket list and each Process's network use
+        // cost CPU time to read, so only the pages that show them read them.
         {
             let monitor = sampler::monitor(cx);
             let mut monitor = monitor.lock();
             monitor.watch_wifi(page == Page::Network);
             monitor.watch_ports(page == Page::Ports);
             monitor.watch_protected_ports(page == Page::Ports);
+            monitor.watch_process_traffic(matches!(page, Page::Network | Page::Processes));
         }
         // Fill the page now, as after a Sample.
         self.show_page(cx);
@@ -373,6 +374,7 @@ impl MainWindow {
             monitor.watch_wifi(false);
             monitor.watch_ports(false);
             monitor.watch_protected_ports(false);
+            monitor.watch_process_traffic(false);
         }
         self.process_detail
             .update(cx, |page, cx| page.open(process, cx));

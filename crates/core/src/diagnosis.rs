@@ -130,6 +130,10 @@ pub struct Finding {
     /// The Apps and Processes that use the most of the resource behind it,
     /// largest first.
     pub top_users: Vec<Evidence>,
+    /// Why its App and Process numbers can be up to
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) old, when they count
+    /// a Process read less often ([`Process::idle_read_at`]).
+    pub idle_note: Option<String>,
     /// A chart of the metric behind it over the last 10 minutes.
     pub chart: Chart,
     /// What the user can do about it, or `None` when ChiBeChi cannot tell
@@ -676,6 +680,7 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         since,
         evidence: evidence.into_iter().flatten().collect(),
         top_users: top_users_evidence(&ranked, Resource::Cpu),
+        idle_note: Resource::Cpu.column().idle_note(processes),
         chart: chart(&TOTAL_CPU, moments, |moment| moment.cpu_load.clone()),
         next_step: named.map(|user| quit(user, processes, &bundles)),
     })
@@ -755,6 +760,7 @@ fn memory_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Fin
         since,
         evidence,
         top_users: top_users_evidence(&ranked, Resource::Memory),
+        idle_note: Resource::Memory.column().idle_note(processes),
         chart,
         next_step: ranked
             .first()
@@ -828,6 +834,7 @@ fn gpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         since,
         evidence,
         top_users: top_users_evidence(&ranked, Resource::Gpu),
+        idle_note: Resource::Gpu.column().idle_note(processes),
         chart: chart(gpu_load, moments, |moment| moment.gpu_load.clone()),
         next_step: named.map(|user| quit(user, processes, &bundles)),
     })
@@ -936,6 +943,9 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
                 value: Unit::FileSizePerSecond.format(*rate),
             })
             .collect(),
+        // It counts only Processes that used the disk, and those were read
+        // at this Sample: one read less often shows 0.
+        idle_note: None,
         chart,
         next_step: Some(NextStep::ProcessAction {
             subject: Subject::Process(process.clone()),
@@ -978,6 +988,7 @@ fn disk_space_check(moments: &VecDeque<Moment>, volumes: &[Volume]) -> Option<Fi
             },
         ],
         top_users: Vec::new(),
+        idle_note: None,
         chart: chart(&SPACE_USED, moments, |moment| moment.space_used.clone()),
         next_step: Some(NextStep::OpenSettings(SettingsPane::Storage)),
     })
@@ -1085,6 +1096,7 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
             },
         ],
         top_users: top_users_evidence(&ranked, Resource::Cpu),
+        idle_note: Resource::Cpu.column().idle_note(processes),
         chart: chart(&THERMAL_STATE, moments, |moment| moment.heat.clone()),
         next_step: busiest.map(|user| quit(user, processes, &bundles)),
     })
@@ -1239,6 +1251,9 @@ fn background_job_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Ve
                 since,
                 evidence,
                 top_users: Vec::new(),
+                // `job_use` counts only Processes that used the CPU or the
+                // disk, and those were read at this Sample.
+                idle_note: None,
                 chart: chart(&TOTAL_CPU, moments, |moment| moment.cpu_load.clone()),
                 next_step: job.settings.map(NextStep::OpenSettings),
             })

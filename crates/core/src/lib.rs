@@ -64,7 +64,8 @@ pub use ports::{
     Ports, Protocol, Socket, SocketId, TcpState, port_list,
 };
 pub use process::{
-    ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,
+    IDLE_READ_INTERVAL, ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses,
+    process_rows, top_processes,
 };
 pub use process_detail::{
     DetailFields, Environment, OpenFile, OpenFileKind, ProcessDetail, ProcessMemory, Thread,

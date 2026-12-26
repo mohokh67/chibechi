@@ -706,6 +706,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-service-management",
  "plist",
+ "rustc-hash 2.1.5",
  "ureq",
 ]
 
@@ -714,6 +715,7 @@ name = "chibechi-core"
 version = "0.1.0"
 dependencies = [
  "rusqlite",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
 ]

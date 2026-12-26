@@ -32,6 +32,7 @@ fn own_process() -> Process {
         threads: Value::Available(14.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 
@@ -65,6 +66,7 @@ fn launchd(helper_answers: bool) -> Process {
         threads: value(4.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
+        idle_read_at: None,
     }
 }
 

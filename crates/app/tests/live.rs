@@ -11,12 +11,12 @@ use std::time::{Duration, Instant, SystemTime};
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, BatteryDetail, ClusterKind,
-    CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, InterfaceKind,
-    LaunchdService, ListeningPort, LocationPermission, MemoryMetric, Monitor, NetworkName,
-    NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point, Ports, Process, ProcessAction,
-    ProcessColumn, ProcessSort, ProcessView, ProgramVolume, Protocol, Sensor, Signal, SortOrder,
-    Subject, TableRow, TcpState, Tile, TimeRange, Unavailable, Value, apps, check_action,
-    check_app_action, process_table,
+    CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, IDLE_READ_INTERVAL,
+    InterfaceKind, LaunchdService, ListeningPort, LocationPermission, MemoryMetric, Monitor,
+    NetworkName, NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point, Ports, Process,
+    ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume, Protocol, Sensor,
+    Signal, SortOrder, Subject, TableRow, TcpState, Tile, TimeRange, Unavailable, Value, apps,
+    check_action, check_app_action, process_table,
 };
 
 #[test]
@@ -239,6 +239,17 @@ fn the_thermal_state_is_read_without_the_helper() {
 fn every_running_process_appears_including_protected_processes() {
     let mut child = Command::new("/bin/sleep").arg("30").spawn().unwrap();
     let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    // Network use is read only while a page that shows it is open.
+    for process in monitor.processes().unwrap() {
+        for value in [
+            &process.download_bytes_per_second,
+            &process.upload_bytes_per_second,
+        ] {
+            assert_eq!(value, &Value::Unavailable(Unavailable::NotWatched));
+        }
+    }
+    monitor.watch_process_traffic(true);
     monitor.take_sample();
     thread::sleep(Duration::from_millis(200));
     monitor.take_sample();
@@ -575,6 +586,49 @@ fn run(
         }
     };
     monitor.run_action(request).result.clone()
+}
+
+#[test]
+fn an_idle_process_is_read_less_often_and_says_so_while_actions_still_reach_it() {
+    let child = Child::start(Command::new("/bin/sleep").arg("60"));
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let fresh = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(
+        fresh.idle_read_at, None,
+        "a new Process is read every Sample"
+    );
+
+    // sleep uses no CPU, so it is idle once IDLE_READ_INTERVAL has passed.
+    thread::sleep(IDLE_READ_INTERVAL);
+    let idle = wait_for(&mut monitor, pid, |process| process.idle_read_at.is_some());
+    // Until its next read, a Sample keeps that read's values and says so.
+    let resting = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(resting.idle_read_at, idle.idle_read_at);
+    assert_eq!(resting.cpu_percent, Value::Available(0.0));
+    assert_eq!(resting.memory_bytes, idle.memory_bytes);
+    assert!(
+        ProcessColumn::Cpu
+            .idle_note(std::slice::from_ref(&resting))
+            .is_some()
+    );
+
+    // Its PID version and Suspended state are still read on every Sample,
+    // so a Process Action reaches it and its result shows at once.
+    assert_eq!(resting.pid_version, fresh.pid_version);
+    assert_eq!(
+        run(&mut monitor, &resting, ProcessAction::Suspend),
+        ActionResult::Done
+    );
+    let suspended = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(suspended.suspended, Value::Available(true));
+    assert_eq!(suspended.idle_read_at, idle.idle_read_at, "still resting");
+    assert_eq!(
+        run(&mut monitor, &suspended, ProcessAction::Resume),
+        ActionResult::Done
+    );
+    let resumed = wait_for(&mut monitor, pid, |_| true);
+    assert_eq!(resumed.suspended, Value::Available(false));
 }
 
 #[test]
@@ -997,6 +1051,7 @@ fn own_process_upload_counts_what_it_sends_to_the_network_but_not_loopback() {
     const NETWORK_BYTES: usize = 64_000;
     let started = Instant::now();
     let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.watch_process_traffic(true);
     monitor.take_sample();
 
     // 1 MB to another socket of this Process, over loopback.

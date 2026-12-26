@@ -4,20 +4,21 @@
 //! History is one SQLite file. It keeps total CPU load of every Sample for
 //! 24 hours, and 1-minute averages of each [`SavedMetric`] for 30 days. For
 //! each minute it also keeps the top 20 Processes for each [`Resource`], with
-//! their averages over that minute, and the top Finding at the minute's end.
+//! their averages over that minute (an idle Process's over its reads,
+//! [`Process::idle_read_at`]), and the top Finding at the minute's end.
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!
 //! History saves only the values in this file's tables. Ports, Connections
 //! and remote addresses are never saved.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+use rustc_hash::FxHashMap;
 
 use crate::diagnosis::rank;
 use crate::{
@@ -480,6 +481,8 @@ impl History {
                     threads: read_number(row.get_ref(6)?),
                     download_bytes_per_second: Value::default(),
                     upload_bytes_per_second: Value::default(),
+                    // Each value is an average of the minute's reads.
+                    idle_read_at: None,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -493,7 +496,7 @@ struct MinuteAverages {
     /// Each [`SavedMetric`]'s average, in the order of [`SavedMetric::ALL`].
     metrics: [Average; SavedMetric::ALL.len()],
     /// Each Process seen in the minute, by PID.
-    processes: HashMap<u32, ProcessAverages>,
+    processes: FxHashMap<u32, ProcessAverages>,
 }
 
 /// One Process's averages over the Samples of a minute it appears in.
@@ -510,7 +513,7 @@ impl MinuteAverages {
         let mut minute = Self {
             start,
             metrics: Default::default(),
-            processes: HashMap::new(),
+            processes: FxHashMap::default(),
         };
         minute.add(sample);
         minute
@@ -531,6 +534,11 @@ impl MinuteAverages {
             // A new Process can get the PID of one that ended.
             if averages.process.name != process.name {
                 *averages = ProcessAverages::new(process);
+            }
+            // An idle Process is read only now and then, and its values are
+            // kept in between: each read counts once.
+            if !process.usage_read_for(sample.timestamp) {
+                continue;
             }
             averages.cpu.add(&process.cpu_percent);
             averages.memory.add(&process.memory_bytes);

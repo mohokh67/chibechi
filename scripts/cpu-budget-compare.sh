@@ -3,11 +3,12 @@
 #
 #   scripts/cpu-budget-compare.sh <checkout> <base-checkout> [rounds]
 #
-# Runs the cpu_budget test in <base-checkout> (usually main) and <checkout>
-# in turn, base first, `rounds` times each (default 3), so both see the same
-# load on the Mac. Prints each reading and both means. Exit status: 0 when the
-# checkout's mean is at most 10% above the base's, 1 when it is higher, 2 when
-# a reading could not be taken (a build or test error; see the log).
+# Runs the cpu_budget test, on a release build as CI does, in <base-checkout>
+# (usually main) and <checkout> in turn, base first, `rounds` times each
+# (default 3), so both see the same load on the Mac. Prints each reading and
+# both means. Exit status: 0 when the checkout's mean is at most 10% above the
+# base's, 1 when it is higher, 2 when a reading could not be taken (a build or
+# test error; see the log).
 #
 # The test still fails above 1%. This check is a compromise for merging while
 # the whole app reads over that limit on this Mac: a PR may not make it worse.
@@ -30,7 +31,7 @@ rm -f "$logs"/cpu-budget-*.log
 # Prints one reading, in % CPU, for the checkout in $1, logging to $2.
 reading() {
   # The test fails above 1%; only its printed reading matters here.
-  (cd "$1" && cargo test -p chibechi --locked --test cpu_budget -- --include-ignored --nocapture) >"$2" 2>&1 || true
+  (cd "$1" && cargo test -p chibechi --release --locked --test cpu_budget -- --include-ignored --nocapture) >"$2" 2>&1 || true
   percent=$(sed -n 's/.* \([0-9.]*\)% CPU$/\1/p' "$2" | tail -n 1)
   if [ -z "$percent" ]; then
     echo "no reading from $1; see $2" >&2
