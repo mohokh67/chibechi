@@ -502,6 +502,31 @@ impl Ports {
         ports
     }
 
+    /// The Listening Ports and Connections that exactly `process` holds:
+    /// the same PID and PID version, so the sockets of a later Process that
+    /// got its PID are never among them.
+    pub(crate) fn held_by(self, process: &Process) -> Self {
+        let held = |owner: &Owner| {
+            owner
+                .process
+                .as_ref()
+                .is_some_and(|owner| owner.is_same_process(process))
+        };
+        Ports {
+            listening_ports: self
+                .listening_ports
+                .into_iter()
+                .filter(|port| held(&port.owner))
+                .collect(),
+            connections: self
+                .connections
+                .into_iter()
+                .filter(|connection| held(&connection.owner))
+                .collect(),
+            launchd_definitions_incomplete: self.launchd_definitions_incomplete,
+        }
+    }
+
     /// The Listening Ports that match `search` (see
     /// [`ListeningPort::matches`]), less those of System Processes while
     /// `hide_system_processes` is on, and what that hides.

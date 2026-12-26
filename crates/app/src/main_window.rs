@@ -116,6 +116,7 @@ pub struct MainWindow {
     process_detail: Entity<ProcessDetailPage>,
     _sample_taken: Subscription,
     _run_actions: [Subscription; 4],
+    _detail_changed: Subscription,
     _version_check_changed: Subscription,
 }
 
@@ -177,6 +178,7 @@ impl MainWindow {
                 page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
         ];
+        let detail_changed = cx.observe(&process_detail, |this, _, cx| this.watch_sockets(cx));
         let this = cx.weak_entity();
         let on_pick = Rc::new(move |moment: Timestamp, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.pick_moment(moment, cx))
@@ -197,6 +199,7 @@ impl MainWindow {
             process_detail,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
+            _detail_changed: detail_changed,
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
         };
         main_window.sample_taken(cx);
@@ -277,6 +280,20 @@ impl MainWindow {
             page.show(monitor.diagnosis(), monitor.diagnosis_covers(), cx);
             page.show_last_action(monitor.last_action(), cx);
         });
+    }
+
+    /// Samples read the socket list only while the Ports page or the
+    /// network part of Process Detail shows: reading it costs CPU time.
+    /// Runs each time Process Detail changes, so picking its network part
+    /// starts the reads at once and leaving it stops them.
+    fn watch_sockets(&mut self, cx: &mut Context<Self>) {
+        let detail = self.process_detail.read(cx);
+        let watch = if detail.process().is_some() {
+            detail.shows_network()
+        } else {
+            self.page == Page::Ports
+        };
+        sampler::monitor(cx).lock().watch_ports(watch);
     }
 
     /// Fills the Ports page with the newest Sample's Listening Ports and

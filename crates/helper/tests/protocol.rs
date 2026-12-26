@@ -2,15 +2,53 @@
 //! checks on what it receives.
 
 use chibechi_core::{ActionError, ProcessAction, Signal, Unavailable, Value};
+use chibechi_helper::detail::{Counters, Descriptor, Detail, MemorySizes, ThreadTime};
 use chibechi_helper::libproc::Usage;
 use chibechi_helper::protocol::{
-    MAX_PID, MAX_PIDS, MAX_REQUEST_BYTES, ProcessUsage, ProtocolError, Reply, Request,
+    MAX_PID, MAX_PIDS, MAX_REQUEST_BYTES, ProcessUsage, ProtocolError, Reply, Request, VERSION,
     decode_reply, decode_request, encode_reply, encode_request,
 };
 
 fn read_usage(pids: &[u32]) -> Request {
     Request::ReadUsage {
         pids: pids.to_vec(),
+    }
+}
+
+/// A message of this version with `body`, as JSON.
+fn message(body: &str) -> Vec<u8> {
+    format!(r#"{{"version":{VERSION},"body":{body}}}"#).into_bytes()
+}
+
+const READ_DETAIL: Request = Request::ReadDetail {
+    pid: 400,
+    pid_version: 7,
+};
+
+/// The Process Detail of a Process of the user, as the Helper reads it.
+fn detail() -> Detail {
+    Detail {
+        command_line: Value::Available(vec!["/usr/sbin/sshd".into(), "-i".into()]),
+        environment: Value::Available(vec!["API_KEY=secret-value".into()]),
+        threads: Value::Available(vec![ThreadTime {
+            id: 9,
+            name: "main".into(),
+            cpu_nanos: 1_500_000,
+        }]),
+        open_files: Value::Available(vec![Descriptor {
+            descriptor: 0,
+            kind: 1,
+            path: Some("/dev/null".into()),
+        }]),
+        memory: Value::Available(MemorySizes {
+            footprint: 1_000_000,
+            resident: 2_000_000,
+            compressed: 0,
+        }),
+        counters: Value::Available(Counters {
+            page_faults: 4_000,
+            context_switches: 300,
+        }),
     }
 }
 
@@ -37,26 +75,96 @@ fn the_helper_reads_the_request_the_app_wrote() {
 #[test]
 fn the_helper_reads_only_json_of_its_own_version_and_shape() {
     for bytes in [
-        &b""[..],
-        b"not json",
-        br#"{"job":"read_usage","pids":[1]}"#,
-        br#"{"version":2,"body":{"job":"read_usage","pids":[1]},"extra":1}"#,
-        br#"{"version":2,"body":{"job":"read_usage","pids":[1],"extra":1}}"#,
-        br#"{"version":2,"body":{"job":"kill","pids":[1]}}"#,
-        br#"{"version":2,"body":{"job":"read_usage","pids":[-1]}}"#,
-        br#"{"version":2,"body":{"job":"read_usage","pids":["1"]}}"#,
-        br#"{"version":2,"body":{"job":"read_usage","pids":[4294967296]}}"#,
+        b"".to_vec(),
+        b"not json".to_vec(),
+        br#"{"job":"read_usage","pids":[1]}"#.to_vec(),
+        format!(r#"{{"version":{VERSION},"body":{{"job":"read_usage","pids":[1]}},"extra":1}}"#)
+            .into_bytes(),
+        message(r#"{"job":"read_usage","pids":[1],"extra":1}"#),
+        message(r#"{"job":"kill","pids":[1]}"#),
+        message(r#"{"job":"read_usage","pids":[-1]}"#),
+        message(r#"{"job":"read_usage","pids":["1"]}"#),
+        message(r#"{"job":"read_usage","pids":[4294967296]}"#),
+        message(r#"{"job":"read_detail","pid":1}"#),
+        message(r#"{"job":"read_detail","pid":1,"pid_version":2,"environment":true}"#),
     ] {
         assert!(
-            malformed(decode_request(bytes)),
+            malformed(decode_request(&bytes)),
             "{}",
-            String::from_utf8_lossy(bytes)
+            String::from_utf8_lossy(&bytes)
         );
     }
+    let next = VERSION + 1;
+    assert_eq!(
+        decode_request(
+            format!(r#"{{"version":{next},"body":{{"job":"read_usage","pids":[1]}}}}"#).as_bytes()
+        ),
+        Err(ProtocolError::WrongVersion { version: next })
+    );
     assert_eq!(
         decode_request(br#"{"version":1,"body":{"job":"read_usage","pids":[1]}}"#),
         Err(ProtocolError::WrongVersion { version: 1 })
     );
+}
+
+#[test]
+fn the_helper_reads_a_process_detail_request_for_one_valid_pid() {
+    assert_eq!(
+        decode_request(&encode_request(&READ_DETAIL)),
+        Ok(READ_DETAIL)
+    );
+    let out_of_range = Request::ReadDetail {
+        pid: MAX_PID + 1,
+        pid_version: 7,
+    };
+    assert_eq!(
+        decode_request(&encode_request(&out_of_range)),
+        Err(ProtocolError::PidOutOfRange { pid: MAX_PID + 1 })
+    );
+}
+
+#[test]
+fn the_app_reads_the_process_detail_the_helper_wrote() {
+    for reply in [
+        Reply::Detail(Some(detail())),
+        Reply::Detail(Some(Detail {
+            counters: Value::Unavailable(Unavailable::MacOsError("proc_pidinfo: gone".into())),
+            ..detail()
+        })),
+        // The PID named another Process by the time the Helper read it.
+        Reply::Detail(None),
+        Reply::Refused(ProtocolError::NotYourProcess { pid: 400 }),
+    ] {
+        assert_eq!(decode_reply(&encode_reply(&reply), &READ_DETAIL), Ok(reply));
+    }
+}
+
+#[test]
+fn a_reply_of_another_kind_is_never_read_as_the_answer() {
+    let usage = Reply::Usage(vec![ProcessUsage {
+        pid: 400,
+        usage: Ok(usage()),
+    }]);
+
+    assert_eq!(
+        decode_reply(&encode_reply(&usage), &READ_DETAIL),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(
+            &encode_reply(&Reply::Detail(Some(detail()))),
+            &read_usage(&[400])
+        ),
+        Err(ProtocolError::WrongReply)
+    );
+}
+
+#[test]
+fn the_debug_text_of_a_process_detail_never_shows_environment_values() {
+    let text = format!("{:?}", Reply::Detail(Some(detail())));
+
+    assert!(!text.contains("secret-value"), "{text}");
+    assert!(text.contains("1 variables"), "{text}");
 }
 
 #[test]
@@ -165,7 +273,7 @@ fn the_app_reads_only_replies_of_its_own_version_and_shape() {
 
     assert!(malformed(decode_reply(b"[]", &request)));
     assert!(malformed(decode_reply(
-        br#"{"version":2,"body":{"usage":[{"pid":1,"usage":{"Ok":{"started_at":1}}}]}}"#,
+        &message(r#"{"usage":[{"pid":1,"usage":{"Ok":{"started_at":1}}}]}"#),
         &request
     )));
     assert_eq!(
@@ -200,20 +308,24 @@ fn the_helper_reads_each_of_the_five_process_actions_the_app_wrote() {
 #[test]
 fn the_helper_reads_only_the_five_process_actions_and_nothing_else() {
     for bytes in [
-        &br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":1,"action":"kill"}}"#[..],
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":1,"action":"SIGKILL"}}"#,
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":9}}}"#,
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIG0"}}}"#,
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIGHUP","extra":1}}}"#,
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":1,"action":"quit","extra":1}}"#,
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"action":"quit"}}"#,
-        br#"{"version":2,"body":{"job":"run_action","pid":400,"pid_version":-1,"action":"quit"}}"#,
-        br#"{"version":2,"body":{"job":"exec","path":"/bin/sh"}}"#,
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"kill"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"SIGKILL"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":9}}"#),
+        message(
+            r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIG0"}}"#,
+        ),
+        message(
+            r#"{"job":"run_action","pid":400,"pid_version":1,"action":{"send_signal":"SIGHUP","extra":1}}"#,
+        ),
+        message(r#"{"job":"run_action","pid":400,"pid_version":1,"action":"quit","extra":1}"#),
+        message(r#"{"job":"run_action","pid":400,"action":"quit"}"#),
+        message(r#"{"job":"run_action","pid":400,"pid_version":-1,"action":"quit"}"#),
+        message(r#"{"job":"exec","path":"/bin/sh"}"#),
     ] {
         assert!(
-            malformed(decode_request(bytes)),
+            malformed(decode_request(&bytes)),
             "{}",
-            String::from_utf8_lossy(bytes)
+            String::from_utf8_lossy(&bytes)
         );
     }
 }

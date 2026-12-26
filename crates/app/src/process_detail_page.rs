@@ -7,7 +7,7 @@ use std::rc::Rc;
 use chibechi_core::{
     ActionReport, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES,
     PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, PROCESS_THREADS,
-    Process, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
+    Ports, Process, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -25,6 +25,7 @@ use gpui_component::{
 use crate::InstallHelper;
 use crate::main_window::MainWindow;
 use crate::metric_view::{plain_words_tooltip, value_row};
+use crate::ports_page::{LIMITED_MODE, PortColumn, Row};
 use crate::process_actions::{self, RunAction};
 
 /// How far each level of the parent/child tree is indented.
@@ -69,14 +70,16 @@ enum Section {
     Overview,
     Threads,
     OpenFiles,
+    Network,
     Environment,
 }
 
 impl Section {
-    const ALL: [Section; 4] = [
+    const ALL: [Section; 5] = [
         Section::Overview,
         Section::Threads,
         Section::OpenFiles,
+        Section::Network,
         Section::Environment,
     ];
 
@@ -85,6 +88,7 @@ impl Section {
             Section::Overview => "Overview",
             Section::Threads => "Threads",
             Section::OpenFiles => "Open Files",
+            Section::Network => "Network",
             Section::Environment => "Environment",
         }
     }
@@ -96,6 +100,10 @@ impl Section {
             }
             Section::Threads => "Each line of work inside the Process, the busiest first.",
             Section::OpenFiles => "Every file, folder, pipe and socket the Process has open.",
+            Section::Network => {
+                "The ports where the Process waits for others to connect, and its open \
+                 Connections, live."
+            }
             Section::Environment => {
                 "The settings the Process got from the Process that started it."
             }
@@ -134,6 +142,12 @@ impl ProcessDetailPage {
     /// The Process whose Process Detail is open, if one is.
     pub fn process(&self) -> Option<&Process> {
         self.process.as_ref()
+    }
+
+    /// Whether the open Process Detail shows its Listening Ports and
+    /// Connections, which need the socket list in each Sample.
+    pub fn shows_network(&self) -> bool {
+        self.process.is_some() && self.section == Section::Network
     }
 
     /// Opens the detail of `process`, on its overview. MainWindow reads it.
@@ -241,6 +255,7 @@ impl Render for ProcessDetailPage {
                     Section::Overview => overview(detail, cx),
                     Section::Threads => threads(&detail.fields.threads, cx),
                     Section::OpenFiles => open_files(&detail.fields.open_files, cx),
+                    Section::Network => network(&detail.network, cx),
                     Section::Environment => self.environment(&detail.fields, cx),
                 };
                 v_flex()
@@ -661,4 +676,132 @@ fn open_files(files: &Value<Vec<OpenFile>>, cx: &App) -> AnyElement {
             .collect()
     });
     list(columns, rows, cx)
+}
+
+/// The columns of the Listening Ports of one Process: the Ports page's,
+/// without the owner.
+const LISTENING_COLUMNS: &[PortColumn] = &[
+    PortColumn::Port,
+    PortColumn::Protocol,
+    PortColumn::Address,
+    PortColumn::Exposure,
+    PortColumn::State,
+];
+
+/// The columns of the Connections of one Process.
+const CONNECTION_COLUMNS: &[PortColumn] = &[
+    PortColumn::LocalPort,
+    PortColumn::Protocol,
+    PortColumn::RemoteAddress,
+    PortColumn::State,
+    PortColumn::BytesIn,
+    PortColumn::BytesOut,
+    PortColumn::OpenSince,
+];
+
+/// The Listening Ports and Connections of the Process, as the newest Sample
+/// saw them.
+fn network(network: &Value<Ports>, cx: &App) -> AnyElement {
+    let ports = match network {
+        Value::Available(ports) => ports,
+        Value::Unavailable(Unavailable::NeedsEarlierSample) => {
+            return div()
+                .text_color(cx.theme().muted_foreground)
+                .child("Reading the socket list.")
+                .into_any_element();
+        }
+        Value::Unavailable(reason) => {
+            return v_flex()
+                .gap_2()
+                .child(unavailable(reason, cx))
+                .when(*reason == Unavailable::NeedsHelper, |part| {
+                    part.child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(LIMITED_MODE),
+                    )
+                })
+                .into_any_element();
+        }
+    };
+    v_flex()
+        .size_full()
+        .gap_4()
+        .child(port_list(
+            "Listening Ports",
+            "This Process waits for no connections.",
+            LISTENING_COLUMNS,
+            ports
+                .listening_ports
+                .iter()
+                .cloned()
+                .map(Row::Listening)
+                .collect(),
+            cx,
+        ))
+        .child(port_list(
+            "Connections",
+            "This Process has no open Connections.",
+            CONNECTION_COLUMNS,
+            ports
+                .connections
+                .iter()
+                .cloned()
+                .map(Row::Connection)
+                .collect(),
+            cx,
+        ))
+        .into_any_element()
+}
+
+/// One list of the network section, under its `title`, or `empty` when it
+/// has no rows. A Listening Port open to the network stands out, as on the
+/// Ports page.
+fn port_list(
+    title: &'static str,
+    empty: &'static str,
+    columns: &'static [PortColumn],
+    rows: Vec<Row>,
+    cx: &App,
+) -> AnyElement {
+    if rows.is_empty() {
+        return v_flex()
+            .gap_1()
+            .child(heading(title))
+            .child(div().text_color(cx.theme().muted_foreground).child(empty))
+            .into_any_element();
+    }
+    let header = columns
+        .iter()
+        .map(|column| (column.name(), Some(column.width()), column.summary()))
+        .collect();
+    let rows: Rc<[Row]> = rows.into();
+    let items = uniform_list(title, rows.len(), move |range, _, cx| {
+        range
+            .map(|index| {
+                let row = &rows[index];
+                h_flex()
+                    .id((title, index))
+                    .h(px(24.))
+                    .gap_4()
+                    .when(row.is_open_to_network(), |line| {
+                        line.bg(cx.theme().warning.opacity(0.12))
+                    })
+                    .children(columns.iter().map(|&column| {
+                        div()
+                            .flex_none()
+                            .w(px(column.width()))
+                            .child(row.cell_element(column, index, cx))
+                    }))
+            })
+            .collect()
+    });
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .gap_1()
+        .child(heading(title))
+        .child(list(header, items, cx))
+        .into_any_element()
 }

@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use chibechi_core::{ActionError, ActionTarget, ProcessAction, Unavailable};
 
 use crate::config::HELPER_IDENTIFIER;
+use crate::detail::Detail;
 use crate::libproc::Usage;
 use crate::protocol::{self, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request};
 use crate::requirement::{PeerRequirement, RequirementError};
@@ -109,7 +110,9 @@ impl Client {
                 .map(|usage| (usage.pid, usage.usage))
                 .collect()),
             Reply::Refused(error) => Err(ClientError::Protocol(error)),
-            Reply::Action(_) => Err(ClientError::Protocol(ProtocolError::WrongReply)),
+            Reply::Action(_) | Reply::Detail(_) => {
+                Err(ClientError::Protocol(ProtocolError::WrongReply))
+            }
         }
     }
 
@@ -130,7 +133,9 @@ impl Client {
         match self.ask(&request) {
             Ok(Reply::Action(result)) => result,
             Ok(Reply::Refused(error)) => Err(ActionError::Helper(error.to_string())),
-            Ok(Reply::Usage(_)) => Err(ActionError::Helper(ProtocolError::WrongReply.to_string())),
+            Ok(Reply::Usage(_) | Reply::Detail(_)) => {
+                Err(ActionError::Helper(ProtocolError::WrongReply.to_string()))
+            }
             Err(
                 ClientError::Requirement(_)
                 | ClientError::Waiting
@@ -138,6 +143,24 @@ impl Client {
                 | ClientError::Closed,
             ) => Err(ActionError::NeedsHelper),
             Err(error) => Err(ActionError::Helper(error.to_string())),
+        }
+    }
+
+    /// The Process Detail of exactly the Process `pid` with `pid_version`,
+    /// as the Helper read it with root rights, or `None` when the PID names
+    /// another Process by now, or the Process runs another program. Nothing
+    /// of it is kept here: the environment can hold passwords and keys.
+    pub fn read_detail(
+        &mut self,
+        pid: u32,
+        pid_version: u32,
+    ) -> Result<Option<Detail>, ClientError> {
+        match self.ask(&Request::ReadDetail { pid, pid_version })? {
+            Reply::Detail(detail) => Ok(detail),
+            Reply::Refused(error) => Err(ClientError::Protocol(error)),
+            Reply::Usage(_) | Reply::Action(_) => {
+                Err(ClientError::Protocol(ProtocolError::WrongReply))
+            }
         }
     }
 

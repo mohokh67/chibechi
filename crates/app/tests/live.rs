@@ -1370,6 +1370,65 @@ fn process_detail_of_a_protected_process_shows_its_tree_and_needs_the_helper_for
     ] {
         assert_eq!(value, &Value::Unavailable(hidden.clone()));
     }
+    // macOS leaves other users' sockets out of the socket list.
+    assert_eq!(detail.network, Value::Unavailable(hidden));
+}
+
+#[test]
+fn process_detail_shows_the_listening_ports_and_connections_of_this_process() {
+    let loopback = TcpListener::bind("127.0.0.1:0").unwrap();
+    let wildcard = TcpListener::bind("0.0.0.0:0").unwrap();
+    let client = TcpStream::connect(loopback.local_addr().unwrap()).unwrap();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let own = std::process::id();
+    let find_own = |monitor: &Monitor<MacPlatform>| {
+        monitor
+            .processes()
+            .unwrap()
+            .iter()
+            .find(|process| process.pid == own)
+            .unwrap()
+            .clone()
+    };
+    // Until the network section shows, Samples skip the socket list.
+    monitor.take_sample();
+    let this_test = find_own(&monitor);
+    assert_eq!(
+        monitor.process_detail(&this_test).unwrap().network,
+        Value::Unavailable(Unavailable::NeedsEarlierSample)
+    );
+
+    ports_now(&mut monitor);
+    let this_test = find_own(&monitor);
+    let detail = monitor.process_detail(&this_test).unwrap();
+
+    let Value::Available(network) = &detail.network else {
+        panic!("network: {:?}", detail.network);
+    };
+    let port = find_port(network, "TCP", loopback.local_addr().unwrap().port());
+    assert_eq!(port.exposure, Exposure::ThisMacOnly);
+    let port = find_port(network, "TCP", wildcard.local_addr().unwrap().port());
+    assert_eq!(port.exposure, Exposure::OpenToNetwork);
+    assert!(
+        network
+            .connections
+            .iter()
+            .any(|connection| connection.local_port == client.local_addr().unwrap().port())
+    );
+    // Only this test's own sockets, of all the Mac's.
+    for owner in network
+        .listening_ports
+        .iter()
+        .map(|port| &port.owner)
+        .chain(
+            network
+                .connections
+                .iter()
+                .map(|connection| &connection.owner),
+        )
+    {
+        assert_eq!(owner.pid, own);
+    }
 }
 
 #[test]

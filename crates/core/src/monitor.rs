@@ -315,10 +315,11 @@ impl<P: Platform> Monitor<P> {
     }
 
     /// Whether the next Samples read the socket list for [`Monitor::ports`].
-    /// The UI turns it on only while it shows Ports, because reading the
-    /// list costs CPU time. Turning it off forgets the list, launchd's
-    /// service definitions and host names at once, so Ports never shows
-    /// anything from before the user came back.
+    /// The UI turns it on only while it shows Ports or the network part of
+    /// Process Detail, because reading the list costs CPU time. Turning it
+    /// off forgets the list, launchd's service definitions and host names
+    /// at once, so Ports never shows anything from before the user came
+    /// back.
     pub fn watch_ports(&mut self, watch: bool) {
         self.platform.watch_sockets(watch);
         self.watching_ports = watch;
@@ -345,9 +346,10 @@ impl<P: Platform> Monitor<P> {
 
     /// The Process Detail of `process`, which the user opened: the Process as
     /// the newest Sample saw it, the Processes that lead to it and that it
-    /// started, and what the Platform reads about it now. The Platform reads
-    /// it again on every call, so call it only while its Process Detail
-    /// shows, once per Sample.
+    /// started, its Listening Ports and Connections in the newest Sample, and
+    /// what the Platform reads about it now. The Platform reads it again on
+    /// every call, so call it only while its Process Detail shows, once per
+    /// Sample.
     ///
     /// `None`, with nothing read, when the newest Sample has no Process with
     /// its PID and PID version: it has ended or runs another program, and the
@@ -360,7 +362,7 @@ impl<P: Platform> Monitor<P> {
             .iter()
             .find(|running| running.is_same_process(process))?;
         let fields = self.platform.process_detail(ActionTarget::of(newest)?)?;
-        Some(ProcessDetail::new(processes, newest, fields))
+        Some(ProcessDetail::new(processes, newest, fields, self.ports()))
     }
 
     /// Runs the Process Action of `request`, because the user clicked it (and

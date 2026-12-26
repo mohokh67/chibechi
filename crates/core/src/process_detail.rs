@@ -6,8 +6,8 @@ use std::cmp::Ordering;
 use std::fmt;
 
 use crate::{
-    Process, ProcessColumn, ProcessSort, ProcessView, SortOrder, Subject, TableRow, Unavailable,
-    Value, process_table,
+    Ports, Process, ProcessColumn, ProcessSort, ProcessView, SortOrder, Subject, TableRow,
+    Unavailable, Value, process_table,
 };
 
 /// Everything ChiBeChi shows about one Process.
@@ -23,22 +23,40 @@ pub struct ProcessDetail {
     pub children: Vec<TableRow>,
     /// What the Platform read about it just now.
     pub fields: DetailFields,
+    /// The Listening Ports and Connections the Process holds in the newest
+    /// Sample, or why they are unavailable: the Samples read the socket list
+    /// only while Ports or this part of Process Detail shows
+    /// ([`Monitor::watch_ports`](crate::Monitor::watch_ports)), and the
+    /// Platform may not see the sockets of this Process
+    /// ([`DetailFields::sockets_hidden`]).
+    pub network: Value<Ports>,
 }
 
 impl ProcessDetail {
     /// The detail of `process`, one of `processes` (the newest Sample), with
-    /// the `fields` the Platform read for it. Its threads are put busiest
-    /// first.
-    pub(crate) fn new(processes: &[Process], process: &Process, mut fields: DetailFields) -> Self {
+    /// the `fields` the Platform read for it and the `ports` of the newest
+    /// Sample. Its threads are put busiest first.
+    pub(crate) fn new(
+        processes: &[Process],
+        process: &Process,
+        mut fields: DetailFields,
+        ports: Result<Ports, Unavailable>,
+    ) -> Self {
         if let Value::Available(threads) = &mut fields.threads {
             threads.sort_by(Thread::busiest_first);
         }
         let (ancestors, children) = family(processes, process);
+        let network = match (&fields.sockets_hidden, ports) {
+            (Some(reason), _) => Value::Unavailable(reason.clone()),
+            (None, Err(reason)) => Value::Unavailable(reason),
+            (None, Ok(ports)) => Value::Available(ports.held_by(process)),
+        };
         Self {
             process: process.clone(),
             ancestors,
             children,
             fields,
+            network,
         }
     }
 }
@@ -66,11 +84,17 @@ pub struct DetailFields {
     pub page_faults: Value<f64>,
     /// How many context switches the Process had since it started.
     pub context_switches: Value<f64>,
+    /// Why the socket list of the Samples leaves out the sockets of this
+    /// Process, or `None` when it holds them. macOS gives a normal app only
+    /// the sockets of its own user's Processes (ADR 0006), so for a
+    /// Protected Process it is [`Unavailable::NeedsHelper`].
+    pub sockets_hidden: Option<Unavailable>,
 }
 
 impl DetailFields {
     /// Whether macOS hides any of the fields from ChiBeChi until the Helper
-    /// is installed.
+    /// is installed. The sockets are left out: the Helper does not read the
+    /// socket list yet.
     pub fn needs_helper(&self) -> bool {
         [
             reason(&self.command_line),

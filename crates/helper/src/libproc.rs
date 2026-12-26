@@ -5,7 +5,7 @@
 //! `proc_signal_with_audittoken` fail with EPERM unless the caller is root,
 //! which ChiBeChi reports as "needs the Helper" (ADR 0002).
 
-use std::ffi::c_int;
+use std::ffi::{c_char, c_int};
 use std::io;
 use std::mem::{self, size_of};
 
@@ -55,6 +55,13 @@ pub fn short_info(pid: u32) -> Option<libc::proc_bsdshortinfo> {
     pid_info(pid, libc::PROC_PIDT_SHORTBSDINFO, &mut info)
         .ok()
         .map(|()| info)
+}
+
+/// Whether the Process `pid` runs as the same user as this program.
+pub fn is_own(pid: u32) -> bool {
+    // SAFETY: no preconditions.
+    let user = unsafe { libc::geteuid() };
+    short_info(pid).is_some_and(|info| info.pbsi_uid == user)
 }
 
 /// `PROC_PIDUNIQIDENTIFIERINFO` and its `struct proc_uniqidentifierinfo`,
@@ -154,6 +161,16 @@ fn number(signal: Signal) -> c_int {
         Signal::SIGUSR1 => libc::SIGUSR1,
         Signal::SIGUSR2 => libc::SIGUSR2,
     }
+}
+
+/// The text of a fixed-size C string, which may lack its closing NUL.
+pub fn c_string(chars: &[c_char]) -> String {
+    let bytes: Vec<u8> = chars
+        .iter()
+        .take_while(|&&char| char != 0)
+        .map(|&char| char as u8)
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn thread_count(pid: u32) -> Value<f64> {

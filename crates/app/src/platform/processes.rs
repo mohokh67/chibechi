@@ -29,8 +29,8 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable, Value};
 use chibechi_helper::Client;
-pub(super) use chibechi_helper::libproc::pid_version;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
+pub(super) use chibechi_helper::libproc::{c_string, pid_version};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
 
@@ -689,16 +689,6 @@ fn look_up_user(uid: libc::uid_t) -> String {
     unsafe { std::ffi::CStr::from_ptr(entry.pw_name) }
         .to_string_lossy()
         .into_owned()
-}
-
-/// The text of a fixed-size C string, which may lack its closing NUL.
-pub(super) fn c_string(chars: &[c_char]) -> String {
-    let bytes: Vec<u8> = chars
-        .iter()
-        .take_while(|&&char| char != 0)
-        .map(|&char| char as u8)
-        .collect();
-    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 #[cfg(test)]

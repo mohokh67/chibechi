@@ -5,14 +5,16 @@ use std::process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chibechi_core::{ActionError, ActionTarget, ProcessAction};
+use chibechi_core::{ActionError, ActionTarget, ProcessAction, Value};
 
 use crate::admin;
 use crate::config::HELPER_IDENTIFIER;
-use crate::libproc;
-use crate::protocol::{self, ProcessUsage, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request};
+use crate::protocol::{
+    self, MAX_REPLY_BYTES, ProcessUsage, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request,
+};
 use crate::requirement::PeerRequirement;
 use crate::xpc::{self, Connection, ConnectionRef, ErrorKind, Event};
+use crate::{detail, libproc};
 
 /// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service.
 /// Exits when the last caller leaves, so the Helper runs only while ChiBeChi
@@ -90,7 +92,7 @@ fn accept(
 /// requirement sent, running as the user `caller_uid`. The request is still
 /// checked ([`protocol::decode_request`]): data reads only on valid PIDs, and
 /// one of the five Process Actions, never on a Critical Process, and only
-/// for an admin.
+/// for an admin. A reply larger than the app reads is refused instead.
 pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
@@ -106,9 +108,43 @@ pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
             pid_version,
             action,
         }) => run_action(ActionTarget { pid, pid_version }, action, caller_uid),
+        Ok(Request::ReadDetail { pid, pid_version }) => read_detail(pid, pid_version, caller_uid),
         Err(error) => Reply::Refused(error),
     };
-    protocol::encode_reply(&reply)
+    let bytes = protocol::encode_reply(&reply);
+    if bytes.len() > MAX_REPLY_BYTES {
+        return protocol::encode_reply(&Reply::Refused(ProtocolError::TooLarge {
+            bytes: bytes.len(),
+            limit: MAX_REPLY_BYTES,
+        }));
+    }
+    bytes
+}
+
+/// The Process Detail of exactly the Process `pid` with `pid_version`, for
+/// a caller running as the user `caller`. The PID version is checked before
+/// and after the reads: if the PID went to another Process, or the Process
+/// ran another program, in between, nothing read is sent.
+fn read_detail(pid: u32, pid_version: u32, caller: libc::uid_t) -> Reply {
+    let is_target = || libproc::pid_version(pid) == Value::Available(pid_version);
+    let Some(info) = libproc::short_info(pid).filter(|_| is_target()) else {
+        return Reply::Detail(None);
+    };
+    if !may_read_detail(caller, info.pbsi_uid) {
+        return Reply::Refused(ProtocolError::NotYourProcess { pid });
+    }
+    let detail = detail::read_detail(pid);
+    Reply::Detail(is_target().then_some(detail))
+}
+
+/// Whether the Helper gives a caller running as the user `caller` the
+/// Process Detail of a Process of the user `owner`: of the caller's own
+/// Processes, and of every Process to root and to admins, who could read it
+/// with `sudo` anyway. Any user of this Mac can run ChiBeChi, and the
+/// environment of another user's Process can hold that user's passwords and
+/// keys.
+pub fn may_read_detail(caller: libc::uid_t, owner: libc::uid_t) -> bool {
+    caller == owner || admin::is_admin(caller)
 }
 
 /// Runs `action` on exactly the Process `target`, with the Helper's root
