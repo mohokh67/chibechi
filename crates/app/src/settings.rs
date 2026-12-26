@@ -39,6 +39,12 @@ pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     }
 }
 
+/// Calls `on_change` after each change to the Settings, for as long as
+/// ChiBeChi runs.
+pub fn observe_app(cx: &mut App, on_change: impl FnMut(&mut App) + 'static) {
+    cx.observe_global::<CurrentSettings>(on_change).detach();
+}
+
 /// Calls `on_change` after each change to the Settings.
 pub fn observe<V: 'static>(
     cx: &mut Context<V>,

@@ -1,7 +1,7 @@
 //! The messages between the app and the Helper, and the checks each side
 //! makes on what it receives.
 //!
-//! A message is JSON, `{"version": 1, "body": ...}`, carried as one XPC data
+//! A message is JSON, `{"version": 2, "body": ...}`, carried as one XPC data
 //! value. Each side reads only messages of [`VERSION`] and up to a size limit,
 //! and refuses any field it does not know.
 
@@ -9,10 +9,11 @@ use std::collections::HashSet;
 use std::ffi::CStr;
 use std::fmt;
 
-use chibechi_core::Unavailable;
+use chibechi_core::{ActionError, ProcessAction, Unavailable, is_critical_pid};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::detail::Detail;
 use crate::libproc::Usage;
 
 /// The key of the request data in an XPC message.
@@ -22,7 +23,10 @@ pub(crate) const REPLY_KEY: &CStr = c"reply";
 
 /// The version of the messages. The app and the Helper ship in one bundle, so
 /// they always match unless an old Helper still runs after an update.
-pub const VERSION: u32 = 1;
+///
+/// The core's `ProcessAction` and `ActionError` are part of the messages, so
+/// a change to either changes them too.
+pub const VERSION: u32 = 3;
 
 /// The highest PID macOS gives a Process (`PID_MAX` in the kernel).
 pub const MAX_PID: u32 = 99_999;
@@ -35,19 +39,30 @@ pub const MAX_PIDS: usize = 16_384;
 pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 
 /// The largest reply the app reads, in bytes: enough for the usage of
-/// [`MAX_PIDS`] Processes.
+/// [`MAX_PIDS`] Processes. The Helper refuses to send a larger one.
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
 /// What the app asks the Helper to do.
 ///
-/// The Helper has exactly two jobs (ADR 0002): reading Protected Process data,
-/// which is this enum today, and Process Actions on Protected Processes, which
-/// will be a variant of its own. It does nothing else.
+/// The Helper has exactly two jobs (ADR 0002): reading Protected Process data
+/// ([`Request::ReadUsage`] and [`Request::ReadDetail`]) and Process Actions on
+/// Protected Processes ([`Request::RunAction`]). It does nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
     /// Read the usage of these Processes, each named once.
     ReadUsage { pids: Vec<u32> },
+    /// Run one of the five Process Actions on exactly the Process with this
+    /// PID and PID version (ADR 0004). The Helper runs it only for an admin,
+    /// and never on a Critical Process.
+    RunAction {
+        pid: u32,
+        pid_version: u32,
+        action: ProcessAction,
+    },
+    /// Read the Process Detail of exactly the Process with this PID and PID
+    /// version, which the user opened.
+    ReadDetail { pid: u32, pid_version: u32 },
 }
 
 /// The Helper's answer to one [`Request`].
@@ -57,6 +72,13 @@ pub enum Reply {
     /// The usage of each Process of a [`Request::ReadUsage`], in the order
     /// the request named them.
     Usage(Vec<ProcessUsage>),
+    /// What came of a [`Request::RunAction`]: the signal was sent, or why
+    /// nothing was sent.
+    Action(Result<(), ActionError>),
+    /// The Process Detail of a [`Request::ReadDetail`], or `None` when the
+    /// PID names another Process by now, or the Process runs another
+    /// program.
+    Detail(Option<Detail>),
     /// The Helper did not run the request, because it broke a rule.
     Refused(ProtocolError),
 }
@@ -93,6 +115,22 @@ pub enum ProtocolError {
     },
     /// A reply that does not answer for exactly the Processes asked about.
     WrongProcesses,
+    /// A reply of another kind than the request, such as usage for a
+    /// Process Action.
+    WrongReply,
+    /// A Process Action on a Critical Process, which ChiBeChi never runs.
+    CriticalProcess {
+        pid: u32,
+    },
+    /// A Process Action asked by a user who is not an admin of this Mac.
+    NotAdmin {
+        uid: u32,
+    },
+    /// A caller that is not an admin asked for the Process Detail of
+    /// another user's Process.
+    NotYourProcess {
+        pid: u32,
+    },
 }
 
 impl fmt::Display for ProtocolError {
@@ -122,6 +160,20 @@ impl fmt::Display for ProtocolError {
             ProtocolError::WrongProcesses => {
                 f.write_str("the reply is not about the Processes asked about")
             }
+            ProtocolError::WrongReply => f.write_str("the reply does not answer the request"),
+            ProtocolError::CriticalProcess { pid } => write!(
+                f,
+                "PID {pid} is a Critical Process, which ChiBeChi never acts on"
+            ),
+            ProtocolError::NotAdmin { uid } => write!(
+                f,
+                "only an admin can act on Protected Processes, and user {uid} is not one"
+            ),
+            ProtocolError::NotYourProcess { pid } => write!(
+                f,
+                "only an admin may read the Process Detail of PID {pid}, \
+                 a Process of another user"
+            ),
         }
     }
 }
@@ -142,11 +194,16 @@ pub fn encode_request(request: &Request) -> Vec<u8> {
 }
 
 /// Reads a request the Helper received, and checks that it keeps every rule.
-/// It comes from another program, so nothing in it is trusted.
+/// It comes from another program, so nothing in it is trusted: a Process
+/// Action names a valid PID, and never a Critical Process, whatever the app
+/// checked before. Whether the caller may ask is checked apart, from the
+/// connection.
 pub fn decode_request(bytes: &[u8]) -> Result<Request, ProtocolError> {
     let request = decode(bytes, MAX_REQUEST_BYTES)?;
     match &request {
         Request::ReadUsage { pids } => check_pids(pids)?,
+        Request::RunAction { pid, .. } => check_action_target(*pid)?,
+        Request::ReadDetail { pid, .. } => check_pids(&[*pid])?,
     }
     Ok(request)
 }
@@ -161,7 +218,9 @@ pub fn encode_reply(reply: &Reply) -> Vec<u8> {
 pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolError> {
     let reply = decode(bytes, MAX_REPLY_BYTES)?;
     match (request, &reply) {
-        (_, Reply::Refused(_)) => {}
+        (_, Reply::Refused(_))
+        | (Request::RunAction { .. }, Reply::Action(_))
+        | (Request::ReadDetail { .. }, Reply::Detail(_)) => {}
         (Request::ReadUsage { pids }, Reply::Usage(usages)) => {
             if !usages
                 .iter()
@@ -171,8 +230,19 @@ pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolEr
                 return Err(ProtocolError::WrongProcesses);
             }
         }
+        _ => return Err(ProtocolError::WrongReply),
     }
     Ok(reply)
+}
+
+fn check_action_target(pid: u32) -> Result<(), ProtocolError> {
+    if pid > MAX_PID {
+        return Err(ProtocolError::PidOutOfRange { pid });
+    }
+    if is_critical_pid(pid) {
+        return Err(ProtocolError::CriticalProcess { pid });
+    }
+    Ok(())
 }
 
 fn check_pids(pids: &[u32]) -> Result<(), ProtocolError> {

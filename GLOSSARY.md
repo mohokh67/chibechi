@@ -100,8 +100,20 @@ _Avoid_: Analysis, report, health check
 One detected cause of slowness, with its evidence, a plain-words explanation and a suggested next step.
 _Avoid_: Issue, alert, warning, insight
 
+**Background job**:
+Work macOS does by itself from time to time, such as Spotlight indexing or a Time Machine backup. It slows the Mac only until it is done. ChiBeChi knows one only by its programs on the system volume.
+_Avoid_: Daemon, system task, maintenance
+
+**Thermal state**:
+What macOS says about the Mac's heat: nominal, fair, serious or critical. At serious and critical, macOS slows the chip down to make less heat. It is not a temperature.
+_Avoid_: Temperature, throttling level
+
 ## Hardware
 
 **Sensor**:
 A hardware reading on the Mac: a temperature, a fan speed, or the power draw of one component.
 _Avoid_: Probe, gauge
+
+**Network Interface**:
+One way the Mac connects to a network, such as Wi-Fi, Ethernet or a VPN. ChiBeChi shows the ones that are connected, by the name System Settings gives them.
+_Avoid_: Adapter, NIC, link

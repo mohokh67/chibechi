@@ -1,38 +1,339 @@
 //! The Platform: the only boundary between the core and macOS.
 
-use crate::Sample;
+use std::collections::HashMap;
+use std::net::IpAddr;
 
-/// The only way the core reaches macOS.
+use crate::{
+    ActionError, ActionTarget, DetailFields, LaunchdDefinitions, ProcessAction, Sample,
+    Unavailable, Value,
+};
+
+/// The only way the core reaches macOS. It takes Samples (and reads the
+/// Process Detail of the one Process the user opened), runs Process Actions
+/// and asks for Location permission.
 ///
 /// The app wires in the real Platform. Tests use [`FakePlatform`], which
 /// replays recorded Samples.
 pub trait Platform {
     /// Takes one Sample of every metric at this moment.
     fn sample(&mut self) -> Sample;
+
+    /// Reads what Process Detail shows of exactly the Process `target` that
+    /// no Sample holds: its command line, environment, threads, open files,
+    /// memory breakdown and counters. Returns `None`, with nothing read, when
+    /// its PID belongs to another Process by now, or the Process runs another
+    /// program.
+    fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields>;
+
+    /// Runs `action` on exactly the Process `target`. When its PID belongs
+    /// to another Process by now, or the Process runs another program, it
+    /// sends nothing and returns [`ActionError::Ended`].
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError>;
+
+    /// Runs `action` on exactly the Protected Process `target` through the
+    /// Helper, which has admin rights. Returns [`ActionError::NeedsHelper`]
+    /// when no Helper answers, and [`ActionError::Ended`] in the same cases
+    /// as [`run_action`](Platform::run_action). The core calls it only after
+    /// the user confirmed the action.
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError>;
+
+    /// Asks the App whose own Process is `target` to quit, the way Cmd-Q
+    /// does, so it can ask to save work and end its helpers. Returns
+    /// [`ActionError::Ended`] in the same cases as
+    /// [`run_action`](Platform::run_action).
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError>;
+
+    /// Whether the next Samples read Wi-Fi details. Reading them costs CPU
+    /// time, so the UI asks for them only while it shows the Network page.
+    /// A Platform that does not need to save that time ignores this.
+    fn watch_wifi(&mut self, _watch: bool) {}
+
+    /// Asks macOS for Location permission, which the Wi-Fi network name
+    /// needs. macOS shows its dialog if the user was never asked. The core
+    /// calls it only after the user opens the network-name section.
+    fn request_location_permission(&mut self);
+
+    /// Whether the next Samples read the socket list. Reading it costs CPU
+    /// time, so the UI asks for it only while it shows Ports. A Platform
+    /// that does not need to save that time ignores this.
+    fn watch_sockets(&mut self, _watch: bool) {}
+
+    /// Starts to read launchd's service definitions offline. Reading every
+    /// definition takes time, so the Monitor asks only when launchd holds a
+    /// Listening Port it did not hold before, never on every Sample. A
+    /// Platform that must read files reads in the background and gives the
+    /// result in a later [`Platform::new_launchd_definitions`].
+    fn read_launchd_definitions(&mut self) {}
+
+    /// The definitions of the newest read once it has ended, and only once.
+    /// A newer read replaces an older one that has not ended. A read that
+    /// failed gives definitions that are not complete.
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        None
+    }
+
+    /// Whether the user allows host-name lookups (reverse DNS) for remote
+    /// addresses. It is off until the Monitor turns it on. Turned off, the
+    /// Platform sends no more DNS queries and forgets the names it found.
+    fn look_up_host_names(&mut self, _on: bool) {}
+
+    /// The host name of `address`, when the Platform has found it by now.
+    /// It never waits for the network: a Platform that must ask asks in the
+    /// background and gives the name in a later call. The Monitor calls it
+    /// only while host-name lookup is on.
+    fn host_name(&mut self, _address: IpAddr) -> Option<String> {
+        None
+    }
 }
 
-/// A Platform that replays recorded Samples in order.
+/// A Platform that replays recorded Samples in order, and records every
+/// Process Action it runs and every time it is asked for Location
+/// permission.
 pub struct FakePlatform {
     samples: std::vec::IntoIter<Sample>,
+    /// The Processes of the newest replayed Sample: the only ones a Process
+    /// Action can reach.
+    running: Vec<ActionTarget>,
+    /// Whether a Helper answers: the Helper read every Protected Process of
+    /// the newest replayed Sample.
+    helper: bool,
+    ran: Vec<(ActionTarget, ProcessAction)>,
+    ran_through_helper: Vec<(ActionTarget, ProcessAction)>,
+    quit_apps: Vec<ActionTarget>,
+    /// Whether replayed Samples keep their Wi-Fi details: only while they
+    /// are watched, as the real Platform reads them only then.
+    watching_wifi: bool,
+    location_requests: usize,
+    /// The Process Detail fields to give for each Process. Sample files
+    /// never hold them, because the environment can hold passwords and keys.
+    details: Vec<(ActionTarget, DetailFields)>,
+    detail_reads: Vec<ActionTarget>,
+    launchd_definitions: LaunchdDefinitions,
+    launchd_definition_reads: usize,
+    /// The definitions of the newest read, until the Monitor takes them.
+    read_definitions: Option<LaunchdDefinitions>,
+    /// How many more times the Monitor asks before the newest read ends.
+    read_polls_left: usize,
+    /// How many times the Monitor asks before a new read ends.
+    read_polls: usize,
+    host_names: HashMap<IpAddr, String>,
+    host_name_lookups: Vec<IpAddr>,
 }
 
 impl FakePlatform {
     pub fn new(samples: Vec<Sample>) -> Self {
         Self {
             samples: samples.into_iter(),
+            running: Vec::new(),
+            helper: false,
+            ran: Vec::new(),
+            ran_through_helper: Vec::new(),
+            quit_apps: Vec::new(),
+            watching_wifi: false,
+            location_requests: 0,
+            details: Vec::new(),
+            detail_reads: Vec::new(),
+            launchd_definitions: LaunchdDefinitions::default(),
+            launchd_definition_reads: 0,
+            read_definitions: None,
+            read_polls_left: 0,
+            read_polls: 0,
+            host_names: HashMap::new(),
+            host_name_lookups: Vec::new(),
         }
+    }
+
+    /// Gives `fields` as the Process Detail of the Process `target`, while
+    /// it is in the newest replayed Sample. A Process with no fields given
+    /// has every field [`Unavailable::NotRecorded`](crate::Unavailable).
+    pub fn with_detail(mut self, target: ActionTarget, fields: DetailFields) -> Self {
+        self.details.push((target, fields));
+        self
+    }
+
+    /// Every Process this Platform read the Process Detail of, oldest first.
+    pub fn detail_reads(&self) -> &[ActionTarget] {
+        &self.detail_reads
+    }
+
+    /// This Platform with `definitions` as what a read of launchd's service
+    /// definitions finds.
+    pub fn with_launchd_definitions(self, definitions: LaunchdDefinitions) -> Self {
+        Self {
+            launchd_definitions: definitions,
+            ..self
+        }
+    }
+
+    /// This Platform with each read of launchd's service definitions ending
+    /// only after the Monitor asked for its result `polls` times, as a read
+    /// in the background does.
+    pub fn with_slow_launchd_reads(self, polls: usize) -> Self {
+        Self {
+            read_polls: polls,
+            ..self
+        }
+    }
+
+    /// This Platform with `host_names` as the answers to host-name lookups.
+    pub fn with_host_names(self, host_names: HashMap<IpAddr, String>) -> Self {
+        Self { host_names, ..self }
+    }
+
+    /// How many times the Monitor asked to read launchd's service
+    /// definitions.
+    pub fn launchd_definition_reads(&self) -> usize {
+        self.launchd_definition_reads
+    }
+
+    /// Every address the Monitor asked the host name of, oldest first: each
+    /// one would be a DNS query on the real Platform.
+    pub fn host_name_lookups(&self) -> &[IpAddr] {
+        &self.host_name_lookups
+    }
+
+    /// Every Process Action this Platform ran, oldest first. An App asked
+    /// to quit is in [`FakePlatform::quit_apps`] instead, and an action
+    /// through the Helper in [`FakePlatform::helper_actions`].
+    pub fn ran_actions(&self) -> &[(ActionTarget, ProcessAction)] {
+        &self.ran
+    }
+
+    /// Every Process Action this Platform ran on a Protected Process through
+    /// the Helper, oldest first.
+    pub fn helper_actions(&self) -> &[(ActionTarget, ProcessAction)] {
+        &self.ran_through_helper
+    }
+
+    /// The own Process of every App this Platform asked to quit the way
+    /// Cmd-Q does, oldest first.
+    pub fn quit_apps(&self) -> &[ActionTarget] {
+        &self.quit_apps
+    }
+
+    /// How many times this Platform was asked for Location permission.
+    pub fn location_requests(&self) -> usize {
+        self.location_requests
     }
 }
 
 impl Platform for FakePlatform {
-    /// Returns the next recorded Sample.
+    /// Returns the next recorded Sample, without its Wi-Fi details while
+    /// they are not watched.
     ///
     /// # Panics
     ///
     /// Panics when every recorded Sample has been replayed.
     fn sample(&mut self) -> Sample {
-        self.samples
+        let mut sample = self
+            .samples
             .next()
-            .expect("the FakePlatform has replayed every recorded Sample")
+            .expect("the FakePlatform has replayed every recorded Sample");
+        if !self.watching_wifi {
+            sample.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        (self.running, self.helper) = match &sample.processes {
+            Value::Available(processes) => (
+                processes.iter().filter_map(ActionTarget::of).collect(),
+                !processes
+                    .iter()
+                    .any(|process| process.is_protected() && process.needs_helper()),
+            ),
+            Value::Unavailable(_) => (Vec::new(), false),
+        };
+        sample
+    }
+
+    /// Gives the fields of `target` when it is in the newest replayed Sample,
+    /// as the real Platform would, and records the read.
+    fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
+        if !self.running.contains(&target) {
+            return None;
+        }
+        self.detail_reads.push(target);
+        let fields = self
+            .details
+            .iter()
+            .find(|(given, _)| *given == target)
+            .map(|(_, fields)| fields.clone());
+        Some(fields.unwrap_or_default())
+    }
+
+    /// Runs `action` when `target` is in the newest replayed Sample, as the
+    /// real Platform would, and records it.
+    fn run_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.ran.push((target, action));
+        Ok(())
+    }
+
+    /// Runs `action` through the Helper when the Helper read the newest
+    /// replayed Sample and `target` is in it, and records it.
+    fn run_protected_action(
+        &mut self,
+        target: ActionTarget,
+        action: ProcessAction,
+    ) -> Result<(), ActionError> {
+        if !self.helper {
+            return Err(ActionError::NeedsHelper);
+        }
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.ran_through_helper.push((target, action));
+        Ok(())
+    }
+
+    /// Asks the App to quit when `target` is in the newest replayed Sample,
+    /// and records it.
+    fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
+        if !self.running.contains(&target) {
+            return Err(ActionError::Ended);
+        }
+        self.quit_apps.push(target);
+        Ok(())
+    }
+
+    fn watch_wifi(&mut self, watch: bool) {
+        self.watching_wifi = watch;
+    }
+
+    fn request_location_permission(&mut self) {
+        self.location_requests += 1;
+    }
+
+    /// Records the read, which ends at once unless reads are slow.
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definition_reads += 1;
+        self.read_definitions = Some(self.launchd_definitions.clone());
+        self.read_polls_left = self.read_polls;
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        if self.read_definitions.is_some() && self.read_polls_left > 0 {
+            self.read_polls_left -= 1;
+            return None;
+        }
+        self.read_definitions.take()
+    }
+
+    /// Records the lookup, and answers at once from the names it was given.
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_name_lookups.push(address);
+        self.host_names.get(&address).cloned()
     }
 }

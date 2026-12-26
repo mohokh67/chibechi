@@ -1,6 +1,7 @@
 //! Settings through the core API: the update rates on offer, the version
-//! check switch, the answer to the onboarding screen and the settings file
-//! that keeps the user's choices between launches.
+//! check, open at login, record mode and host-name switches, each page's
+//! "Hide System Processes" toggle, the answer to the onboarding screen and
+//! the settings file that keeps the user's choices between launches.
 
 use std::time::Duration;
 
@@ -73,9 +74,115 @@ fn a_settings_file_without_the_version_check_reads_as_on() {
 }
 
 #[test]
+fn the_processes_page_shows_system_processes_by_default() {
+    assert!(!Settings::default().processes_page_hides_system_processes);
+}
+
+#[test]
+fn a_settings_file_from_before_the_hide_toggle_shows_system_processes() {
+    let settings = read_settings_file(
+        &br#"{"update_rate": "two_seconds", "check_for_new_versions": false}"#[..],
+    )
+    .unwrap();
+
+    assert!(!settings.processes_page_hides_system_processes);
+    assert!(!settings.check_for_new_versions);
+}
+
+#[test]
+fn hiding_system_processes_is_remembered_after_saving() {
+    let settings = Settings {
+        processes_page_hides_system_processes: true,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn the_ports_page_hides_system_processes_and_host_names_are_off_by_default() {
+    let settings = Settings::default();
+
+    assert!(settings.ports_page_hides_system_processes);
+    assert!(!settings.look_up_host_names);
+}
+
+#[test]
+fn a_settings_file_from_before_ports_hides_system_processes_and_looks_up_no_names() {
+    let settings = read_settings_file(
+        &br#"{"update_rate": "two_seconds", "processes_page_hides_system_processes": true}"#[..],
+    )
+    .unwrap();
+
+    assert!(settings.ports_page_hides_system_processes);
+    assert!(!settings.look_up_host_names);
+    assert!(settings.processes_page_hides_system_processes);
+}
+
+#[test]
+fn each_page_remembers_its_own_hide_toggle_and_host_names_stay_on_after_saving() {
+    let settings = Settings {
+        processes_page_hides_system_processes: true,
+        ports_page_hides_system_processes: false,
+        look_up_host_names: true,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
 fn a_version_check_turned_off_stays_off_after_saving() {
     let settings = Settings {
         check_for_new_versions: false,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn open_at_login_is_off_by_default_and_in_older_files() {
+    assert!(!Settings::default().open_at_login);
+    assert!(
+        !read_settings_file(&br#"{"update_rate": "two_seconds"}"#[..])
+            .unwrap()
+            .open_at_login
+    );
+}
+
+#[test]
+fn open_at_login_turned_on_stays_on_after_saving() {
+    let settings = Settings {
+        open_at_login: true,
+        ..Settings::default()
+    };
+    let mut file = Vec::new();
+    write_settings_file(&mut file, &settings).unwrap();
+
+    assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn record_mode_is_off_by_default_and_in_older_files() {
+    assert!(!Settings::default().record_samples);
+    assert!(
+        !read_settings_file(&br#"{"open_at_login": true}"#[..])
+            .unwrap()
+            .record_samples
+    );
+}
+
+#[test]
+fn record_mode_turned_on_stays_on_after_saving() {
+    let settings = Settings {
+        record_samples: true,
         ..Settings::default()
     };
     let mut file = Vec::new();

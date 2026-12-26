@@ -1,13 +1,15 @@
 name: CI
 
+# macOS runner minutes are expensive, so CI runs only when a PR is ready for
+# review (opened as ready, reopened, or moved out of draft), when a review
+# approves it, or by hand (`gh workflow run CI --ref <branch>`). Pushing commits
+# to a PR, a draft PR and a merge into main do not start it.
 on:
   pull_request:
-  push:
-    branches: [main]
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+    types: [opened, reopened, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -20,6 +22,17 @@ env:
 jobs:
   test:
     name: fmt, clippy and tests (Apple Silicon)
+    if: >-
+      github.event_name == 'workflow_dispatch'
+      || (github.event_name == 'pull_request' && !github.event.pull_request.draft)
+      || (github.event_name == 'pull_request_review' && github.event.review.state == 'approved')
+    # Job-level, not workflow-level: a workflow-level group takes in every run,
+    # even one whose job the `if` above skips (a draft, or a review that does
+    # not approve), and a newer run replaces a pending one. A skipped job never
+    # joins this group, so only a newer real run cancels an older one.
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.ref }}
+      cancel-in-progress: true
     # macos-26 is an arm64 (Apple Silicon) runner.
     runs-on: macos-26
     timeout-minutes: 60
@@ -35,6 +48,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
+      # scripts/ci-local.sh runs every one-line `run: cargo ...` step below on
+      # a local Mac, in order. Keep each check a one-line cargo step.
       - name: Format
         run: cargo fmt --all --check
 
@@ -42,5 +57,7 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
       # --include-ignored also runs the slow live tests, such as the CPU budget.
+      # --no-fail-fast runs every test program even after one fails, so one run
+      # shows every failure.
       - name: Tests
-        run: cargo test --workspace --locked -- --include-ignored
+        run: cargo test --workspace --locked --no-fail-fast -- --include-ignored

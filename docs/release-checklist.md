@@ -1,8 +1,17 @@
 # Release checklist
 
-Do these checks by hand on a signed build before each release. Automatic tests cannot do them: they need a Developer ID signature, an admin's approval in System Settings and a root launch daemon.
+Do these checks by hand on a signed build before each release. Automatic tests cannot do them: they need a Developer ID signature, an admin's approval in System Settings and a root launch daemon. Then push the tag (`docs/release.md`), and do section 8 on what the release workflow published.
 
 Use a Mac with an admin account. Write down the macOS version and the result of each step.
+
+## 0. Repository settings (once, before the first release)
+
+Do these in the GitHub web interface as the repository owner (`docs/release.md`, "One-time setup", step 4). Check them again if someone else gets write access to the repository.
+
+1. Settings > Environments has an environment named `release`, and `.github/workflows/release.yml` names it in its `release` job (`environment: release`).
+2. Under Deployment protection rules of `release`, Required reviewers is on, with you as a reviewer. Without it, anyone who can push a version tag gets a signed and notarized build of their commit.
+3. Under Deployment branches and tags of `release`, only the tag rule `v*.*.*` is listed.
+4. The six release secrets are environment secrets of `release` only. Settings > Secrets and variables > Actions lists none of them as a repository secret. `CHIBECHI_TEAM_ID` is a repository variable.
 
 ## 1. Build and sign
 
@@ -15,14 +24,17 @@ Use a Mac with an admin account. Write down the macOS version and the result of 
    scripts/bundle-app.sh --release
    ```
 
-3. Make sure that the script ends with "valid on disk" and "satisfies its Designated Requirement".
-4. Make sure that both parts have the Team ID: `codesign -dv target/release/ChiBeChi.app` and `codesign -dv target/release/ChiBeChi.app/Contents/MacOS/chibechi-helper` show `TeamIdentifier=<Team ID>`. The Helper shows `Identifier=io.github.mohokh67.chibechi.helper`.
-5. Copy the app to `/Applications` (`ditto target/release/ChiBeChi.app /Applications/ChiBeChi.app`) and open it from there.
+3. Make sure that the script ends with "valid on disk" and "satisfies its Designated Requirement". Signing gets a secure timestamp from Apple, so the Mac must be online.
+4. Make sure that both parts have the Team ID: `codesign -dvv target/release/ChiBeChi.app` and `codesign -dvv target/release/ChiBeChi.app/Contents/MacOS/chibechi-helper` show `TeamIdentifier=<Team ID>`, `flags=0x10000(runtime)` and a `Timestamp=` line. The Helper shows `Identifier=io.github.mohokh67.chibechi.helper`.
+5. Make sure that the app may ask for Location: `codesign -d --entitlements - target/release/ChiBeChi.app` shows `com.apple.security.personal-information.location`. The Helper has no entitlements.
+6. Copy the app to `/Applications` (`ditto target/release/ChiBeChi.app /Applications/ChiBeChi.app`) and open it from there.
 
 ## 2. Limited Mode (no Helper)
 
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory and Threads show "Unavailable". The tooltip says "Unavailable: needs the Helper". No value shows as 0.
 2. Your own Processes show all values.
+3. Start a Protected Process to test on: `sudo sleep 600 &`. Select its `sleep` row and click Suspend. ChiBeChi says "Suspend needs the Helper" and offers Install Helper. Click Not Now. `ps -o stat= -p <PID>` does not show `T`: nothing was sent.
+4. Select `launchd`. Every Process Action button is off, and its tooltip says that it is a Critical Process.
 
 ## 3. Install the Helper
 
@@ -36,6 +48,18 @@ Use a Mac with an admin account. Write down the macOS version and the result of 
 
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory and Threads show values, not "Unavailable".
 2. Sort by CPU. Protected Processes rank among your own Processes.
+
+## 4a. Process Actions with the Helper
+
+Act only on the `sleep` Process you started as root for this check (`sudo sleep 600 &`), never on a Process of macOS.
+
+1. Select its `sleep` row and click Suspend. A confirmation says that it runs as root, not as you. Click Suspend in it. No password prompt appears. The result line says "Done", the row is tagged Suspended, and `ps -o stat= -p <PID>` shows `T`.
+2. Click Resume and confirm. The tag goes away.
+3. Send Signal > SIGHUP and confirm. The Process ends (`ps -p <PID>` lists nothing). Start a new one with `sudo sleep 600 &`.
+4. Click Quit and confirm. The result goes from "Waiting" to "Done".
+5. Start one more, then click Force Kill. The confirmation says that the Process stops at once with no cleanup, and that it runs as root. Confirm. The result says "Done".
+6. Select `launchd`. Every Process Action button stays off, with the Helper installed too.
+7. Non-admin refusal: log in as a standard (not admin) user, open ChiBeChi from `/Applications` and do step 1 on a `sudo sleep 600 &` started by an admin. The result says that the Helper gave an error: only an admin can act on Protected Processes. The Process is not suspended.
 
 ## 5. The signature check
 
@@ -59,3 +83,15 @@ While ChiBeChi runs with the Helper:
 3. System Settings no longer lists ChiBeChi under Allow in the Background.
 4. On the Processes page, `launchd`, `mds` and `WindowServer` show "Unavailable" again, with "needs the Helper" in the tooltip.
 5. Do step 3 (Install) again, to make sure that the Helper installs again after an uninstall. Then uninstall it.
+
+## 8. After the release
+
+Do these when the release workflow is done. Use a Mac (or a new macOS user account or virtual machine) that never had ChiBeChi, so nothing from your own builds is trusted already.
+
+1. Download `ChiBeChi-<version>.dmg` from the GitHub Release with a web browser, so macOS marks it as downloaded.
+2. Open the disk image and drag ChiBeChi to Applications. Open ChiBeChi from Applications. macOS shows no warning about the developer or about malware. At most, it asks once whether to open an app downloaded from the internet.
+3. `spctl --assess --type execute --verbose=2 /Applications/ChiBeChi.app` says `accepted` and `source=Notarized Developer ID`. `xcrun stapler validate /Applications/ChiBeChi.app` says "The validate action worked!".
+4. Do section 3 (Install the Helper) on this copy, then section 7 (Uninstall the Helper).
+5. Remove the app. Then install it with Homebrew: `brew install --cask mohokh67/chibechi/chibechi`. It installs the new version and opens with no warning.
+6. In ChiBeChi's Settings, turn on "Open at login (hidden)". `~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist` exists. Quit ChiBeChi.
+7. `brew uninstall --cask chibechi` removes the app, and `~/Library/LaunchAgents/io.github.mohokh67.chibechi.plist` is gone. `~/Library/Application Support/ChiBeChi` is still there. `brew uninstall --zap --cask chibechi` (after installing again) moves that folder to the Trash too.
