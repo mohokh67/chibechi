@@ -8,12 +8,12 @@ use std::time::Duration;
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
 use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
-use crate::ports::{launchd_listening_sockets, remote_addresses};
+use crate::ports::{add_helper_sockets, launchd_listening_sockets, remote_addresses};
 use crate::wifi::WiFiState;
 use crate::{
-    ActionError, DataMode, History, HistoryError, LaunchdDefinitions, Platform, Ports, Process,
-    ProcessAction, ProcessDetail, Protocol, Sample, Socket, SocketId, Subject, Timestamp,
-    Unavailable, Value,
+    ActionError, DataMode, HelperSockets, History, HistoryError, LaunchdDefinitions, Platform,
+    Ports, Process, ProcessAction, ProcessDetail, Protocol, Sample, Socket, SocketId, Subject,
+    Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -125,11 +125,20 @@ pub struct Monitor<P> {
     processes: Value<Vec<Process>>,
     /// What the Diagnosis checks keep of the last 10 minutes of Samples.
     recent: Recent,
-    /// The socket list of the newest Sample. Ports data is live only, so
-    /// older Samples drop theirs.
+    /// The socket list of the newest Sample, with the sockets of Protected
+    /// Processes from the Helper's list when it answered. Ports data is
+    /// live only, so older Samples drop theirs.
     sockets: Value<Vec<Socket>>,
     /// Whether Samples read the socket list.
     watching_ports: bool,
+    /// Whether watched Samples also ask for the Helper's socket list, for
+    /// the sockets of Protected Processes.
+    watching_protected_ports: bool,
+    /// Why the socket list of the newest Sample leaves out the sockets of
+    /// Protected Processes, or `None` when it holds the Helper's.
+    protected_ports_hidden: Option<Unavailable>,
+    /// Whether the Helper cut its list of the newest Sample short.
+    ports_cut_short: bool,
     /// launchd's service definitions, as the newest read that ended found
     /// them.
     launchd_definitions: LaunchdDefinitions,
@@ -164,6 +173,9 @@ impl<P: Platform> Monitor<P> {
             recent: Recent::default(),
             sockets: Value::Unavailable(Unavailable::NeedsEarlierSample),
             watching_ports: false,
+            watching_protected_ports: false,
+            protected_ports_hidden: Some(Unavailable::NeedsEarlierSample),
+            ports_cut_short: false,
             launchd_definitions: LaunchdDefinitions::default(),
             reading_launchd_definitions: false,
             launchd_sockets: HashSet::new(),
@@ -200,6 +212,12 @@ impl<P: Platform> Monitor<P> {
         self.network_totals.add(&newest.network);
         self.wifi.take(&mut newest.network, &mut self.platform);
         self.sockets = std::mem::take(&mut newest.sockets);
+        let helper_sockets = if self.watching_ports && self.watching_protected_ports {
+            self.platform.helper_sockets()
+        } else {
+            Value::Unavailable(Unavailable::NeedsEarlierSample)
+        };
+        self.add_helper_sockets(helper_sockets);
         if self.watching_ports {
             self.follow_launchd_ports();
             self.find_host_names();
@@ -214,6 +232,24 @@ impl<P: Platform> Monitor<P> {
         {
             report.follow(processes, now);
         }
+    }
+
+    /// Adds the sockets of Protected Processes from the Helper's list to the
+    /// socket list of the newest Sample, or keeps why there are none.
+    fn add_helper_sockets(&mut self, helper_sockets: Value<HelperSockets>) {
+        (self.protected_ports_hidden, self.ports_cut_short) = match helper_sockets {
+            Value::Available(helper) => {
+                if let Value::Available(sockets) = &mut self.sockets {
+                    let processes = match &self.processes {
+                        Value::Available(processes) => processes.as_slice(),
+                        Value::Unavailable(_) => &[],
+                    };
+                    add_helper_sockets(sockets, helper.sockets, processes);
+                }
+                (None, helper.cut_short)
+            }
+            Value::Unavailable(reason) => (Some(reason), false),
+        };
     }
 
     /// Asks the Platform to read launchd's service definitions again when
@@ -303,18 +339,23 @@ impl<P: Platform> Monitor<P> {
     /// Process Action on an owner names it by PID and PID version, like one
     /// from the Process table. A Listening Port that launchd holds names the
     /// service it holds the port for, and a Connection the host name of its
-    /// remote address while host-name lookup is on.
+    /// remote address while host-name lookup is on. The ports of Protected
+    /// Processes come from the Helper while it answers, and the Ports say
+    /// why they are missing when it does not.
     pub fn ports(&self) -> Result<Ports, Unavailable> {
         match &self.sockets {
             Value::Available(sockets) => {
                 let processes = self.processes().unwrap_or_default();
-                Ok(Ports::of(
+                let mut ports = Ports::of(
                     sockets,
                     processes,
                     &self.launchd_definitions,
                     !self.reading_launchd_definitions,
                     &self.host_names,
-                ))
+                );
+                ports.protected_ports_hidden = self.protected_ports_hidden.clone();
+                ports.cut_short = self.ports_cut_short;
+                Ok(ports)
             }
             Value::Unavailable(reason) => Err(reason.clone()),
         }
@@ -336,6 +377,15 @@ impl<P: Platform> Monitor<P> {
             self.reading_launchd_definitions = false;
             self.host_names.clear();
         }
+    }
+
+    /// Whether watched Samples also ask the Platform for the Helper's socket
+    /// list, which adds the Listening Ports and Connections of Protected
+    /// Processes. The UI turns it on only while it shows Ports or the
+    /// network part of a Protected Process's Process Detail, because each
+    /// Sample then costs a request to the Helper.
+    pub fn watch_protected_ports(&mut self, watch: bool) {
+        self.watching_protected_ports = watch;
     }
 
     /// Whether Connections show the host names of their remote addresses

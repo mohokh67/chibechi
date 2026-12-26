@@ -264,7 +264,7 @@ impl Process {
     /// Whether this is a Protected Process. When the Sample does not say,
     /// the answer is no, so nothing goes through the Helper: macOS itself
     /// refuses an action on another user's Process.
-    pub(crate) fn is_protected(&self) -> bool {
+    pub fn is_protected(&self) -> bool {
         self.protected == Value::Available(true)
     }
 

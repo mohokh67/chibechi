@@ -86,6 +86,7 @@ fn socket(id: u64, protocol: Protocol, local: &str, remote: Option<&str>, owner:
         local: address(local),
         remote: remote.map(address),
         owner_pid: owner,
+        owner_pid_version: Some(owner + 10_000),
         bytes_in: Value::Available(0.0),
         bytes_out: Value::Available(0.0),
         opened_at: Value::Available(Timestamp::from(UNIX_EPOCH)),

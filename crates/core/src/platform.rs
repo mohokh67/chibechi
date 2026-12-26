@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use crate::{
-    ActionError, ActionTarget, DetailFields, LaunchdDefinitions, ProcessAction, Sample,
-    Unavailable, Value,
+    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, ProcessAction,
+    Sample, Unavailable, Value,
 };
 
 /// The only way the core reaches macOS. It takes Samples (and reads the
@@ -65,6 +65,15 @@ pub trait Platform {
     /// time, so the UI asks for it only while it shows Ports. A Platform
     /// that does not need to save that time ignores this.
     fn watch_sockets(&mut self, _watch: bool) {}
+
+    /// The Helper's socket list, read as root just now: every user's
+    /// sockets, which the Platform's own read leaves out. In Limited Mode,
+    /// or when the Helper refuses, it is [`Unavailable::NeedsHelper`]. The
+    /// Monitor asks right after a Sample, and only while the UI shows the
+    /// ports of Protected Processes.
+    fn helper_sockets(&mut self) -> Value<HelperSockets> {
+        Value::Unavailable(Unavailable::NeedsHelper)
+    }
 
     /// Starts to read launchd's service definitions offline. Reading every
     /// definition takes time, so the Monitor asks only when launchd holds a
@@ -126,6 +135,9 @@ pub struct FakePlatform {
     read_polls: usize,
     host_names: HashMap<IpAddr, String>,
     host_name_lookups: Vec<IpAddr>,
+    /// What the Helper gives for its socket list after each Sample.
+    helper_sockets: Value<HelperSockets>,
+    helper_socket_reads: usize,
 }
 
 impl FakePlatform {
@@ -148,6 +160,8 @@ impl FakePlatform {
             read_polls: 0,
             host_names: HashMap::new(),
             host_name_lookups: Vec::new(),
+            helper_sockets: Value::Unavailable(Unavailable::NeedsHelper),
+            helper_socket_reads: 0,
         }
     }
 
@@ -162,6 +176,22 @@ impl FakePlatform {
     /// Every Process this Platform read the Process Detail of, oldest first.
     pub fn detail_reads(&self) -> &[ActionTarget] {
         &self.detail_reads
+    }
+
+    /// This Platform with `sockets` as the Helper's socket list, or why the
+    /// Helper gives none. Without it, the Platform is in Limited Mode
+    /// ([`Unavailable::NeedsHelper`]).
+    pub fn with_helper_sockets(self, sockets: Value<HelperSockets>) -> Self {
+        Self {
+            helper_sockets: sockets,
+            ..self
+        }
+    }
+
+    /// How many times the Monitor asked for the Helper's socket list: each
+    /// one would be a request to the Helper on the real Platform.
+    pub fn helper_socket_reads(&self) -> usize {
+        self.helper_socket_reads
     }
 
     /// This Platform with `definitions` as what a read of launchd's service
@@ -314,6 +344,12 @@ impl Platform for FakePlatform {
 
     fn request_location_permission(&mut self) {
         self.location_requests += 1;
+    }
+
+    /// Records the read, and gives the list it was given.
+    fn helper_sockets(&mut self) -> Value<HelperSockets> {
+        self.helper_socket_reads += 1;
+        self.helper_sockets.clone()
     }
 
     /// Records the read, which ends at once unless reads are slow.

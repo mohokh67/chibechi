@@ -1,5 +1,6 @@
 //! The app's side of the XPC connection: asks the installed Helper for
-//! Protected Process data, and to run Process Actions on Protected Processes.
+//! Protected Process data (usage, Process Detail and the socket list), and
+//! to run Process Actions on Protected Processes.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -11,7 +12,7 @@ use chibechi_core::{ActionError, ActionTarget, ProcessAction, Unavailable};
 use crate::config::HELPER_IDENTIFIER;
 use crate::detail::Detail;
 use crate::libproc::Usage;
-use crate::protocol::{self, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request};
+use crate::protocol::{self, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request, SocketList};
 use crate::requirement::{PeerRequirement, RequirementError};
 use crate::xpc::{Connection, Dictionary, ErrorKind, Event};
 
@@ -110,9 +111,21 @@ impl Client {
                 .map(|usage| (usage.pid, usage.usage))
                 .collect()),
             Reply::Refused(error) => Err(ClientError::Protocol(error)),
-            Reply::Action(_) | Reply::Detail(_) => {
+            Reply::Action(_) | Reply::Detail(_) | Reply::Sockets(_) => {
                 Err(ClientError::Protocol(ProtocolError::WrongReply))
             }
+        }
+    }
+
+    /// The socket list of every user, as the Helper read it with root
+    /// rights, or why macOS did not give it even to root; else why the
+    /// Helper gave no answer. A caller that is not an admin gets
+    /// [`ProtocolError::NotYourSockets`].
+    pub fn read_sockets(&mut self) -> Result<Result<SocketList, Unavailable>, ClientError> {
+        match self.ask(&Request::ReadSockets {})? {
+            Reply::Sockets(list) => Ok(list),
+            Reply::Refused(error) => Err(ClientError::Protocol(error)),
+            _ => Err(ClientError::Protocol(ProtocolError::WrongReply)),
         }
     }
 
@@ -133,7 +146,7 @@ impl Client {
         match self.ask(&request) {
             Ok(Reply::Action(result)) => result,
             Ok(Reply::Refused(error)) => Err(ActionError::Helper(error.to_string())),
-            Ok(Reply::Usage(_) | Reply::Detail(_)) => {
+            Ok(Reply::Usage(_) | Reply::Detail(_) | Reply::Sockets(_)) => {
                 Err(ActionError::Helper(ProtocolError::WrongReply.to_string()))
             }
             Err(
@@ -158,7 +171,7 @@ impl Client {
         match self.ask(&Request::ReadDetail { pid, pid_version })? {
             Reply::Detail(detail) => Ok(detail),
             Reply::Refused(error) => Err(ClientError::Protocol(error)),
-            Reply::Usage(_) | Reply::Action(_) => {
+            Reply::Usage(_) | Reply::Action(_) | Reply::Sockets(_) => {
                 Err(ClientError::Protocol(ProtocolError::WrongReply))
             }
         }

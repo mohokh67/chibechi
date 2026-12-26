@@ -60,8 +60,8 @@ pub use network::{
 pub use overview::{SavedOverview, Tile, TileValue};
 pub use platform::{FakePlatform, Platform};
 pub use ports::{
-    Connection, Exposure, HiddenPorts, ListeningPort, Owner, PortRows, Ports, Protocol, Socket,
-    SocketId, TcpState,
+    Connection, Exposure, HelperSockets, HiddenPorts, ListeningPort, Owner, PortList, PortRows,
+    Ports, Protocol, Socket, SocketId, TcpState, port_list,
 };
 pub use process::{
     ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses, process_rows, top_processes,

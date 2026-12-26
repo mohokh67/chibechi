@@ -4,8 +4,8 @@
 //! Actions for the selected App or Process.
 
 use chibechi_core::{
-    ActionReport, DataMode, Process, ProcessColumn, ProcessSort, ProcessView, SortOrder, Subject, TableRow,
-    Unavailable, Value, process_rows, process_table, without_system_processes,
+    ActionReport, DataMode, Process, ProcessColumn, ProcessSort, ProcessView, SortOrder, Subject,
+    TableRow, Unavailable, Value, process_rows, process_table, without_system_processes,
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,

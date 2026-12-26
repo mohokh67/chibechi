@@ -6,19 +6,32 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, DataMode, FakePlatform, Monitor, Process, Sample, Timestamp, Unavailable, Value,
+    Cpu, DataMode, FakePlatform, Monitor, Process, ProgramVolume, Sample, Timestamp, Unavailable,
+    Value,
 };
 
 /// A Process of the current user, which macOS shows in full.
 fn own_process() -> Process {
     Process {
         pid: 812,
+        pid_version: Value::Available(10_812),
         name: "Safari".into(),
         user: "alice".into(),
+        protected: Value::Available(false),
+        volume: Value::Available(ProgramVolume::System),
         path: Value::Available("/Applications/Safari.app/Contents/MacOS/Safari".into()),
+        suspended: Value::Available(false),
+        parent_pid: Value::Available(1),
+        responsible_pid: Value::Available(812),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: Value::Available(12.5),
         memory_bytes: Value::Available(450_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: Value::Available(14.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -34,12 +47,24 @@ fn launchd(helper_answers: bool) -> Process {
     };
     Process {
         pid: 1,
+        pid_version: Value::Available(10_001),
         name: "launchd".into(),
         user: "root".into(),
+        protected: Value::Available(true),
+        volume: Value::Available(ProgramVolume::System),
         path: Value::Available("/sbin/launchd".into()),
+        suspended: Value::Available(false),
+        parent_pid: Value::Available(0),
+        responsible_pid: Value::Available(1),
+        started_at: Value::Available(Timestamp::from(UNIX_EPOCH)),
         cpu_percent: value(0.3),
         memory_bytes: value(30_000_000.0),
+        gpu_percent: Value::Available(0.0),
+        disk_read_bytes_per_second: Value::Available(0.0),
+        disk_write_bytes_per_second: Value::Available(0.0),
         threads: value(4.0),
+        download_bytes_per_second: Value::Available(0.0),
+        upload_bytes_per_second: Value::Available(0.0),
     }
 }
 
@@ -48,6 +73,14 @@ fn sample(seconds: u64, processes: Value<Vec<Process>>) -> Sample {
         timestamp: Timestamp::from(UNIX_EPOCH + Duration::from_secs(seconds)),
         cpu: Cpu::default(),
         processes,
+        gpu: Default::default(),
+        disk: Default::default(),
+        memory: Default::default(),
+        network: Default::default(),
+        sensors: Default::default(),
+        battery: Default::default(),
+        thermal_state: Default::default(),
+        sockets: Default::default(),
     }
 }
 

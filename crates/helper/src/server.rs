@@ -11,10 +11,11 @@ use crate::admin;
 use crate::config::HELPER_IDENTIFIER;
 use crate::protocol::{
     self, MAX_REPLY_BYTES, ProcessUsage, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request,
+    SocketList,
 };
 use crate::requirement::PeerRequirement;
 use crate::xpc::{self, Connection, ConnectionRef, ErrorKind, Event};
-use crate::{detail, libproc};
+use crate::{detail, libproc, sockets};
 
 /// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service.
 /// Exits when the last caller leaves, so the Helper runs only while ChiBeChi
@@ -90,9 +91,10 @@ fn accept(
 
 /// The reply to the request `bytes`, which a caller that met the code-signing
 /// requirement sent, running as the user `caller_uid`. The request is still
-/// checked ([`protocol::decode_request`]): data reads only on valid PIDs, and
-/// one of the five Process Actions, never on a Critical Process, and only
-/// for an admin. A reply larger than the app reads is refused instead.
+/// checked ([`protocol::decode_request`]): data reads only on valid PIDs, the
+/// socket list only for an admin, and one of the five Process Actions, never
+/// on a Critical Process, and only for an admin. A reply larger than the app
+/// reads is refused instead.
 pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
@@ -103,6 +105,7 @@ pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
                 })
                 .collect(),
         ),
+        Ok(Request::ReadSockets {}) => read_sockets(caller_uid),
         Ok(Request::RunAction {
             pid,
             pid_version,
@@ -145,6 +148,26 @@ fn read_detail(pid: u32, pid_version: u32, caller: libc::uid_t) -> Reply {
 /// keys.
 pub fn may_read_detail(caller: libc::uid_t, owner: libc::uid_t) -> bool {
     caller == owner || admin::is_admin(caller)
+}
+
+/// The socket list of every user, read with the Helper's root rights, for a
+/// caller running as the user `caller` who may read it. It keeps at most
+/// [`MAX_SOCKETS`](protocol::MAX_SOCKETS) sockets, marked cut short, so the
+/// reply stays under [`MAX_REPLY_BYTES`].
+fn read_sockets(caller: libc::uid_t) -> Reply {
+    if !may_read_sockets(caller) {
+        return Reply::Refused(ProtocolError::NotYourSockets { uid: caller });
+    }
+    Reply::Sockets(sockets::read_sockets().map(SocketList::capped))
+}
+
+/// Whether the Helper gives a caller running as the user `caller` the
+/// socket list of every user: only root and admins, who could read it with
+/// `sudo` anyway. It shows where each user's Processes connect, and any
+/// user of this Mac can run ChiBeChi. The user's own sockets need no
+/// Helper: the app reads them itself.
+pub fn may_read_sockets(caller: libc::uid_t) -> bool {
+    admin::is_admin(caller)
 }
 
 /// Runs `action` on exactly the Process `target`, with the Helper's root
