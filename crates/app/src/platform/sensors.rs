@@ -14,7 +14,7 @@
 
 use std::time::Instant;
 
-use chibechi_core::{IDLE_READ_INTERVAL, Sensors, Timestamp, Unavailable, Value};
+use chibechi_core::{IDLE_READ_INTERVAL, Sensors, Timestamp, Unavailable, Value, read_is_due};
 
 use super::ioreport::MemoryEnergy;
 use super::smc::{FloatKey, Key, Smc};
@@ -83,7 +83,8 @@ impl SensorReader {
     fn stands(&self, sensors: &Sensors, read_at: Instant, now: Instant) -> bool {
         // Memory power needs two reads, so the second comes soon.
         let complete = sensors.memory_power != Value::Unavailable(Unavailable::NeedsEarlierSample);
-        !self.watched && complete && now.duration_since(read_at) < IDLE_READ_INTERVAL
+        let due = read_is_due(now.duration_since(read_at), IDLE_READ_INTERVAL);
+        !self.watched && complete && !due
     }
 
     /// Reads every Sensor but the CPU and GPU power.

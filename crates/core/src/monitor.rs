@@ -12,6 +12,7 @@ use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
 use crate::ports::{launchd_listening_sockets, remote_addresses};
 use crate::protected_traffic::ProtectedTraffic;
+use crate::sample_times::STEP_SLACK;
 use crate::sampling::{ReadSample, Readers, StartedSample, lock};
 use crate::wifi::WiFiState;
 use crate::{
@@ -297,8 +298,11 @@ impl<P: Platform> Monitor<P> {
         }
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
-        self.live
-            .retain(|s| s.timestamp <= now && now.duration_since(s.timestamp) <= LIVE_SPAN);
+        // The slack keeps the Sample a whole LIVE_SPAN back when it came a
+        // little early, so the chart has as many points at every Sample.
+        self.live.retain(|s| {
+            s.timestamp <= now && now.duration_since(s.timestamp) <= LIVE_SPAN + STEP_SLACK
+        });
         self.live.push_back(newest);
         if let Some(report) = &mut self.last_action {
             if meanwhile.acted {

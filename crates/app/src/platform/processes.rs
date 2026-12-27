@@ -40,7 +40,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{
     IDLE_AFTER, IDLE_READ_INTERVAL, Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable,
-    Value,
+    Value, read_is_due, shortest_gap,
 };
 use chibechi_helper::Client;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, pid_info_at_version, short_info};
@@ -236,7 +236,7 @@ impl Used {
     /// grown for [`IDLE_AFTER`]. Time that passed since this read does not
     /// count, because the Process may have worked in it.
     fn idle(&self) -> bool {
-        self.read_at.duration_since(self.grew_at) >= IDLE_AFTER
+        self.read_at.duration_since(self.grew_at) >= shortest_gap(IDLE_AFTER)
     }
 
     /// Whether the Process is read only once in [`IDLE_READ_INTERVAL`]: it
@@ -266,7 +266,7 @@ impl Used {
     /// Whether to read the Process at `now`: on every Sample while it is
     /// busy, and once in [`IDLE_READ_INTERVAL`] while it is idle.
     fn due(&self, now: Instant) -> bool {
-        !self.idle() || now.duration_since(self.read_at) >= IDLE_READ_INTERVAL
+        !self.idle() || read_is_due(now.duration_since(self.read_at), IDLE_READ_INTERVAL)
     }
 }
 
