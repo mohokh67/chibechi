@@ -7,9 +7,10 @@ use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder,
 };
-use gpui_component::{ActiveTheme, StyledExt, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, scroll::ScrollableElement, v_flex};
 
 use crate::metric_view;
+use crate::surface::section_title;
 
 /// The Sensors page: temperatures, fan speeds and power draw on live charts,
 /// and battery details on Macs with a battery. It only reads Sensors.
@@ -29,7 +30,6 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_6()
-        .child(div().text_2xl().child("Sensors"))
         .child(note(
             format!(
                 "While this page is closed, ChiBeChi reads the Sensors only once every {} \
@@ -47,10 +47,7 @@ pub fn render(
 }
 
 fn section(title: &'static str, cards: impl IntoIterator<Item = AnyElement>) -> impl IntoElement {
-    v_flex()
-        .gap_3()
-        .child(div().text_lg().font_semibold().child(title))
-        .children(cards)
+    v_flex().gap_3().child(section_title(title)).children(cards)
 }
 
 /// A chart for each fan, or why there is none.

@@ -25,7 +25,6 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("GPU"))
         .children(charts)
         .child(top_list::render(Resource::Gpu, monitor, cx))
         .overflow_y_scrollbar()

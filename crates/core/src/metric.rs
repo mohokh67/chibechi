@@ -472,6 +472,39 @@ impl Unit {
         }
     }
 
+    /// The values of the lines of a chart whose highest point is `highest`,
+    /// evenly spread from 0 to the top. The top is the unit's full scale, or
+    /// else the next round value, so it changes seldom.
+    /// [`Unit::format_scale`] writes each line of a size without rounding it.
+    pub fn chart_scale(self, highest: f64) -> Vec<f64> {
+        let (top, parts) = match (self, self.full_scale()) {
+            (_, Some(top)) => (top, 5),
+            // Counted in 1024s: the powers of 2, which stay exact in quarters.
+            (Unit::MemorySize | Unit::SystemMemorySize | Unit::MemorySizePerSecond, None) => {
+                let mut top = 1024.0 * 1024.0;
+                while top < highest {
+                    top *= 2.0;
+                }
+                (top, 4)
+            }
+            // Counted in 1000s: 5, 10, 20, 50 and so on. No page draws a chart
+            // of the other units that get here.
+            (_, None) => {
+                let mut top = 5000.0;
+                for step in [2.0, 2.0, 2.5].into_iter().cycle() {
+                    if top >= highest {
+                        break;
+                    }
+                    top *= step;
+                }
+                (top, 5)
+            }
+        };
+        (0..=parts)
+            .map(|part| top * f64::from(part) / f64::from(parts))
+            .collect()
+    }
+
     /// A round value on a scale, such as a chart axis label or a Level
     /// boundary in a legend, with no decimals: "60%".
     pub fn format_scale(self, value: f64) -> String {

@@ -335,3 +335,82 @@ fn an_unavailable_process_metric_reads_as_unavailable_with_its_reason_not_zero()
         );
     }
 }
+
+/// The labels of a chart of `unit` whose highest point is `highest`, from the
+/// bottom up.
+fn scale_labels(unit: Unit, highest: f64) -> Vec<String> {
+    let scale = unit.chart_scale(highest);
+    scale.iter().map(|&line| unit.format_scale(line)).collect()
+}
+
+#[test]
+fn a_chart_with_no_fixed_top_gets_a_round_scale_above_its_points() {
+    let speed = Unit::FileSizePerSecond;
+    let quiet = [
+        "0 bytes/s",
+        "1 KB/s",
+        "2 KB/s",
+        "3 KB/s",
+        "4 KB/s",
+        "5 KB/s",
+    ];
+    assert_eq!(scale_labels(speed, 0.0), quiet);
+    assert_eq!(scale_labels(speed, 5_000.0), quiet);
+    assert_eq!(
+        scale_labels(speed, 312_400.0),
+        [
+            "0 bytes/s",
+            "100 KB/s",
+            "200 KB/s",
+            "300 KB/s",
+            "400 KB/s",
+            "500 KB/s"
+        ]
+    );
+}
+
+#[test]
+fn a_chart_of_memory_counts_in_1024s() {
+    assert_eq!(
+        scale_labels(Unit::MemorySize, 1.5 * 1024.0 * 1024.0),
+        ["Zero KB", "512 KB", "1 MB", "1.5 MB", "2 MB"]
+    );
+}
+
+#[test]
+fn a_chart_with_a_full_scale_keeps_it() {
+    assert_eq!(
+        scale_labels(Unit::Percent, 3.0),
+        ["0%", "20%", "40%", "60%", "80%", "100%"]
+    );
+}
+
+/// A label that is rounded would name a value its line is not at, and two
+/// lines could get the same label.
+#[test]
+fn the_labels_of_a_size_chart_name_exact_values() {
+    for (unit, base) in [
+        (Unit::FileSizePerSecond, 1000.0),
+        (Unit::SystemMemorySize, 1024.0),
+    ] {
+        let mut highest = 1.0;
+        while highest < 1e12 {
+            for line in unit.chart_scale(highest) {
+                let mut value = line;
+                let mut steps = 0;
+                while value >= base {
+                    value /= base;
+                    steps += 1;
+                }
+                // macOS writes bytes and KB whole, and MB with 1 decimal.
+                let shown = if steps < 2 { value } else { value * 10.0 };
+                assert!(
+                    (shown - shown.round()).abs() < 1e-6,
+                    "{} is not at {line} bytes",
+                    unit.format_scale(line)
+                );
+            }
+            highest *= 1.7;
+        }
+    }
+}

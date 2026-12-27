@@ -5,8 +5,9 @@ use chibechi_core::{
     Volume,
 };
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
-use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
+use crate::surface::{card_title, section_title};
 use crate::{metric_view, top_list};
 
 /// The Disk page: read and write speed on live charts, the space on each
@@ -34,7 +35,6 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("Disk"))
         .children(charts)
         .child(section_title("Volumes"))
         .children(volumes(monitor.volumes(), cx))
@@ -47,10 +47,6 @@ pub fn render(
                 .children(top_lists),
         )
         .overflow_y_scrollbar()
-}
-
-fn section_title(title: &'static str) -> impl IntoElement {
-    div().text_xl().child(title)
 }
 
 /// Each volume's name, used and free space, and how full it is.
@@ -71,7 +67,7 @@ fn volumes(volumes: Result<&[Volume], Unavailable>, cx: &App) -> Vec<AnyElement>
                         .flex_wrap()
                         .justify_between()
                         .gap_x_4()
-                        .child(div().font_semibold().child(volume.name.clone()))
+                        .child(card_title(volume.name.clone()))
                         .child(
                             div()
                                 .text_sm()
@@ -114,7 +110,7 @@ fn ssd_health(ssds: Result<&[Ssd], Unavailable>, cx: &App) -> AnyElement {
             v_flex()
                 .id(("ssd", index))
                 .gap_2()
-                .child(div().font_semibold().child(ssd.name.clone()))
+                .child(card_title(ssd.name.clone()))
                 .child(h_flex().flex_wrap().items_start().gap_4().children(cards))
         }))
         .into_any_element()

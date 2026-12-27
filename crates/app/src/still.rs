@@ -29,10 +29,6 @@ impl<T: PartialEq + 'static> Still<T> {
         }
     }
 
-    pub fn content(&self) -> &T {
-        &self.content
-    }
-
     /// Shows `content` from the next frame on. Call it before that frame
     /// starts, not while the window draws.
     pub fn show(&mut self, content: T, cx: &mut Context<Self>) {

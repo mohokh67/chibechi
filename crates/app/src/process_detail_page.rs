@@ -31,6 +31,7 @@ use crate::palette::open_to_network_row;
 use crate::ports_page::{CUT_SHORT, LIMITED_MODE, PortColumn, Row};
 use crate::process_actions::{self, RunAction};
 use crate::row_notes::RowNotes;
+use crate::surface::{card_title, section_title};
 
 /// How far each level of the parent/child tree is indented.
 const INDENT: f32 = 16.;
@@ -251,23 +252,21 @@ impl Render for ProcessDetailPage {
             .detail
             .as_ref()
             .map(|detail| Subject::Process(detail.process.clone()));
-        let header = h_flex()
-            .justify_between()
-            .items_start()
-            .gap_4()
+        let header = v_flex()
+            .gap_3()
             .child(
                 h_flex()
                     .gap_3()
                     .child(
                         Button::new("back")
-                            .ghost()
+                            .outline()
                             .small()
                             .icon(IconName::ArrowLeft)
                             .label("Back")
                             .tooltip("Closes Process Detail and shows the page again.")
                             .on_click(|_, window, cx| close(window, cx)),
                     )
-                    .child(div().text_2xl().child(title(process))),
+                    .child(section_title(title(process)).min_w_0().truncate()),
             )
             .child(process_actions::action_bar(
                 subject.as_ref(),
@@ -287,7 +286,6 @@ impl Render for ProcessDetailPage {
             Some(detail) => {
                 let sections = ButtonGroup::new("detail-sections")
                     .small()
-                    .outline()
                     .children(Section::ALL.map(|section| {
                         Button::new(section.name())
                             .label(section.name())
@@ -655,7 +653,7 @@ impl ProcessDetailPage {
         if rows.is_empty() {
             return v_flex()
                 .gap_1()
-                .child(heading(list.name()))
+                .child(card_title(list.name()))
                 .child(div().text_color(cx.theme().muted_foreground).child(empty))
                 .into_any_element();
         }
@@ -685,7 +683,7 @@ impl ProcessDetailPage {
             .flex_1()
             .min_h_0()
             .gap_1()
-            .child(heading(list.name()))
+            .child(card_title(list.name()))
             .child(self.list(list, header, rows.len(), notes, line, cx))
             .into_any_element()
     }
@@ -745,10 +743,10 @@ fn helper_notice(fields: &DetailFields, mode: DataMode, cx: &App) -> Option<AnyE
         .border_color(cx.theme().warning)
         .rounded(cx.theme().radius)
         .text_sm()
-        .child(
+        .child(div().min_w_0().child(
             "macOS shows ChiBeChi only part of this Process. The parts marked \"needs the \
              Helper\" show once the Helper is installed.",
-        )
+        ))
         .child(limited_mode::install_link("install-helper", "Install Helper").small());
     Some(notice.into_any_element())
 }
@@ -765,11 +763,6 @@ fn unavailable(reason: &Unavailable, cx: &App) -> AnyElement {
         .text_color(cx.theme().muted_foreground)
         .child(reason.text())
         .into_any_element()
-}
-
-/// A heading over a part of the overview.
-fn heading(text: &'static str) -> impl IntoElement {
-    div().font_semibold().child(text)
 }
 
 /// One labeled fact, such as "User: alice".
@@ -819,19 +812,19 @@ fn overview(detail: &ProcessDetail, mode: DataMode, cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .gap_2()
-                .child(heading("Command line"))
+                .child(card_title("Command line"))
                 .child(command_line),
         )
         .child(
             v_flex()
                 .gap_1()
-                .child(heading("Parent and child Processes"))
+                .child(card_title("Parent and child Processes"))
                 .child(tree(detail, cx)),
         )
         .child(
             v_flex()
                 .gap_2()
-                .child(heading("Memory"))
+                .child(card_title("Memory"))
                 .child(numbers(vec![
                     value_row(&PROCESS_FOOTPRINT, &fields.memory.footprint_bytes, mode, cx)
                         .into_any_element(),
@@ -863,7 +856,7 @@ fn overview(detail: &ProcessDetail, mode: DataMode, cx: &App) -> AnyElement {
         .child(
             v_flex()
                 .gap_2()
-                .child(heading("Activity"))
+                .child(card_title("Activity"))
                 .child(numbers(vec![
                     value_row(&PROCESS_CPU, &process.cpu_percent, mode, cx).into_any_element(),
                     value_row(&PROCESS_THREADS, &process.threads, mode, cx).into_any_element(),

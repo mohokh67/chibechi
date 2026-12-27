@@ -15,3 +15,6 @@ Rules that no linter or formatter checks. `AGENTS.md` has the layout and the mac
 - Say in a `// SAFETY:` comment why each `unsafe` block is sound.
 - A test uses the public API and has a name that says the rule it checks. It touches only Processes, sockets and files it made itself, and never reaches the internet.
 - Judge a change to CPU cost by cycles, with both builds running at the same time (`sample_costs`), never by CPU percent alone.
+- Build pages from `surface.rs` (`bar`, `title`, `section_title`, `card`, `card_title`, `value`). Write no color, typeface or corner size in a page: they come from there or from the theme, which `palette.rs` sets.
+- A row that can get longer than its box wraps (`flex_wrap`), and text of unknown length can shrink (`min_w_0`, `truncate`). Check it in the smallest window and in both appearances.
+- A label on a scale names the exact value of its line. Pick the lines so that no label needs rounding (`Unit::chart_scale`).

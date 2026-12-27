@@ -1,11 +1,13 @@
 use chibechi_core::UpdateRate;
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, WindowBounds, WindowOptions, div, px, size,
 };
-use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
+use gpui_component::{
+    ActiveTheme, Root, radio::RadioGroup, scroll::ScrollableElement, switch::Switch, v_flex,
+};
 
-use crate::{palette, settings, windows};
+use crate::{palette, settings, surface, windows};
 
 /// The settings window: the update rate, the version check, host names,
 /// open at login and record mode.
@@ -28,13 +30,9 @@ pub fn open(cx: &mut App) {
     }
 
     let options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("Settings".into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(940.)), cx)),
-        is_resizable: false,
-        ..Default::default()
+        window_bounds: Some(WindowBounds::centered(None, size(px(460.), px(680.)), cx)),
+        window_min_size: Some(size(px(400.), px(400.))),
+        ..surface::window_options("Settings")
     };
     let window = cx.open_window(options, |window, cx| {
         palette::follow_system_appearance(window, cx);
@@ -53,13 +51,12 @@ impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = settings::get(cx);
 
-        v_flex()
+        let content = v_flex()
+            .id("settings")
             .size_full()
             .p_6()
             .gap_3()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(div().font_semibold().child("Update rate"))
+            .child(surface::section_title("Update rate"))
             .child(
                 div()
                     .text_sm()
@@ -83,7 +80,7 @@ impl Render for SettingsWindow {
                         });
                     }),
             )
-            .child(div().pt_3().font_semibold().child("New versions"))
+            .child(surface::section_title("New versions").pt_3())
             .child(
                 Switch::new("check-for-new-versions")
                     .label("Check for a new version once a day")
@@ -102,7 +99,7 @@ impl Render for SettingsWindow {
                          it sends no data about you or your Mac.",
                     ),
             )
-            .child(div().pt_3().font_semibold().child("Host names"))
+            .child(surface::section_title("Host names").pt_3())
             .child(
                 Switch::new("look-up-host-names")
                     .label("Show host names on the Ports page")
@@ -129,7 +126,7 @@ impl Render for SettingsWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child("With both switches off, ChiBeChi makes no network requests."),
             )
-            .child(div().pt_3().font_semibold().child("History"))
+            .child(surface::section_title("History").pt_3())
             .child(
                 Switch::new("open-at-login")
                     .label("Open at login (hidden)")
@@ -149,7 +146,7 @@ impl Render for SettingsWindow {
                          starts then. Click its Dock icon to see the window.",
                     ),
             )
-            .child(div().pt_3().font_semibold().child("Developer"))
+            .child(surface::section_title("Developer").pt_3())
             .child(
                 Switch::new("record-samples")
                     .label("Record mode: save every Sample to a file")
@@ -171,5 +168,14 @@ impl Render for SettingsWindow {
                          before you share it.",
                     ),
             )
+            .overflow_y_scrollbar();
+
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_sm()
+            .child(surface::title_bar("Settings", cx))
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

@@ -186,7 +186,6 @@ impl Render for PortsPage {
         };
         let views = ButtonGroup::new("ports-view")
             .small()
-            .outline()
             .children(PortsView::ALL.map(|view| {
                 Button::new(view.name())
                     .label(view.name())
@@ -231,35 +230,33 @@ impl Render for PortsPage {
             .gap_4()
             .child(
                 h_flex()
-                    .justify_between()
-                    .gap_4()
-                    .child(div().text_2xl().child("Ports"))
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_2()
                     .child(
-                        h_flex()
-                            .gap_4()
-                            .children(hidden_chip(rows.hidden))
-                            .child(
-                                Switch::new("ports-hide-system-processes")
-                                    .small()
-                                    .label("Hide System Processes")
-                                    .tooltip(
-                                        "Hides the ports of Processes that run programs shipped \
-                                         with macOS, so the ports of your own Apps stand out.",
-                                    )
-                                    .checked(rows.hide_system_processes)
-                                    .on_change(|on, _, cx| {
-                                        settings::update(cx, |settings| {
-                                            settings.ports_page_hides_system_processes = *on;
-                                        });
-                                    }),
+                        Input::new(&self.search)
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true)
+                            .w(px(320.)),
+                    )
+                    .child(views)
+                    .child(
+                        Switch::new("ports-hide-system-processes")
+                            .small()
+                            .label("Hide System Processes")
+                            .tooltip(
+                                "Hides the ports of Processes that run programs shipped with \
+                                 macOS, so the ports of your own Apps stand out.",
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(count),
-                            ),
-                    ),
+                            .checked(rows.hide_system_processes)
+                            .on_change(|on, _, cx| {
+                                settings::update(cx, |settings| {
+                                    settings.ports_page_hides_system_processes = *on;
+                                });
+                            }),
+                    )
+                    .children(hidden_chip(rows.hidden))
+                    .child(div().text_color(cx.theme().muted_foreground).child(count)),
             )
             .children(missing_ports_note(&rows.ports).map(|note| {
                 h_flex()
@@ -274,24 +271,7 @@ impl Render for PortsPage {
                         )
                     })
             }))
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_start()
-                    .gap_4()
-                    .child(
-                        h_flex()
-                            .gap_4()
-                            .child(
-                                Input::new(&self.search)
-                                    .prefix(Icon::new(IconName::Search).small())
-                                    .cleanable(true)
-                                    .w(px(320.)),
-                            )
-                            .child(views),
-                    )
-                    .child(action_bar),
-            )
+            .child(action_bar)
             .children(
                 self.last_action
                     .as_ref()
@@ -627,8 +607,10 @@ impl Row {
         // Each cell with a tooltip needs an id of its own.
         let id = (column.name(), row_ix);
         match self.cell(column) {
-            Cell::Exposure(exposure) => div()
+            // In a row, so the tag is only as wide as its text.
+            Cell::Exposure(exposure) => h_flex()
                 .id(id)
+                .h_5()
                 .child(
                     match exposure {
                         Exposure::OpenToNetwork => Tag::warning(),

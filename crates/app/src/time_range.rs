@@ -11,18 +11,17 @@ use chibechi_core::{
     Timestamp,
 };
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, phi, px, rems,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
+    Styled, Window, div,
 };
 use gpui_component::{
     ActiveTheme, Selectable, Sizable,
     button::{Button, ButtonGroup},
-    h_flex,
 };
 use jiff::tz::TimeZone;
 
 use crate::metric_view::{self, OnPick, RangePoint, plain_words_tooltip};
-use crate::{settings, top_list};
+use crate::{settings, surface, top_list};
 
 /// How long a range shows what it read from History before it reads it
 /// again. Each read is a SQLite query on the main thread, under the lock the
@@ -189,30 +188,17 @@ impl TimeRangeView {
     }
 }
 
-/// What the toolbar shows: the time range picker, or "Live only" on a page
-/// that shows only live data, such as Ports.
+/// What the toolbar shows: the title of the page, and the time range picker,
+/// or "Live only" on a page that shows only live data, such as Ports.
 #[derive(Clone, Copy, PartialEq)]
 pub struct ToolbarContent {
+    pub title: &'static str,
     pub range: TimeRange,
     pub live_only: bool,
 }
 
-impl ToolbarContent {
-    /// The height the toolbar takes by itself: a small button or a line of
-    /// small text (rounded to the screen's pixels, as gpui does), with the
-    /// space around it and the border.
-    pub fn height(&self, window: &Window) -> Pixels {
-        let rem = window.rem_size();
-        let content = if self.live_only {
-            window.pixel_snap(phi().to_pixels(rems(0.875).into(), rem))
-        } else {
-            rem * 1.5
-        };
-        content + rem + px(1.)
-    }
-}
-
-/// The toolbar. `on_change` gets the range the user picks.
+/// The toolbar, which is also the title bar of the window. `on_change` gets
+/// the range the user picks.
 pub fn toolbar(
     content: &ToolbarContent,
     on_change: impl Fn(&TimeRange, &mut Window, &mut App) + 'static,
@@ -245,14 +231,16 @@ pub fn toolbar(
             .into_any_element()
     };
 
-    h_flex()
-        .size_full()
-        .justify_end()
+    surface::bar()
         .px_6()
-        .py_2()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .child(picker)
+        .child(surface::title(content.title, cx))
+        // A double-click on the bar zooms the window, but not one on a button.
+        .child(
+            div()
+                .id("picker")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(picker),
+        )
 }
 
 /// Gives each point of a `range` from History its labels, in local time.
@@ -299,12 +287,12 @@ fn local_time(time: SystemTime, zone: &TimeZone, format: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext};
+    use gpui::{Context, Render, TestAppContext, px};
     use gpui_component::v_flex;
 
     use super::*;
 
-    /// The toolbar at the height it takes by itself.
+    /// The toolbar in a box that lets it take the height it wants.
     struct Host(ToolbarContent);
 
     impl Render for Host {
@@ -318,11 +306,14 @@ mod tests {
         }
     }
 
+    /// `MainWindow` gives the toolbar this height, because gpui does not
+    /// measure a kept part.
     #[gpui::test]
-    fn the_toolbar_is_given_the_height_its_content_needs(cx: &mut TestAppContext) {
+    fn the_toolbar_has_the_height_of_the_bar(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         for (live_only, scale) in [(false, 1.), (false, 2.), (true, 1.), (true, 2.)] {
             let content = ToolbarContent {
+                title: "Overview",
                 range: TimeRange::Live,
                 live_only,
             };
@@ -330,9 +321,12 @@ mod tests {
             cx.simulate_scale_factor_change(scale);
             cx.run_until_parked();
 
-            let height = cx.update(|window, _| content.height(window));
             let bounds = cx.debug_bounds("toolbar").unwrap();
-            assert_eq!(bounds.size.height, height, "{live_only} at {scale}");
+            assert_eq!(
+                bounds.size.height,
+                surface::BAR_HEIGHT,
+                "{live_only} at {scale}"
+            );
         }
     }
 }

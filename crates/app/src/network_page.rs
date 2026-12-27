@@ -8,13 +8,14 @@ use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, div, px,
 };
-use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::metric_view::{self, plain_words_tooltip};
+use crate::surface::{self, card, card_title, section_title};
 use crate::{top_list, wifi_section};
 
 /// The width of each value column of the Network Interfaces table.
-const VALUE_WIDTH: f32 = 130.;
+const VALUE_WIDTH: f32 = 116.;
 
 /// The Network page: download and upload speed on live charts, what the Mac
 /// moved since ChiBeChi started, each Network Interface, Wi-Fi details, and
@@ -56,9 +57,8 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("Network"))
         .children(charts)
-        .child(div().text_xl().child("Since ChiBeChi started"))
+        .child(section_title("Since ChiBeChi started"))
         .child(h_flex().flex_wrap().items_start().gap_4().children(totals))
         .child(interfaces(monitor.network_interfaces(), cx))
         .children(wifi_section::render(
@@ -88,14 +88,8 @@ fn interfaces(interfaces: Result<Vec<InterfaceTraffic<'_>>, Unavailable>, cx: &A
         Err(reason) => div().child(reason.text()).into_any_element(),
     };
 
-    v_flex()
-        .id("network-interfaces")
-        .gap_3()
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .child(div().child("Network Interfaces"))
+    card("network-interfaces", cx)
+        .child(card_title("Network Interfaces"))
         .child(body)
         .into_any_element()
 }
@@ -111,6 +105,7 @@ fn interface_table(interfaces: &[InterfaceTraffic<'_>], cx: &App) -> impl IntoEl
             div()
                 .id(metric.name)
                 .w(px(VALUE_WIDTH))
+                .flex_none()
                 .text_right()
                 .child(metric.name)
                 .tooltip(plain_words_tooltip(metric.summary))
@@ -132,7 +127,7 @@ fn interface_table(interfaces: &[InterfaceTraffic<'_>], cx: &App) -> impl IntoEl
                             .child(interface.id.clone()),
                     ),
             )
-            .children(COLUMNS.map(|column| value_cell(column.metric(), column.value(traffic))))
+            .children(COLUMNS.map(|column| value_cell(column.metric(), column.value(traffic), cx)))
     });
     let vpn_note = interfaces
         .iter()
@@ -185,10 +180,9 @@ impl Column {
     }
 }
 
-fn value_cell(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
-    div()
+fn value_cell(metric: &Metric, value: &Value<f64>, cx: &App) -> impl IntoElement {
+    surface::value(metric.format(value), cx)
         .w(px(VALUE_WIDTH))
+        .flex_none()
         .text_right()
-        .font_medium()
-        .child(metric.format(value))
 }
