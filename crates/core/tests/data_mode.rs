@@ -33,6 +33,7 @@ fn own_process() -> Process {
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 
@@ -67,6 +68,7 @@ fn launchd(helper_answers: bool) -> Process {
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 

@@ -5,7 +5,7 @@
 //! `proc_signal_with_audittoken` fail with EPERM unless the caller is root,
 //! which ChiBeChi reports as "needs the Helper" (ADR 0002).
 
-use std::ffi::{c_char, c_int};
+use std::ffi::{c_char, c_int, c_void};
 use std::io;
 use std::mem::{self, size_of};
 
@@ -208,6 +208,60 @@ pub fn pid_info<T>(pid: u32, flavor: c_int, info: &mut T) -> Result<(), Unavaila
     // the `T` that `flavor` fills.
     let written =
         unsafe { libc::proc_pidinfo(pid as c_int, flavor, 0, (info as *mut T).cast(), size) };
+    filled(written, size)
+}
+
+unsafe extern "C" {
+    /// The system call behind `proc_pidinfo` that also takes what to compare
+    /// (libsystem_kernel; `proc_pidpath_audittoken` in `libproc.h` uses it).
+    fn __proc_info_extended_id(
+        call: i32,
+        pid: i32,
+        flavor: u32,
+        flags: u32,
+        extended_id: u64,
+        argument: u64,
+        buffer: *mut c_void,
+        size: i32,
+    ) -> c_int;
+}
+
+/// `PROC_INFO_CALL_PIDINFO`: the call `proc_pidinfo` makes.
+const CALL_PID_INFO: i32 = 2;
+/// `PIF_COMPARE_IDVERSION`: `extended_id` is a PID version to compare.
+const COMPARE_PID_VERSION: u32 = 1;
+
+/// Like [`pid_info`], but only while the Process `pid` has the PID version
+/// `pid_version`: the kernel compares it now, before it fills `info`. So one
+/// call reads the info and shows that the PID version has not changed. An
+/// error when another Process has the PID, when the Process runs another
+/// program, or when it has ended (ESRCH for all three). Checked without root,
+/// for every user's Processes, on macOS 27.3.
+pub fn pid_info_at_version<T>(
+    pid: u32,
+    pid_version: u32,
+    flavor: c_int,
+    info: &mut T,
+) -> Result<(), Unavailable> {
+    let size = size_of::<T>() as c_int;
+    // SAFETY: as in `pid_info`.
+    let written = unsafe {
+        __proc_info_extended_id(
+            CALL_PID_INFO,
+            pid as i32,
+            flavor as u32,
+            COMPARE_PID_VERSION,
+            u64::from(pid_version),
+            0,
+            (info as *mut T).cast(),
+            size,
+        )
+    };
+    filled(written, size)
+}
+
+/// Whether a call that `written` bytes came from filled all `size` of them.
+fn filled(written: c_int, size: c_int) -> Result<(), Unavailable> {
     match written {
         written if written == size => Ok(()),
         written if written <= 0 => Err(os_error("proc_pidinfo")),

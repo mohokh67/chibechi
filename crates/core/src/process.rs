@@ -12,7 +12,8 @@ use crate::{
 };
 
 /// How long a Process's CPU time must stay the same before ChiBeChi reads its
-/// CPU, memory, disk and thread values only once in that long. Most
+/// CPU, memory, disk and thread values only once in that long, and how long
+/// its GPU time must before ChiBeChi reads that only once in that long. Most
 /// Processes sit idle, and reading one costs CPU time.
 pub const IDLE_READ_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -158,24 +159,22 @@ impl ProcessColumn {
     /// The note a value of this column shows when it counts `processes` (one
     /// Process, every Process of an App, or all of them) and can be up to
     /// [`IDLE_READ_INTERVAL`] old, because one of them is idle
-    /// ([`Process::idle_read_at`]). `None` when the value is from the newest
-    /// Sample.
+    /// ([`Process::idle_read_at`], or [`Process::gpu_idle`] for GPU use).
+    /// `None` when the value is from the newest Sample.
     pub fn idle_note(self, processes: &[Process]) -> Option<String> {
-        let read_less_often = matches!(
-            self,
+        let (time, idle) = match self {
             ProcessColumn::Cpu
-                | ProcessColumn::Memory
-                | ProcessColumn::DiskRead
-                | ProcessColumn::DiskWrite
-                | ProcessColumn::Threads
-        );
-        let idle = processes
-            .iter()
-            .any(|process| process.idle_read_at.is_some());
-        (read_less_often && idle).then(|| {
+            | ProcessColumn::Memory
+            | ProcessColumn::DiskRead
+            | ProcessColumn::DiskWrite
+            | ProcessColumn::Threads => ("CPU", processes.iter().any(|p| p.idle_read_at.is_some())),
+            ProcessColumn::Gpu => ("GPU", processes.iter().any(|p| p.gpu_idle)),
+            _ => return None,
+        };
+        idle.then(|| {
             let seconds = IDLE_READ_INTERVAL.as_secs();
             format!(
-                "Counts a Process read less often: ChiBeChi reads a Process whose CPU time has \
+                "Counts a Process read less often: ChiBeChi reads a Process whose {time} time has \
                  not grown for {seconds} seconds only once every {seconds} seconds, to save CPU \
                  time, so this can be up to {seconds} seconds old."
             )

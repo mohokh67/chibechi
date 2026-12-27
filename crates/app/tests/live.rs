@@ -2,6 +2,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, TcpListener, TcpStream, UdpSocket};
+use std::ops::Deref;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -376,8 +378,7 @@ fn labels_follow_the_real_program_file_and_its_user() {
     // A copy of sleep outside the system volume, started through a path
     // that begins with /usr. macOS runs a copied system program only after
     // it is signed again.
-    let folder = std::env::temp_dir().join(format!("chibechi-labels-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = TestFolder::new("labels");
     let copy = folder.join("sleep");
     signed_copy("/bin/sleep", &copy);
     let disguised = format!("/usr/bin/../..{}", copy.display());
@@ -445,15 +446,11 @@ fn labels_follow_the_real_program_file_and_its_user() {
         );
         assert_eq!(process.is_system_process(), yes(), "{process:?}");
     }
-
-    drop((copied_sleep, system_sleep, cups_filter));
-    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
 fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
-    let folder = std::env::temp_dir().join(format!("chibechi-symlink-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = TestFolder::new("symlink");
     let program = folder.join("program");
     signed_copy("/bin/dash", &program);
     // The program says when it runs, then waits for a line that never comes.
@@ -485,8 +482,6 @@ fn a_program_swapped_for_a_symlink_to_launchd_is_never_a_system_process() {
         Value::Available(true),
         "{process:?}"
     );
-    drop(child);
-    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -801,16 +796,13 @@ fn a_child_process_is_under_this_test_in_the_tree_and_keeps_its_start_time() {
 /// its folder. A signal ends it without that file. Dropping it ends it, even
 /// when a test fails half way, and deletes it.
 struct TestApp {
-    folder: PathBuf,
+    folder: TestFolder,
     bundle_path: String,
 }
 
 impl TestApp {
     fn open(name: &str) -> Self {
-        let folder = std::env::temp_dir().join(format!("chibechi-live-app-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        // The path macOS gives, without links such as /var to /private/var.
-        let folder = folder.canonicalize().unwrap();
+        let folder = TestFolder::new("live-app");
         let bundle = folder.join(format!("{name}.app"));
         let touch = format!(
             "do shell script \"touch \" & quoted form of \"{}\"",
@@ -870,7 +862,6 @@ impl Drop for TestApp {
             .args(["-KILL", "-f"])
             .arg(&self.bundle_path)
             .status();
-        let _ = std::fs::remove_dir_all(&self.folder);
     }
 }
 
@@ -900,37 +891,58 @@ fn quit_on_an_app_asks_it_to_quit_like_cmd_q() {
     );
 }
 
+/// A test's own empty temp folder. Dropping it deletes it, even when a test
+/// fails half way: a later run can get the same PID, and with it this name.
+struct TestFolder(PathBuf);
+
+impl TestFolder {
+    fn new(name: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("chibechi-{name}-{}", std::process::id()));
+        // A run that was killed leaves its folder.
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        // The path macOS gives, without links such as /var to /private/var.
+        Self(folder.canonicalize().unwrap())
+    }
+}
+
+impl Deref for TestFolder {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TestFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// Copies the macOS program at `from` to `to` and signs the copy again,
 /// since macOS runs a copy of its own program only once it is signed again.
 fn signed_copy(from: &str, to: &Path) {
-    std::fs::copy(from, to).unwrap();
-    // While another test starts a program it just signed, macOS sometimes
-    // changes a new copy's attributes under `codesign`, which then fails
-    // with "Attribute not found". It works on another try.
-    let mut tries = 0;
-    loop {
-        let signed = Command::new("/usr/bin/codesign")
-            .args(["--force", "--sign", "-"])
-            .arg(to)
-            .output()
-            .unwrap();
-        tries += 1;
-        if signed.status.success() {
-            return;
-        }
-        assert!(tries < 5, "{signed:?}");
-        thread::sleep(Duration::from_millis(100));
-    }
+    // Copy only the bytes. `std::fs::copy` keeps macOS's file compression,
+    // which stores the program in the copy's resource fork, and it opens
+    // that fork without close-on-exec. A Process another test starts
+    // meanwhile then holds the fork open, and until that Process ends
+    // nothing can read the copy ("Attribute not found").
+    std::fs::write(to, std::fs::read(from).unwrap()).unwrap();
+    std::fs::set_permissions(to, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let signed = Command::new("/usr/bin/codesign")
+        .args(["--force", "--sign", "-"])
+        .arg(to)
+        .output()
+        .unwrap();
+    assert!(signed.status.success(), "{signed:?}");
 }
 
 #[test]
 fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_one() {
     // macOS keeps only the first 16 characters of a program's name as its
     // short name, so these two programs share one.
-    let folder = std::env::temp_dir().join(format!("chibechi-live-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    // The path macOS gives, without links such as /var to /private/var.
-    let folder = folder.canonicalize().unwrap();
+    let folder = TestFolder::new("live");
     let first = folder.join("chibechi-program-first");
     let second = folder.join("chibechi-program-second");
     // Not /bin/sh: it runs another shell at once, a third program in the PID.
@@ -958,8 +970,6 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
         after.path,
         Value::Available(second.to_string_lossy().into_owned())
     );
-    drop(child);
-    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -1274,10 +1284,7 @@ fn a_loopback_connection_shows_its_state_bytes_and_open_time() {
 
 #[test]
 fn process_detail_of_an_own_process_shows_every_field() {
-    let folder = std::env::temp_dir().join(format!("chibechi-live-detail-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
-    // The path macOS gives, without links such as /var to /private/var.
-    let folder = folder.canonicalize().unwrap();
+    let folder = TestFolder::new("live-detail");
     // macOS leaves the environment of its own programs out, so the child runs
     // a copy, signed again on this Mac.
     let sleep = folder.join("chibechi-detail-sleep");
@@ -1349,7 +1356,6 @@ fn process_detail_of_an_own_process_shows_every_field() {
     drop(child);
     monitor.take_sample();
     assert_eq!(monitor.process_detail(&process), None);
-    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// Whether System Integrity Protection is fully on: macOS reports no part of

@@ -132,7 +132,8 @@ pub struct Finding {
     pub top_users: Vec<Evidence>,
     /// Why its App and Process numbers can be up to
     /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) old, when they count
-    /// a Process read less often ([`Process::idle_read_at`]).
+    /// a Process read less often ([`Process::idle_read_at`],
+    /// [`Process::gpu_idle`]).
     pub idle_note: Option<String>,
     /// A chart of the metric behind it over the last 10 minutes.
     pub chart: Chart,

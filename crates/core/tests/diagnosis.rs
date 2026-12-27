@@ -156,6 +156,7 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 
@@ -837,6 +838,22 @@ fn the_gpu_check_fires_when_the_gpu_stays_at_its_limit_and_names_an_app_to_quit(
     // WindowServer draws the screen for every App: quitting it would log
     // the user out, so the next step names the busiest App instead.
     assert_eq!(finding.next_step.as_ref().unwrap().label(), "Quit Game");
+    assert_eq!(finding.idle_note, None);
+}
+
+#[test]
+fn the_gpu_check_says_when_a_process_is_read_less_often() {
+    let mut samples = heavy();
+    let idle = Process {
+        gpu_idle: true,
+        ..process(900, "/Applications/Notes.app/Contents/MacOS/Notes", 0.0, GB)
+    };
+    run(&mut samples, 0, &[idle]);
+
+    let finding = finding_of(&monitor_with(samples), Check::Gpu);
+
+    let note = finding.idle_note.unwrap();
+    assert!(note.contains("whose GPU time has not grown"), "{note}");
 }
 
 #[test]
