@@ -55,12 +55,11 @@ pub fn read(bundle_path: &str) -> Option<IconPixels> {
         icon.drawInRect(NSRect::new(NSPoint::new(0.0, 0.0), points()));
         NSGraphicsContext::restoreGraphicsState_class();
         let data = bitmap.bitmapData();
-        if data.is_null() {
+        if data.is_null() || bitmap.bytesPerPlane() != ICON_BYTES as isize {
             return None;
         }
-        // SAFETY: `empty_bitmap` made the bitmap with ICON_PIXELS rows of
-        // ICON_PIXELS times BYTES_PER_PIXEL bytes, one after the other, and
-        // it lives until the bytes are copied.
+        // SAFETY: the bitmap has one plane of ICON_BYTES bytes, checked
+        // above, and lives until the bytes are copied.
         let bytes = unsafe { slice::from_raw_parts(data, ICON_BYTES) };
         Some(IconPixels(bytes.to_vec()))
     })
