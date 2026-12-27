@@ -62,6 +62,20 @@ enum Lookup {
     Answered(Option<String>, Instant),
 }
 
+impl State {
+    /// Takes the next address to look up from the queue. One that waited
+    /// past the timeout is dropped: its answer would come too late to show,
+    /// so ChiBeChi sends no query for it.
+    fn next_lookup(&mut self, now: Instant) -> Option<(IpAddr, Instant)> {
+        while let Some((address, asked)) = self.queue.pop_front() {
+            if now.duration_since(asked) < TIMEOUT {
+                return Some((address, asked));
+            }
+        }
+        None
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
@@ -157,7 +171,7 @@ fn work(shared: &Shared) {
         if state.closed {
             return;
         }
-        let Some((address, asked)) = state.queue.pop_front() else {
+        let Some((address, asked)) = state.next_lookup(Instant::now()) else {
             state = shared
                 .work
                 .wait(state)
@@ -283,5 +297,22 @@ mod tests {
         let state = names.shared.lock();
         assert!(state.queue.is_empty());
         assert!(state.lookups.is_empty());
+    }
+
+    #[test]
+    fn a_lookup_that_timed_out_in_the_queue_never_runs() {
+        let late = "192.0.2.1".parse().unwrap();
+        let in_time = "192.0.2.2".parse().unwrap();
+        let asked = Instant::now();
+        let asked_later = asked + Duration::from_secs(1);
+        let mut state = State {
+            queue: [(late, asked), (in_time, asked_later)].into(),
+            ..State::default()
+        };
+
+        let now = asked + TIMEOUT;
+
+        assert_eq!(state.next_lookup(now), Some((in_time, asked_later)));
+        assert_eq!(state.next_lookup(now), None);
     }
 }
