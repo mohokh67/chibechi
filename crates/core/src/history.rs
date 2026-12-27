@@ -11,9 +11,13 @@
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!
+//! Samples wait in memory and go to the file together, once in each
+//! [`WRITE_EVERY`]. Every query counts the waiting ones too.
+//!
 //! History saves only the values in this file's tables. Ports, Connections
 //! and remote addresses are never saved.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 use std::time::Duration;
@@ -38,6 +42,13 @@ const AVERAGE_SPAN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 /// How many Processes History keeps for each resource, each minute.
 const TOP_COUNT: usize = 20;
 const MINUTE_MILLIS: i64 = 60_000;
+/// How often the Samples go to the file: with the first Sample of each such
+/// stretch of time. A crash loses at most the Samples of this long. A minute
+/// is a whole number of these, so a minute's end is never a write of its own.
+const WRITE_EVERY: Duration = Duration::from_secs(10);
+/// How long a Sample waits at most while writes fail, so that they do not
+/// fill the memory. No chart shows every Sample of a longer time.
+const WAITS_AT_MOST: Duration = Duration::from_secs(60 * 60);
 
 /// The version of the table layout, kept in the file's `user_version`. A
 /// change to the tables needs a new version and a migration in
@@ -236,6 +247,12 @@ pub struct History {
     /// The averages of the minute in progress. It is saved when the first
     /// Sample of a later minute comes.
     minute: Option<MinuteAverages>,
+    /// Total CPU load of each Sample that is not in the file yet, by its
+    /// time in milliseconds.
+    waiting: BTreeMap<i64, Value<f64>>,
+    /// The start of the [`WRITE_EVERY`] stretch of the newest Sample in the
+    /// last write that worked.
+    written: Option<i64>,
 }
 
 impl History {
@@ -246,7 +263,7 @@ impl History {
         // Only an empty file takes this, so it must come before the tables.
         // It lets deleted data give its disk space back.
         connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
-        // A write-ahead log saves each Sample without waiting for the disk.
+        // A write-ahead log saves the Samples without waiting for the disk.
         connection.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -264,13 +281,21 @@ impl History {
             connection,
             size_cap,
             minute: None,
+            waiting: BTreeMap::new(),
+            written: None,
         })
     }
 
-    /// Saves `sample`. The first Sample of a new minute also saves the
-    /// averages, top Processes and top Finding of the minute before, then
-    /// deletes data past its age and past the size cap. `top_finding` gives
-    /// the top Finding at the end of that minute; it runs only then.
+    /// Records `sample`. The first Sample of each [`WRITE_EVERY`] stretch
+    /// writes itself and every waiting Sample to the file; another one waits
+    /// in memory. The first Sample of a new minute also saves the averages,
+    /// top Processes and top Finding of the minute before, then deletes data
+    /// past its age and past the size cap, all in the same write.
+    /// `top_finding` gives the top Finding at the end of that minute; it runs
+    /// only then.
+    ///
+    /// After a write that failed, the Samples keep waiting (for
+    /// [`WAITS_AT_MOST`]) and the next Sample tries again.
     pub fn record(
         &mut self,
         sample: &Sample,
@@ -278,44 +303,80 @@ impl History {
     ) -> Result<(), HistoryError> {
         let now = millis(sample.timestamp);
         let minute_start = start_of_minute(now);
-        let transaction = self.connection.transaction()?;
-        transaction
-            .prepare_cached(
-                "INSERT OR REPLACE INTO samples (timestamp, total_cpu) VALUES (?1, ?2)",
-            )?
-            .execute(params![now, stored(&sample.cpu.total_load_percent)])?;
-        match &mut self.minute {
-            Some(minute) if minute.start == minute_start => minute.add(sample),
-            _ => {
-                let new_minute = MinuteAverages::new(minute_start, sample);
-                if let Some(finished) = self.minute.replace(new_minute) {
-                    let finished_start = finished.start;
-                    save_minute(&transaction, finished, top_finding().as_ref())?;
-                    delete_old_data(&transaction, now)?;
-                    keep_under_size_cap(&transaction, self.size_cap, finished_start)?;
-                }
+        self.waiting
+            .insert(now, sample.cpu.total_load_percent.clone());
+        let finished = match &mut self.minute {
+            Some(minute) if minute.start == minute_start => {
+                minute.add(sample);
+                None
+            }
+            _ => self
+                .minute
+                .replace(MinuteAverages::new(minute_start, sample)),
+        };
+        let stretch = Some(start_of(now, span_millis(WRITE_EVERY)));
+        if finished.is_none() && self.written == stretch {
+            return Ok(());
+        }
+        let size_cap = self.size_cap;
+        let written = self.write(|transaction| {
+            let Some(finished) = finished else {
+                return Ok(());
+            };
+            let finished_start = finished.start;
+            save_minute(transaction, finished, top_finding().as_ref())?;
+            delete_old_data(transaction, now)?;
+            keep_under_size_cap(transaction, size_cap, finished_start)
+        });
+        match written {
+            Ok(()) => self.written = stretch,
+            Err(_) => {
+                let oldest = now - span_millis(WAITS_AT_MOST);
+                self.waiting = self.waiting.split_off(&oldest);
             }
         }
-        transaction.commit()?;
-        Ok(())
+        Ok(written?)
     }
 
-    /// Saves the averages and top Processes of the minute in progress, from
-    /// the Samples it has so far, without a Finding. Call it before ChiBeChi
-    /// quits, so that minute keeps its average after its Samples are deleted.
+    /// Saves the waiting Samples, and the averages and top Processes of the
+    /// minute in progress, from the Samples it has so far, without a Finding.
+    /// Call it before ChiBeChi quits, so that no Sample is lost and that
+    /// minute keeps its average after its Samples are deleted.
     pub fn save_minute_in_progress(&mut self) -> Result<(), HistoryError> {
-        let Some(minute) = self.minute.take() else {
-            return Ok(());
-        };
-        let transaction = self.connection.transaction()?;
-        save_minute(&transaction, minute, None)?;
-        transaction.commit()?;
+        let minute = self.minute.take();
+        self.write(|transaction| match minute {
+            Some(minute) => save_minute(transaction, minute, None),
+            None => Ok(()),
+        })?;
         Ok(())
     }
 
-    /// Total CPU load from `from` to `to`, oldest first: every Sample saved
-    /// in that time, and before the oldest one, 1-minute averages. A 1-minute
-    /// average is timed at the start of its minute.
+    /// Writes the waiting Samples, and what `write_more` writes, in one
+    /// transaction. If it fails, the file stays as it was and the Samples
+    /// keep waiting.
+    fn write(
+        &mut self,
+        write_more: impl FnOnce(&Transaction) -> rusqlite::Result<()>,
+    ) -> rusqlite::Result<()> {
+        let transaction = self.connection.transaction()?;
+        {
+            let mut insert = transaction.prepare_cached(
+                "INSERT OR REPLACE INTO samples (timestamp, total_cpu) VALUES (?1, ?2)",
+            )?;
+            for (time, total_cpu) in &self.waiting {
+                insert.execute(params![time, stored(total_cpu)])?;
+            }
+        }
+        write_more(&transaction)?;
+        transaction.commit()?;
+        self.waiting.clear();
+        Ok(())
+    }
+
+    /// Total CPU load from `from` to `to`, oldest first: every Sample
+    /// recorded in that time, waiting or in the file, and before the oldest
+    /// one in the file, 1-minute averages. A 1-minute average is timed at the
+    /// start of its minute.
     pub fn total_cpu(&self, from: Timestamp, to: Timestamp) -> Result<Vec<Point>, HistoryError> {
         let mut statement = self.connection.prepare_cached(
             "SELECT minute, total_cpu FROM minutes
@@ -325,14 +386,30 @@ impl History {
              SELECT timestamp, total_cpu FROM samples WHERE timestamp BETWEEN ?1 AND ?2
              ORDER BY 1",
         )?;
-        let points = statement
-            .query_map(params![millis(from), millis(to)], |row| {
+        let (from, to) = (millis(from), millis(to));
+        let mut points: Vec<Point> = statement
+            .query_map(params![from, to], |row| {
                 Ok(Point {
                     timestamp: timestamp(row.get(0)?),
                     value: read_number(row.get_ref(1)?),
                 })
             })?
             .collect::<Result<_, _>>()?;
+        for (&time, total_cpu) in &self.waiting {
+            if !(from..=to).contains(&time) {
+                continue;
+            }
+            let point = Point {
+                timestamp: timestamp(time),
+                value: total_cpu.clone(),
+            };
+            // A clock that went back can give a Sample the time of one in
+            // the file, or a time before it. The write replaces that one.
+            match points.binary_search_by_key(&point.timestamp, |point| point.timestamp) {
+                Ok(index) => points[index] = point,
+                Err(index) => points.insert(index, point),
+            }
+        }
         Ok(points)
     }
 
