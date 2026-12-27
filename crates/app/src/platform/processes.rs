@@ -12,23 +12,27 @@
 //! responsible Process or the start time) stays "needs the Helper" (Limited
 //! Mode, ADR 0002).
 //!
-//! Each call costs kernel time, so the reader makes as few as it can. For
-//! each of the user's own Processes it makes one task-and-BSD info call (name,
-//! user, parent, run state, start time, CPU time, threads), plus a resource
-//! usage call for the memory footprint and disk totals only if the Process
-//! ran since the previous Sample. For every other Process it reads only the
-//! short BSD info, and asks the Helper for all of them in one request. The
-//! PID version is read for every Process on every Sample, and read again
-//! after the other details only for a Process that looks new or changed.
+//! Each call costs kernel time, so the reader makes as few as it can. For a
+//! Process known from the previous Sample it makes one call, which gives the
+//! details only while the kernel finds the same PID version as then, so the
+//! PID version is checked for every Process on every Sample. For each of the
+//! user's own Processes that call gives the task and BSD info (name, user,
+//! parent, run state, start time, CPU time, threads); a resource usage call
+//! for the memory footprint and disk totals follows only if the Process ran
+//! since the previous Sample. For every other Process the call gives only the
+//! short BSD info, and the Helper gets one request for all of them. A Process
+//! that is new or changed has its PID version read before and after its other
+//! details.
 //!
 //! An own Process whose CPU time has not grown for [`IDLE_READ_INTERVAL`] is
 //! idle: its task info is read only once in that time, and on the Samples in
-//! between only its PID version and BSD info, in one call. Those Samples keep
+//! between only its PID version and short BSD info. Those Samples keep
 //! the values of its newest read and say so (`Process::idle_read_at`). So its
 //! name, user, parent and Suspended state, and the PID version a Process
 //! Action names it by, are read on every Sample.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::ffi::{CString, c_char, c_int};
 use std::mem::{self, size_of};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -40,7 +44,7 @@ use chibechi_core::{
     IDLE_READ_INTERVAL, Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable, Value,
 };
 use chibechi_helper::Client;
-use chibechi_helper::libproc::{Usage, os_error, pid_info, short_info};
+use chibechi_helper::libproc::{Usage, os_error, pid_info, pid_info_at_version, short_info};
 pub(super) use chibechi_helper::libproc::{c_string, pid_version};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
@@ -56,10 +60,9 @@ use super::network::TrafficReader;
 pub(super) struct ProcessReader {
     /// Each Process's GPU time, to measure GPU use since the previous Sample.
     gpu_times: GpuTimeReader,
-    /// Nanoseconds per tick of the Mach clock, the unit of CPU times (125/3
-    /// on Apple Silicon, so ticks are not nanoseconds).
-    nanos_per_tick: Result<f64, Unavailable>,
-    /// What the previous Sample learned about each Process, by PID.
+    clock: CpuClock,
+    /// What the newest Sample learned about each Process, by PID. Each Sample
+    /// changes it in place: a new map would copy over 1,000 entries.
     known: FxHashMap<u32, Known>,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
@@ -74,6 +77,8 @@ pub(super) struct ProcessReader {
 
 /// What one Sample learned about one Process.
 struct Known {
+    /// The Sample's `now`, which tells the Processes that have ended since.
+    seen_at: Instant,
     program: Program,
     /// The short name macOS gave, which changes when the Process runs
     /// another program.
@@ -88,19 +93,63 @@ struct Known {
 }
 
 impl Known {
-    /// The newest read of the Process's usage, when it can still stand at
+    /// Looks up the Process `pid`, which is new or changed since the previous
+    /// Sample. `version_before` was read before `brief`.
+    ///
+    /// If the PID went to another Process, or the Process ran another
+    /// program, after `version_before`, the details belong to that newer
+    /// Process, so a Process Action with the older version reaches nothing.
+    /// To mark that case, the version is read again after the details, and the
+    /// two reads must agree.
+    fn look_up(
+        pid: u32,
+        version_before: Value<u32>,
+        brief: &Brief,
+        users: &mut HashMap<libc::uid_t, String>,
+        now: Instant,
+    ) -> Self {
+        let program = Program::look_up(pid, brief.short_name);
+        Self {
+            seen_at: now,
+            program: Program {
+                pid_version: same_version(version_before, pid_version(pid)),
+                ..program
+            },
+            short_name: brief.short_name,
+            uid: brief.uid,
+            user: users
+                .entry(brief.uid)
+                .or_insert_with(|| look_up_user(brief.uid))
+                .clone(),
+            usage: Err(Unavailable::NeedsEarlierSample),
+            refused: false,
+        }
+    }
+
+    /// Whether the Process with the PID version `version` that `brief` tells
+    /// of is this one, unchanged: the same PID version, short name and user.
+    /// Then nothing needs looking up again, which saves calls for nearly
+    /// every Process.
+    fn is_unchanged(&self, version: &Value<u32>, brief: &Brief) -> bool {
+        version.available().is_some()
+            && self.program.pid_version == *version
+            && self.short_name == brief.short_name
+            && self.uid == brief.uid
+    }
+
+    /// Whether the newest read of the Process's usage can still stand at
     /// `now`: the Process is read less often and was read less than
     /// [`IDLE_READ_INTERVAL`] ago. It stands only while the Process keeps its
     /// PID version and user, so it is the same Process running the same
-    /// program ([`read_info`] checks).
-    fn resting(&self, now: Instant) -> Option<&Used> {
-        let used = self.usage.as_ref().ok()?;
-        (used.read_less_often(now) && !used.due(now)).then_some(used)
+    /// program ([`read_known`] checks).
+    fn resting(&self, now: Instant) -> bool {
+        self.usage
+            .as_ref()
+            .is_ok_and(|used| used.read_less_often(now) && !used.due(now))
     }
 }
 
 /// What a Process had used at its newest read.
-#[derive(Clone)]
 struct Used {
     /// When the Process started: in microseconds since the Unix epoch when
     /// this app read it, in Mach ticks since boot when the Helper did. A PID
@@ -143,6 +192,22 @@ impl Used {
         self.rusage.is_some() && self.idle(now)
     }
 
+    /// What the Process uses at `now` while this read still stands: its CPU
+    /// time had not grown at this read, so it used no CPU and moved no data
+    /// then, and it keeps this read's footprint and threads.
+    fn resting_values(&self, clock: &CpuClock, now: Instant) -> Values {
+        Values {
+            cpu_percent: clock.percent(Some(self), self.cpu_ticks, now),
+            memory_bytes: self.rusage.map_or(
+                Value::Unavailable(Unavailable::NeedsEarlierSample),
+                |rusage| Value::Available(rusage.footprint_bytes as f64),
+            ),
+            disk_read: Value::Available(0.0),
+            disk_write: Value::Available(0.0),
+            threads: self.threads.clone(),
+        }
+    }
+
     /// Whether to read the Process at `now`: on every Sample while it is
     /// busy, and once in [`IDLE_READ_INTERVAL`] while it is idle.
     fn due(&self, now: Instant) -> bool {
@@ -154,32 +219,34 @@ impl Used {
 enum TaskInfo {
     /// Read at this Sample.
     Read(Task),
-    /// Not read: the Process is idle and its newest read, this one, still
-    /// stands ([`Known::resting`]).
-    Resting(Used),
+    /// Not read: the Process is idle and its newest read still stands
+    /// ([`Known::resting`]).
+    Resting,
     /// macOS refused it (`NeedsHelper`: only the Helper can read the
     /// usage), or failed.
     Missing(Unavailable),
 }
 
-/// A running Process, with what this app read about it, before the Helper
-/// fills in what macOS refused.
-struct Found {
-    pid: u32,
-    pid_version: Value<u32>,
-    brief: Brief,
-    program: Program,
-    user: String,
-    task: TaskInfo,
-    /// What it had used by the previous Sample, if that was read.
-    earlier: Option<Used>,
+/// What a Sample says a Process uses.
+struct Values {
+    cpu_percent: Value<f64>,
+    memory_bytes: Value<f64>,
+    disk_read: Value<f64>,
+    disk_write: Value<f64>,
+    threads: Value<f64>,
 }
 
-impl Found {
-    /// Whether macOS refused its task info to this app, so the Helper may
-    /// read its usage.
-    fn refused(&self) -> bool {
-        matches!(self.task, TaskInfo::Missing(Unavailable::NeedsHelper))
+impl Values {
+    /// Every value unavailable for `reason`.
+    fn unavailable(reason: &Unavailable) -> Self {
+        let value = || Value::Unavailable(reason.clone());
+        Self {
+            cpu_percent: value(),
+            memory_bytes: value(),
+            disk_read: value(),
+            disk_write: value(),
+            threads: value(),
+        }
     }
 }
 
@@ -199,9 +266,9 @@ struct Rusage {
 /// again only then. A short name is no key: two programs can share its 16
 /// characters.
 struct Program {
-    /// The PID version the program was read under, or `None` when ChiBeChi
-    /// could not be sure which Process it read.
-    pid_version: Option<u32>,
+    /// The PID version the program was read under, or why ChiBeChi could not
+    /// be sure which Process it read.
+    pid_version: Value<u32>,
     name: String,
     path: Value<String>,
     volume: Value<ProgramVolume>,
@@ -215,7 +282,9 @@ impl ProcessReader {
     pub(super) fn new() -> Self {
         Self {
             gpu_times: GpuTimeReader::new(),
-            nanos_per_tick: nanos_per_tick(),
+            clock: CpuClock {
+                nanos_per_tick: nanos_per_tick(),
+            },
             known: FxHashMap::default(),
             users: HashMap::new(),
             // SAFETY: no preconditions; geteuid always succeeds.
@@ -235,178 +304,71 @@ impl ProcessReader {
         let now = Instant::now();
         let gpu_times = self.gpu_times.read();
         let traffic = self.traffic.read();
-        let mut found = Vec::with_capacity(pids.len());
+        let mut processes = Vec::with_capacity(pids.len());
+        // The places in `processes` of those whose usage macOS refused this
+        // app, so the Helper may read it.
+        let mut refused = Vec::new();
         for pid in pids {
-            let earlier = self.known.remove(&pid);
+            let entry = self.known.entry(pid);
+            let earlier = match &entry {
+                Entry::Occupied(known) => Some(known.get()),
+                Entry::Vacant(_) => None,
+            };
             // A Process with no info has ended since the list was made.
-            let Some((version_before, brief, task)) = read_info(pid, earlier.as_ref(), now) else {
+            let Some((version, brief, task)) = read_info(pid, earlier, now) else {
                 continue;
             };
-            let (program, user, earlier_used, same_short_name) = match earlier {
-                Some(earlier) => (
-                    Some(earlier.program).filter(|program| {
-                        version_before
-                            .available()
-                            .is_some_and(|&version| program.pid_version == Some(version))
-                    }),
-                    (earlier.uid == brief.uid).then_some(earlier.user),
-                    earlier.usage.ok(),
-                    earlier.short_name == brief.short_name,
-                ),
-                None => (None, None, None, false),
-            };
-            // If the PID went to a new Process, or the Process ran another
-            // program, after `version_before`, the details belong to that
-            // newer Process, so a Process Action with the older version
-            // reaches nothing. To mark that case, the version is read again
-            // and the two reads must agree, unless the Process looks the
-            // same as at the previous Sample: same PID version, short name
-            // and user. That saves a call for nearly every Process.
-            let unchanged = program.is_some() && user.is_some() && same_short_name;
-            let mut program = program.unwrap_or_else(|| Program::look_up(pid, brief.short_name));
-            let user = user.unwrap_or_else(|| self.user_name(brief.uid));
-            let pid_version = if unchanged {
-                version_before
-            } else {
-                same_version(version_before, pid_version(pid))
-            };
-            program.pid_version = pid_version.available().copied();
-            found.push(Found {
-                pid,
-                pid_version,
-                brief,
-                program,
-                user,
-                task,
-                earlier: earlier_used,
-            });
-        }
-        let mut helper_usages = self.ask_helper(&found);
-
-        let mut known = FxHashMap::with_capacity_and_hasher(found.len(), Default::default());
-        let mut processes = Vec::with_capacity(found.len());
-        for found in found {
-            let refused = found.refused();
-            let Found {
-                pid,
-                pid_version,
-                brief,
-                program,
-                user,
-                task,
-                earlier: earlier_used,
-            } = found;
-            let (cpu_percent, memory_bytes, disk_read, disk_write, threads, usage) = match task {
-                TaskInfo::Read(task) => {
-                    let earlier = earlier_used.filter(|used| used.started_at == task.started_at);
-                    let cpu_percent = self.cpu_percent(earlier.as_ref(), task.cpu_ticks, now);
-                    let earlier_rusage = earlier.as_ref().and_then(|used| used.rusage);
-                    let (rusage, disk_read, disk_write) = match (&earlier, earlier_rusage) {
-                        // A Process's own memory and disk use change only
-                        // while it runs, so one that used no CPU since the
-                        // previous Sample keeps its footprint and moved no
-                        // data, without a new call. (Checked on macOS 27.3:
-                        // over one second, none of ~630 Processes that used no
-                        // CPU changed footprint.)
-                        (Some(earlier), Some(rusage)) if earlier.cpu_ticks == task.cpu_ticks => {
-                            (Ok(rusage), Value::Available(0.0), Value::Available(0.0))
-                        }
-                        _ => match Rusage::read(pid, now) {
-                            Ok(rusage) => (
-                                Ok(rusage),
-                                rusage.per_second(earlier_rusage, |r| r.disk_read_bytes),
-                                rusage.per_second(earlier_rusage, |r| r.disk_write_bytes),
-                            ),
-                            Err(reason) => (
-                                Err(reason.clone()),
-                                Value::Unavailable(reason.clone()),
-                                Value::Unavailable(reason),
-                            ),
-                        },
-                    };
-                    let memory_bytes = match &rusage {
-                        Ok(rusage) => Value::Available(rusage.footprint_bytes as f64),
-                        Err(reason) => Value::Unavailable(reason.clone()),
-                    };
-                    let used = Used {
-                        started_at: task.started_at,
-                        cpu_ticks: task.cpu_ticks,
-                        rusage: rusage.ok(),
-                        threads: Value::Available(task.threads),
-                        read_at: now,
-                        read_in: timestamp,
-                        grew_at: Used::grew_at(earlier.as_ref(), task.cpu_ticks, now),
-                    };
-                    (
-                        cpu_percent,
-                        memory_bytes,
-                        disk_read,
-                        disk_write,
-                        Value::Available(task.threads),
-                        Ok(used),
-                    )
+            let known = match entry {
+                Entry::Occupied(known) if known.get().is_unchanged(&version, &brief) => {
+                    known.into_mut()
                 }
-                // Its CPU time had not grown at its newest read, so it used
-                // no CPU and moved no data then, and it keeps that read's
-                // footprint and threads.
-                TaskInfo::Resting(used) => (
-                    self.cpu_percent(Some(&used), used.cpu_ticks, now),
-                    used.rusage.map_or(
-                        Value::Unavailable(Unavailable::NeedsEarlierSample),
-                        |rusage| Value::Available(rusage.footprint_bytes as f64),
-                    ),
-                    Value::Available(0.0),
-                    Value::Available(0.0),
-                    used.threads.clone(),
-                    Ok(used),
-                ),
-                TaskInfo::Missing(reason) => {
-                    match helper_usages.remove(&pid).unwrap_or(Err(reason)) {
-                        Ok(usage) => {
-                            let earlier =
-                                earlier_used.filter(|used| used.started_at == usage.started_at);
-                            let cpu_percent =
-                                self.cpu_percent(earlier.as_ref(), usage.cpu_ticks, now);
-                            let used = Used {
-                                started_at: usage.started_at,
-                                cpu_ticks: usage.cpu_ticks,
-                                rusage: None,
-                                threads: usage.threads.clone(),
-                                read_at: now,
-                                read_in: timestamp,
-                                grew_at: Used::grew_at(earlier.as_ref(), usage.cpu_ticks, now),
-                            };
-                            (
-                                cpu_percent,
-                                Value::Available(usage.footprint_bytes as f64),
-                                // The Helper's reply has no disk totals.
-                                Value::Unavailable(Unavailable::NeedsHelper),
-                                Value::Unavailable(Unavailable::NeedsHelper),
-                                usage.threads,
-                                Ok(used),
-                            )
+                entry => {
+                    let looked_up = Known::look_up(pid, version, &brief, &mut self.users, now);
+                    match entry {
+                        // A changed Process may still be the one measured
+                        // before: `Used::started_at` tells.
+                        Entry::Occupied(known) => {
+                            let known = known.into_mut();
+                            let earlier = mem::replace(known, looked_up);
+                            known.usage = earlier.usage;
+                            known
                         }
-                        Err(reason) => (
-                            Value::Unavailable(reason.clone()),
-                            Value::Unavailable(reason.clone()),
-                            Value::Unavailable(reason.clone()),
-                            Value::Unavailable(reason.clone()),
-                            Value::Unavailable(reason.clone()),
-                            Err(reason),
-                        ),
+                        Entry::Vacant(unknown) => unknown.insert(looked_up),
                     }
                 }
             };
-            let idle_read_at = match &usage {
+            known.seen_at = now;
+            known.refused = matches!(task, TaskInfo::Missing(Unavailable::NeedsHelper));
+            let values = match (task, &known.usage) {
+                (TaskInfo::Read(task), _) => {
+                    let (values, used) =
+                        task.measure(pid, known.usage.as_ref().ok(), &self.clock, now, timestamp);
+                    known.usage = Ok(used);
+                    values
+                }
+                (TaskInfo::Resting, Ok(used)) => used.resting_values(&self.clock, now),
+                (TaskInfo::Resting, Err(reason)) => Values::unavailable(reason),
+                (TaskInfo::Missing(reason), _) => {
+                    let values = Values::unavailable(&reason);
+                    if known.refused {
+                        refused.push(processes.len());
+                    } else {
+                        known.usage = Err(reason);
+                    }
+                    values
+                }
+            };
+            let idle_read_at = match &known.usage {
                 Ok(used) if used.read_less_often(now) => Some(used.read_in),
                 _ => None,
             };
             let (download, upload) = traffic.speeds(pid, brief.uid);
+            let program = &known.program;
             processes.push(Process {
                 pid,
-                pid_version,
+                pid_version: program.pid_version.clone(),
                 name: program.name.clone(),
-                user: user.clone(),
+                user: known.user.clone(),
                 protected: Value::Available(brief.uid != self.own_uid),
                 volume: program.volume.clone(),
                 path: program.path.clone(),
@@ -414,29 +376,21 @@ impl ProcessReader {
                 parent_pid: Value::Available(brief.parent_pid),
                 responsible_pid: program.responsible_pid.clone(),
                 started_at: program.started_at.clone(),
-                cpu_percent,
-                memory_bytes,
+                cpu_percent: values.cpu_percent,
+                memory_bytes: values.memory_bytes,
                 gpu_percent: gpu_times.percent(pid),
-                disk_read_bytes_per_second: disk_read,
-                disk_write_bytes_per_second: disk_write,
-                threads,
+                disk_read_bytes_per_second: values.disk_read,
+                disk_write_bytes_per_second: values.disk_write,
+                threads: values.threads,
                 download_bytes_per_second: download,
                 upload_bytes_per_second: upload,
                 idle_read_at,
             });
-            known.insert(
-                pid,
-                Known {
-                    program,
-                    short_name: brief.short_name,
-                    uid: brief.uid,
-                    user,
-                    usage,
-                    refused,
-                },
-            );
         }
-        self.known = known;
+        if self.known.len() != processes.len() {
+            self.known.retain(|_, known| known.seen_at == now);
+        }
+        self.read_through_helper(&mut processes, &refused, now, timestamp);
         Value::Available(processes)
     }
 
@@ -445,24 +399,66 @@ impl ProcessReader {
         self.traffic.watch(watch);
     }
 
-    /// Asks the Helper for the usage that macOS refused this app, for each
-    /// Process in `found` that needs it. Empty when the Helper does not
-    /// answer, so that usage stays "needs the Helper" (Limited Mode).
-    fn ask_helper(&mut self, found: &[Found]) -> HashMap<u32, Result<Usage, Unavailable>> {
-        let protected: Vec<u32> = found
-            .iter()
-            .filter(|found| found.refused())
-            .map(|found| found.pid)
-            .collect();
-        if protected.is_empty() {
-            return HashMap::new();
+    /// Asks the Helper for the usage that macOS refused this app, for the
+    /// Processes at the places `refused` in `processes`, and fills it in. A
+    /// Process the Helper does not answer for keeps "needs the Helper"
+    /// (Limited Mode).
+    fn read_through_helper(
+        &mut self,
+        processes: &mut [Process],
+        refused: &[usize],
+        now: Instant,
+        timestamp: Timestamp,
+    ) {
+        let pids: Vec<u32> = refused.iter().map(|&at| processes[at].pid).collect();
+        let mut usages = if pids.is_empty() {
+            HashMap::new()
+        } else {
+            self.helper.read_usage(&pids).unwrap_or_default()
+        };
+        for &at in refused {
+            let process = &mut processes[at];
+            let Some(known) = self.known.get_mut(&process.pid) else {
+                continue;
+            };
+            let values = match usages.remove(&process.pid) {
+                Some(Ok(usage)) => {
+                    let earlier = known.usage.as_ref().ok();
+                    let (values, used) =
+                        measure_helper(usage, earlier, &self.clock, now, timestamp);
+                    known.usage = Ok(used);
+                    values
+                }
+                Some(Err(reason)) => {
+                    let values = Values::unavailable(&reason);
+                    known.usage = Err(reason);
+                    values
+                }
+                None => {
+                    known.usage = Err(Unavailable::NeedsHelper);
+                    continue;
+                }
+            };
+            process.cpu_percent = values.cpu_percent;
+            process.memory_bytes = values.memory_bytes;
+            process.disk_read_bytes_per_second = values.disk_read;
+            process.disk_write_bytes_per_second = values.disk_write;
+            process.threads = values.threads;
         }
-        self.helper.read_usage(&protected).unwrap_or_default()
     }
+}
 
+/// The clock of the CPU times macOS gives.
+struct CpuClock {
+    /// Nanoseconds per tick of the Mach clock, the unit of CPU times (125/3
+    /// on Apple Silicon, so ticks are not nanoseconds).
+    nanos_per_tick: Result<f64, Unavailable>,
+}
+
+impl CpuClock {
     /// CPU use since the `earlier` read of the same Process (the previous
     /// Sample, unless the Process was idle), where 100 is one core busy.
-    fn cpu_percent(&self, earlier: Option<&Used>, cpu_ticks: u64, now: Instant) -> Value<f64> {
+    fn percent(&self, earlier: Option<&Used>, cpu_ticks: u64, now: Instant) -> Value<f64> {
         let nanos_per_tick = match &self.nanos_per_tick {
             Ok(nanos_per_tick) => *nanos_per_tick,
             Err(reason) => return Value::Unavailable(reason.clone()),
@@ -477,70 +473,104 @@ impl ProcessReader {
         let busy_nanos = (cpu_ticks - earlier.cpu_ticks) as f64 * nanos_per_tick;
         Value::Available(busy_nanos / elapsed_nanos * 100.0)
     }
+}
 
-    fn user_name(&mut self, uid: libc::uid_t) -> String {
-        self.users
-            .entry(uid)
-            .or_insert_with(|| look_up_user(uid))
-            .clone()
-    }
+/// What the Helper's `usage` of a Process says it uses, measured since the
+/// `earlier` read, and what to remember of it.
+fn measure_helper(
+    usage: Usage,
+    earlier: Option<&Used>,
+    clock: &CpuClock,
+    now: Instant,
+    timestamp: Timestamp,
+) -> (Values, Used) {
+    let earlier = earlier.filter(|used| used.started_at == usage.started_at);
+    let values = Values {
+        cpu_percent: clock.percent(earlier, usage.cpu_ticks, now),
+        memory_bytes: Value::Available(usage.footprint_bytes as f64),
+        // The Helper's reply has no disk totals.
+        disk_read: Value::Unavailable(Unavailable::NeedsHelper),
+        disk_write: Value::Unavailable(Unavailable::NeedsHelper),
+        threads: usage.threads.clone(),
+    };
+    let used = Used {
+        started_at: usage.started_at,
+        cpu_ticks: usage.cpu_ticks,
+        rusage: None,
+        threads: usage.threads,
+        read_at: now,
+        read_in: timestamp,
+        grew_at: Used::grew_at(earlier, usage.cpu_ticks, now),
+    };
+    (values, used)
 }
 
 /// The PID version, short name and user of the Process `pid`, and what this
 /// Sample learns of its task info, or `None` when the Process has ended.
 ///
-/// The PID version is read on every Sample, never cached, before the other
-/// details or in the same call: a Process Action names its Process with it.
-///
-/// While the Process rests (`earlier`, at `now`), one call reads its PID
-/// version and BSD info; when its PID version and user still match, its task
-/// info is not read. macOS refuses task info by user. So when it refused
-/// this Process in the previous Sample and the Process still runs as the
-/// same user, ChiBeChi does not ask again.
+/// The PID version is checked or read on every Sample, never assumed: a
+/// Process Action names its Process with it.
 fn read_info(
     pid: u32,
     earlier: Option<&Known>,
     now: Instant,
 ) -> Option<(Value<u32>, Brief, TaskInfo)> {
-    if let Some(earlier) = earlier
-        && let Some(used) = earlier.resting(now)
-        && let Some((version, brief)) = Brief::read_with_version(pid)
-        && earlier.program.pid_version == Some(version)
-        && brief.uid == earlier.uid
-    {
-        return Some((
-            Value::Available(version),
-            brief,
-            TaskInfo::Resting(used.clone()),
-        ));
-    }
-    let version = pid_version(pid);
-    if let Some(earlier) = earlier
-        && earlier.refused
-    {
-        let brief = Brief::read(pid)?;
-        if brief.uid == earlier.uid {
-            return Some((version, brief, TaskInfo::Missing(Unavailable::NeedsHelper)));
+    earlier
+        .and_then(|earlier| read_known(pid, earlier, now))
+        .or_else(|| read_new(pid))
+}
+
+/// [`read_info`] in one call, for a Process known from the previous Sample:
+/// the kernel gives the details only while the PID version is still the
+/// `earlier` one. `None` when it is not, when the Process has ended, or when
+/// its user changed, so [`read_new`] must look.
+///
+/// macOS refuses task info by user. So when it refused this Process in the
+/// previous Sample and the Process still runs as the same user, ChiBeChi does
+/// not ask again. While the Process rests (at `now`), its task info is not
+/// read either.
+fn read_known(pid: u32, earlier: &Known, now: Instant) -> Option<(Value<u32>, Brief, TaskInfo)> {
+    let version = *earlier.program.pid_version.available()?;
+    let unread = if earlier.refused {
+        Some(TaskInfo::Missing(Unavailable::NeedsHelper))
+    } else {
+        earlier.resting(now).then_some(TaskInfo::Resting)
+    };
+    let (brief, task) = match unread {
+        Some(unread) => {
+            // SAFETY: all zeros is a valid `proc_bsdshortinfo`.
+            let mut info: libc::proc_bsdshortinfo = unsafe { mem::zeroed() };
+            pid_info_at_version(pid, version, libc::PROC_PIDT_SHORTBSDINFO, &mut info).ok()?;
+            (Brief::from(info), unread)
         }
-    }
+        None => {
+            // SAFETY: all zeros is a valid `proc_taskallinfo`.
+            let mut info: libc::proc_taskallinfo = unsafe { mem::zeroed() };
+            pid_info_at_version(pid, version, libc::PROC_PIDTASKALLINFO, &mut info).ok()?;
+            (Brief::from(info.pbsd), TaskInfo::Read(Task::from(info)))
+        }
+    };
+    (brief.uid == earlier.uid).then_some((Value::Available(version), brief, task))
+}
+
+/// [`read_info`] for a Process that is new, or changed since the previous
+/// Sample. The PID version is read before the other details, so it is never
+/// newer than them.
+fn read_new(pid: u32) -> Option<(Value<u32>, Brief, TaskInfo)> {
+    let version = pid_version(pid);
     // SAFETY: all zeros is a valid `proc_taskallinfo`.
     let mut info: libc::proc_taskallinfo = unsafe { mem::zeroed() };
     match pid_info(pid, libc::PROC_PIDTASKALLINFO, &mut info) {
         Ok(()) => Some((
             version,
-            Brief {
-                short_name: info.pbsd.pbi_comm,
-                uid: info.pbsd.pbi_uid,
-                parent_pid: info.pbsd.pbi_ppid,
-                suspended: info.pbsd.pbi_status == libc::SSTOP,
-            },
-            TaskInfo::Read(Task {
-                started_at: info.pbsd.pbi_start_tvsec * 1_000_000 + info.pbsd.pbi_start_tvusec,
-                cpu_ticks: info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
-                threads: f64::from(info.ptinfo.pti_threadnum),
-            }),
+            Brief::from(info.pbsd),
+            TaskInfo::Read(Task::from(info)),
         )),
-        Err(reason) => Some((version, Brief::read(pid)?, TaskInfo::Missing(reason))),
+        Err(reason) => Some((
+            version,
+            Brief::from(short_info(pid)?),
+            TaskInfo::Missing(reason),
+        )),
     }
 }
 
@@ -575,7 +605,7 @@ impl Program {
             Value::Unavailable(reason) => Value::Unavailable(reason.clone()),
         };
         Self {
-            pid_version: None,
+            pid_version: Value::Unavailable(Unavailable::NeedsEarlierSample),
             name,
             path,
             volume,
@@ -594,34 +624,25 @@ struct Brief {
     suspended: bool,
 }
 
-impl Brief {
-    /// Reads the short BSD info, or `None` when the Process has ended.
-    fn read(pid: u32) -> Option<Self> {
-        short_info(pid).map(|info| Self {
+impl From<libc::proc_bsdshortinfo> for Brief {
+    fn from(info: libc::proc_bsdshortinfo) -> Self {
+        Self {
             short_name: info.pbsi_comm,
             uid: info.pbsi_uid,
             parent_pid: info.pbsi_ppid,
             suspended: info.pbsi_status == libc::SSTOP,
-        })
+        }
     }
+}
 
-    /// Reads the PID version and the BSD info in one call, or `None` when
-    /// the Process has ended or runs as another user: macOS gives this only
-    /// for the user's own Processes.
-    fn read_with_version(pid: u32) -> Option<(u32, Self)> {
-        // SAFETY: all zeros is a valid `BsdInfoWithUniqueId`.
-        let mut info: BsdInfoWithUniqueId = unsafe { mem::zeroed() };
-        pid_info(pid, PROC_PIDT_BSDINFOWITHUNIQID, &mut info).ok()?;
-        Some((
-            // As in `pid_version`.
-            info.unique.id_version as u32,
-            Self {
-                short_name: info.bsd.pbi_comm,
-                uid: info.bsd.pbi_uid,
-                parent_pid: info.bsd.pbi_ppid,
-                suspended: info.bsd.pbi_status == libc::SSTOP,
-            },
-        ))
+impl From<libc::proc_bsdinfo> for Brief {
+    fn from(info: libc::proc_bsdinfo) -> Self {
+        Self {
+            short_name: info.pbi_comm,
+            uid: info.pbi_uid,
+            parent_pid: info.pbi_ppid,
+            suspended: info.pbi_status == libc::SSTOP,
+        }
     }
 }
 
@@ -632,6 +653,74 @@ struct Task {
     started_at: u64,
     cpu_ticks: u64,
     threads: f64,
+}
+
+impl Task {
+    /// What this read of the Process `pid` says it uses, measured since the
+    /// `earlier` read, and what to remember of it.
+    fn measure(
+        &self,
+        pid: u32,
+        earlier: Option<&Used>,
+        clock: &CpuClock,
+        now: Instant,
+        timestamp: Timestamp,
+    ) -> (Values, Used) {
+        let earlier = earlier.filter(|used| used.started_at == self.started_at);
+        let earlier_rusage = earlier.and_then(|used| used.rusage);
+        let (rusage, disk_read, disk_write) = match (earlier, earlier_rusage) {
+            // A Process's own memory and disk use change only while it runs,
+            // so one that used no CPU since the previous Sample keeps its
+            // footprint and moved no data, without a new call. (Checked on
+            // macOS 27.3: over one second, none of ~630 Processes that used
+            // no CPU changed footprint.)
+            (Some(earlier), Some(rusage)) if earlier.cpu_ticks == self.cpu_ticks => {
+                (Ok(rusage), Value::Available(0.0), Value::Available(0.0))
+            }
+            _ => match Rusage::read(pid, now) {
+                Ok(rusage) => (
+                    Ok(rusage),
+                    rusage.per_second(earlier_rusage, |r| r.disk_read_bytes),
+                    rusage.per_second(earlier_rusage, |r| r.disk_write_bytes),
+                ),
+                Err(reason) => (
+                    Err(reason.clone()),
+                    Value::Unavailable(reason.clone()),
+                    Value::Unavailable(reason),
+                ),
+            },
+        };
+        let values = Values {
+            cpu_percent: clock.percent(earlier, self.cpu_ticks, now),
+            memory_bytes: match &rusage {
+                Ok(rusage) => Value::Available(rusage.footprint_bytes as f64),
+                Err(reason) => Value::Unavailable(reason.clone()),
+            },
+            disk_read,
+            disk_write,
+            threads: Value::Available(self.threads),
+        };
+        let used = Used {
+            started_at: self.started_at,
+            cpu_ticks: self.cpu_ticks,
+            rusage: rusage.ok(),
+            threads: Value::Available(self.threads),
+            read_at: now,
+            read_in: timestamp,
+            grew_at: Used::grew_at(earlier, self.cpu_ticks, now),
+        };
+        (values, used)
+    }
+}
+
+impl From<libc::proc_taskallinfo> for Task {
+    fn from(info: libc::proc_taskallinfo) -> Self {
+        Self {
+            started_at: info.pbsd.pbi_start_tvsec * 1_000_000 + info.pbsd.pbi_start_tvusec,
+            cpu_ticks: info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
+            threads: f64::from(info.ptinfo.pti_threadnum),
+        }
+    }
 }
 
 impl Rusage {
@@ -669,33 +758,6 @@ impl Rusage {
         }
         Value::Available((current - then) as f64 / seconds)
     }
-}
-
-/// `struct proc_uniqidentifierinfo`, from XNU's private
-/// `sys/proc_info_private.h`, the layout `chibechi_helper::libproc` reads
-/// the PID version from.
-#[repr(C)]
-#[allow(
-    dead_code,
-    reason = "macOS fills every field; ChiBeChi reads only the PID version"
-)]
-struct UniqueIdentifierInfo {
-    uuid: [u8; 16],
-    unique_id: u64,
-    parent_unique_id: u64,
-    id_version: i32,
-    reserved: [u32; 5],
-}
-
-/// `PROC_PIDT_BSDINFOWITHUNIQID`, from the same private header: the BSD info
-/// and the unique identifiers in one call. macOS gives it only for the
-/// user's own Processes.
-const PROC_PIDT_BSDINFOWITHUNIQID: c_int = 18;
-
-#[repr(C)]
-struct BsdInfoWithUniqueId {
-    bsd: libc::proc_bsdinfo,
-    unique: UniqueIdentifierInfo,
 }
 
 /// The PID version, when the reads `before` and `after` a Process's other
