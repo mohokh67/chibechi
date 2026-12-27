@@ -1,19 +1,33 @@
-//! Which reads each Sample makes for what the main window has on show. These
-//! reads cost CPU time and feed only what the user looks at. History and the
-//! Diagnosis never need them: what they use is read on every Sample.
+//! Which reads each Sample makes for what the main window has on show, and how
+//! often ChiBeChi takes one. These reads cost CPU time and feed only what the
+//! user looks at. History and the Diagnosis never need them: what they use is
+//! read on every Sample.
 
-use crate::{Monitor, Platform};
+use std::time::Duration;
 
-/// What the main window has on show, as far as it decides what Samples read.
+use crate::{Monitor, Platform, UpdateRate};
+
+/// The time from one Sample to the next while the main window is closed, to
+/// save CPU time: only History and the Diagnosis use the Samples then. An
+/// update rate that is slower stays as it is. The 1 hour chart has a point for
+/// each 10 seconds, so keep this below that, or the chart gets gaps.
+pub const CLOSED_INTERVAL: Duration = Duration::from_secs(5);
+
+/// What the main window has on show, as far as it decides what Samples read
+/// and how often ChiBeChi takes one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum OnShow {
-    /// The main window is closed, or no part of it can be seen, such as while
-    /// it is minimized. ChiBeChi then samples only for History and the
-    /// Diagnosis, as after a start with no window.
+    /// The main window is closed, as after a start with no window. ChiBeChi
+    /// then samples only for History and the Diagnosis, and less often
+    /// ([`CLOSED_INTERVAL`]). Another window, such as Settings, does not count.
     #[default]
-    Nothing,
+    Closed,
+    /// The main window is open, but no part of it can be seen, such as while
+    /// it is minimized. Samples read no more than with it closed, but come at
+    /// the update rate.
+    OutOfView,
     /// The Overview, the page people leave ChiBeChi on. It gets by with the
-    /// reads of [`OnShow::Nothing`].
+    /// reads of [`OnShow::Closed`].
     Overview,
     Network,
     Ports,
@@ -39,7 +53,7 @@ impl OnShow {
             ..none
         };
         match self {
-            OnShow::Nothing | OnShow::Overview => none,
+            OnShow::Closed | OnShow::OutOfView | OnShow::Overview => none,
             OnShow::OtherPage => processes,
             OnShow::Network => Watches {
                 wifi: true,
@@ -68,6 +82,16 @@ impl OnShow {
                 protected_traffic: network && protected,
                 ..processes
             },
+        }
+    }
+
+    /// The time from one Sample to the next, when the user picked
+    /// `update_rate`.
+    pub fn sample_interval(self, update_rate: UpdateRate) -> Duration {
+        let interval = update_rate.interval();
+        match self {
+            OnShow::Closed => interval.max(CLOSED_INTERVAL),
+            _ => interval,
         }
     }
 }

@@ -1,17 +1,18 @@
 //! What Samples read for what the main window has on show, through the core
 //! API with a FakePlatform: each page and Process Detail has its own reads;
 //! with no window they all stop, and say so, and start again with the window;
-//! and History and the Diagnosis get the same either way.
+//! and History and the Diagnosis get the same either way. And how often a
+//! Sample comes for it.
 
 use std::fs::{self, File};
 use std::io::BufReader;
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    FakePlatform, Finding, HISTORY_SIZE_CAP, HelperSockets, HelperTraffic, History,
-    LocationPermission, Monitor, OnShow, Point, Process, ProgramVolume, Protocol, Sample,
+    CLOSED_INTERVAL, FakePlatform, Finding, HISTORY_SIZE_CAP, HelperSockets, HelperTraffic,
+    History, LocationPermission, Monitor, OnShow, Point, Process, ProgramVolume, Protocol, Sample,
     SavedOverview, Socket, SocketId, SocketTraffic, TcpState, TimeRange, Timestamp, Unavailable,
-    Value, Watches, WiFi, read_sample_file,
+    UpdateRate, Value, Watches, WiFi, read_sample_file,
 };
 
 /// Everything the main window can have on show that is not nothing.
@@ -217,7 +218,24 @@ fn each_page_and_process_detail_has_only_the_reads_it_shows() {
     for (on_show, expected) in EVERYTHING.into_iter().zip(expected) {
         assert_eq!(on_show.watches(), expected, "{on_show:?}");
     }
-    assert_eq!(OnShow::Nothing.watches(), Watches::default());
+    assert_eq!(OnShow::Closed.watches(), Watches::default());
+    assert_eq!(OnShow::OutOfView.watches(), Watches::default());
+}
+
+#[test]
+fn samples_come_every_5_seconds_only_while_the_window_is_closed() {
+    assert_eq!(CLOSED_INTERVAL, Duration::from_secs(5));
+    assert_eq!(OnShow::default(), OnShow::Closed);
+    for rate in UpdateRate::ALL {
+        for on_show in EVERYTHING.into_iter().chain([OnShow::OutOfView]) {
+            assert_eq!(on_show.sample_interval(rate), rate.interval());
+        }
+        // Never more often than the user asked for.
+        assert_eq!(
+            OnShow::Closed.sample_interval(rate),
+            rate.interval().max(CLOSED_INTERVAL)
+        );
+    }
 }
 
 #[test]
@@ -239,7 +257,7 @@ fn with_no_window_every_read_of_a_page_stops_and_is_unavailable_never_0() {
             "{on_show:?}"
         );
 
-        show(&mut monitor, OnShow::Nothing);
+        show(&mut monitor, OnShow::Closed);
 
         assert_eq!(monitor.platform().watching(), at_the_start, "{on_show:?}");
         // At once, and in every later Sample.
@@ -264,7 +282,7 @@ fn a_page_that_shows_again_has_its_first_values_at_the_next_sample() {
     assert_eq!(monitor.ports().unwrap().listening_ports.len(), 2);
 
     // The window closes and opens again between two Samples.
-    show(&mut monitor, OnShow::Nothing);
+    show(&mut monitor, OnShow::Closed);
     show(&mut monitor, OnShow::Ports);
     assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
     monitor.take_sample();
@@ -285,7 +303,7 @@ fn no_speed_spans_the_time_with_no_window() {
     assert_eq!(download(&monitor, UPDATER), Value::Available(1_000.0));
 
     // Also when no Sample came in between.
-    show(&mut monitor, OnShow::Nothing);
+    show(&mut monitor, OnShow::Closed);
     show(&mut monitor, OnShow::Processes);
     monitor.take_sample();
     assert_eq!(download(&monitor, UPDATER), NOT_MEASURED);
@@ -348,7 +366,7 @@ fn kept(name: &str, on_show: OnShow, later: OnShow) -> Kept {
 #[test]
 fn history_and_the_diagnosis_get_every_sample_with_no_window() {
     let with_window = kept("window", OnShow::Processes, OnShow::Processes);
-    let closed = kept("closed", OnShow::Processes, OnShow::Nothing);
+    let closed = kept("closed", OnShow::Processes, OnShow::Closed);
 
     assert_eq!(closed, with_window);
     // And they are not both empty.

@@ -77,6 +77,34 @@ fn live_total_cpu_keeps_only_the_last_60_seconds() {
 }
 
 #[test]
+fn live_total_cpu_shows_the_samples_taken_while_the_window_was_closed_as_they_were() {
+    // A Sample every 5 seconds, then the window opens and they come each second.
+    let samples: Vec<Sample> = recorded_samples()
+        .into_iter()
+        .enumerate()
+        .filter(|(index, _)| *index >= 50 || index % 5 == 0)
+        .map(|(_, sample)| sample)
+        .collect();
+    let mut monitor = Monitor::new(FakePlatform::new(samples.clone()));
+    for _ in &samples {
+        monitor.take_sample();
+    }
+
+    let points = monitor.total_cpu(TimeRange::Live).unwrap();
+
+    let newest = samples.last().unwrap().timestamp;
+    let last_60_seconds: Vec<&Sample> = samples
+        .iter()
+        .filter(|sample| newest.duration_since(sample.timestamp) <= LIVE_SPAN)
+        .collect();
+    assert!(
+        last_60_seconds[0].timestamp < samples[10].timestamp,
+        "the chart reaches back into the time with the window closed"
+    );
+    assert_eq!(points, total_cpu_points(last_60_seconds));
+}
+
+#[test]
 fn past_time_ranges_need_history() {
     // A Monitor without History, as when ChiBeChi cannot open it.
     let mut monitor = Monitor::new(FakePlatform::new(recorded_samples()));
