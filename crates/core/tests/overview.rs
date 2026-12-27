@@ -93,7 +93,7 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 
@@ -230,9 +230,39 @@ fn a_memory_share_that_counts_a_process_read_less_often_says_so() {
     assert_eq!(
         monitor.summary(),
         "Memory pressure is high. Google Chrome uses 38% of memory. Counts a Process read less \
-         often: ChiBeChi reads a Process whose CPU time has not grown for 5 seconds only once \
-         every 5 seconds, to save CPU time, so this can be up to 5 seconds old. The CPU, GPU, \
-         disk and network are idle."
+         often: ChiBeChi reads a Process that uses no CPU only once every 5 seconds, to save \
+         CPU time, so this can be up to 5 seconds old. The CPU, GPU, disk and network are idle."
+    );
+}
+
+#[test]
+fn sensors_read_less_often_say_so_on_their_tile_and_in_the_summary() {
+    let hot = |sample: &mut Sample| {
+        calm(sample);
+        sample.sensors.chip_temperature = Value::Available(99.0);
+    };
+    let fresh = monitor_after(hot);
+    let kept = monitor_after(|sample| {
+        hot(sample);
+        sample.sensors.slow_read_at = Some(Timestamp::from(
+            UNIX_EPOCH + Duration::from_millis(1798125118253),
+        ));
+    });
+
+    assert_eq!(fresh.tile_note(Tile::Sensors), None);
+    assert!(fresh.summary().contains(" (99°C)."), "{}", fresh.summary());
+    for tile in Tile::ALL {
+        let note = kept.tile_note(tile);
+        assert_eq!(note.is_some(), tile == Tile::Sensors, "{tile:?}: {note:?}");
+    }
+    assert_eq!(
+        kept.tile_note(Tile::Sensors).unwrap(),
+        "Read every 5 seconds while the Sensors page is closed, to save CPU time."
+    );
+    assert!(
+        kept.summary().contains(" (99°C, up to 5 seconds old)."),
+        "{}",
+        kept.summary()
     );
 }
 

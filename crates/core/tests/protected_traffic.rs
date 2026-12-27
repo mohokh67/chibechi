@@ -52,7 +52,7 @@ fn process(pid: u32, name: &str, user: &str) -> Process {
         download_bytes_per_second: speed(400.0),
         upload_bytes_per_second: speed(40.0),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 

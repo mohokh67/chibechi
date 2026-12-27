@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use chibechi_core::{BatteryDetail, Monitor, Platform, Sensor, TimeRange, Unavailable, Value};
+use chibechi_core::{
+    BatteryDetail, IDLE_READ_INTERVAL, Monitor, Platform, Sensor, TimeRange, Unavailable, Value,
+};
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString, Styled, div,
     prelude::FluentBuilder,
@@ -28,6 +30,15 @@ pub fn render(
         .p_6()
         .gap_6()
         .child(div().text_2xl().child("Sensors"))
+        .child(note(
+            format!(
+                "While this page is closed, ChiBeChi reads the Sensors only once every {} \
+                 seconds, to save CPU time. The charts then keep each reading until the next \
+                 one, so that part of them has steps. CPU and GPU power have none.",
+                IDLE_READ_INTERVAL.as_secs()
+            ),
+            cx,
+        ))
         .child(section("Temperatures", Sensor::TEMPERATURES.map(chart)))
         .child(section("Fans", fans(monitor, chart, cx)))
         .child(section("Power", Sensor::POWER.map(chart)))

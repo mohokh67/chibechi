@@ -1,8 +1,12 @@
-//! The list of every running Process, from two calls per Sample that need no
-//! root: one gives the PID, short name, user, parent, run state and start time
-//! of every Process at once (`KERN_PROC_ALL`), and one gives the PIDs whose
-//! Process ran another program or ended since the previous Sample (a kernel
-//! queue, `EVFILT_PROC`).
+//! The list of every running Process, from two calls that need no root: one
+//! gives the PID, short name, user, parent, run state and start time of every
+//! Process at once (`KERN_PROC_ALL`), and one gives the PIDs whose Process ran
+//! another program or ended since the previous Sample (a kernel queue,
+//! `EVFILT_PROC`).
+//!
+//! Every Sample makes the second call. While no page needs the newest list,
+//! the first is made only once in [`IDLE_READ_INTERVAL`], so a new Process
+//! shows up to that late, and so does a new parent, user or Suspended state.
 //!
 //! macOS changes a Process's PID version only when it starts and when it runs
 //! another program (`exec`). So the PID version read for a watched Process
@@ -15,12 +19,13 @@ use std::io;
 use std::mem::{self, offset_of, size_of};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
+use std::time::Instant;
 
-use chibechi_core::Unavailable;
+use chibechi_core::{IDLE_READ_INTERVAL, Unavailable};
 use rustc_hash::FxHashSet;
 
 /// Lists every running Process, and tells which PIDs have changed hands or
-/// program since the previous list.
+/// program since the previous read.
 pub(super) struct ProcessList {
     /// What the kernel fills, kept so that it is big enough at once for the
     /// next Sample.
@@ -29,8 +34,12 @@ pub(super) struct ProcessList {
     count: usize,
     /// Where the kernel tells of changes, or `None` when macOS gave no queue.
     changes: Option<OwnedFd>,
-    /// The PIDs the kernel told of since the list before the newest one.
+    /// The PIDs the kernel told of since the read before the newest one.
     changed: FxHashSet<u32>,
+    /// When the newest list was made, or `None` when there is none.
+    listed_at: Option<Instant>,
+    /// When a Process Action was last sent ([`ProcessList::expect_changes`]).
+    expecting_since: Option<Instant>,
 }
 
 /// One Process of the list.
@@ -59,19 +68,38 @@ impl ProcessList {
             count: 0,
             changes,
             changed: FxHashSet::default(),
+            listed_at: None,
+            expecting_since: None,
         }
     }
 
-    /// Reads the list and then the changes, in that order: a change before
-    /// the list was made is then always among the changes.
-    pub(super) fn read(&mut self) -> Result<(), Unavailable> {
-        self.count = self.fill()?;
+    /// Reads the list, if it is due or `anew` asks for it, and then the
+    /// changes, in that order: a change before the list was made is then
+    /// always among the changes.
+    pub(super) fn read(&mut self, anew: bool) -> Result<(), Unavailable> {
+        let now = Instant::now();
+        let is_recent = |then: Instant| now.duration_since(then) < IDLE_READ_INTERVAL;
+        let stands = self.listed_at.is_some_and(is_recent);
+        let expecting = self.expecting_since.is_some_and(is_recent);
+        if anew || expecting || !stands {
+            self.listed_at = None;
+            self.count = self.fill()?;
+            self.listed_at = Some(now);
+        }
         self.read_changes();
         Ok(())
     }
 
-    /// The Processes of the newest list, newest first, without those that have
-    /// ended and wait for their parent to notice.
+    /// Makes a new list at every read for the next [`IDLE_READ_INTERVAL`],
+    /// because a Process Action was just sent and a Process can take a moment
+    /// to obey it.
+    pub(super) fn expect_changes(&mut self) {
+        self.expecting_since = Some(Instant::now());
+    }
+
+    /// The Processes of the newest list, newest first, without those that had
+    /// ended and waited for their parent to notice. One that has ended since
+    /// is still here, but [`ProcessList::may_have_changed`] tells of it.
     pub(super) fn processes(&self) -> impl Iterator<Item = Brief> {
         self.entries[..self.count]
             .iter()
@@ -79,7 +107,7 @@ impl ProcessList {
             .map(Brief::from)
     }
 
-    /// Whether the Process that has `pid` may have changed since the list
+    /// Whether the Process that has `pid` may have changed since the read
     /// before the newest one: the kernel told so, or tells nothing at all.
     pub(super) fn may_have_changed(&self, pid: u32) -> bool {
         self.changes.is_none() || self.changed.contains(&pid)
@@ -284,7 +312,7 @@ fn list_error(error: io::Error) -> Unavailable {
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
 
     use chibechi_helper::libproc::short_info;
 
@@ -297,7 +325,7 @@ mod tests {
             .spawn()
             .unwrap();
         let mut list = ProcessList::new();
-        list.read().unwrap();
+        list.read(false).unwrap();
         // This process, launchd (of another user) and a child.
         for pid in [std::process::id(), 1, child.id()] {
             let listed = list.processes().find(|brief| brief.pid == pid).unwrap();
@@ -321,14 +349,46 @@ mod tests {
         let mut list = ProcessList::new();
         assert!(list.watch(child.id()));
         assert!(list.watch(1), "a Process of another user needs no root");
-        list.read().unwrap();
+        list.read(true).unwrap();
         assert!(!list.may_have_changed(1));
 
         child.kill().unwrap();
         child.wait().unwrap();
-        list.read().unwrap();
+        // The list stands, and the kernel tells all the same.
+        list.read(false).unwrap();
         assert!(list.may_have_changed(child.id()));
         assert!(!list.may_have_changed(1));
         assert!(!list.watch(child.id()), "it has ended");
+    }
+
+    #[test]
+    fn a_list_stands_until_a_page_or_a_process_action_needs_a_new_one() {
+        let cat = || {
+            Command::new("/bin/cat")
+                .stdin(Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let has = |list: &ProcessList, child: &Child| {
+            list.processes().any(|brief| brief.pid == child.id())
+        };
+        let mut list = ProcessList::new();
+        list.read(false).unwrap();
+
+        let mut first = cat();
+        list.read(false).unwrap();
+        assert!(!has(&list, &first));
+        list.read(true).unwrap();
+        assert!(has(&list, &first));
+
+        let mut second = cat();
+        list.expect_changes();
+        list.read(false).unwrap();
+        assert!(has(&list, &second));
+
+        for child in [&mut first, &mut second] {
+            child.kill().unwrap();
+            child.wait().unwrap();
+        }
     }
 }

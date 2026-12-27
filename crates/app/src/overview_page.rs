@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use chibechi_core::{
-    Finding, Level, Monitor, Platform, Resource, SavedFinding, TOTAL_CPU, Tile, TileValue,
-    TimeRange,
+    Finding, IDLE_READ_INTERVAL, Level, Monitor, Platform, Resource, SavedFinding, TOTAL_CPU, Tile,
+    TileValue, TimeRange,
 };
 use gpui::{
     AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
@@ -113,11 +113,24 @@ pub fn render(
                 .gap_4()
                 .children(Tile::ALL.iter().enumerate().map(|(index, &tile)| {
                     let values = overview.tiles.get(index).map_or(&[][..], Vec::as_slice);
-                    tile_card(tile, values, open, cx)
+                    let note = (range == TimeRange::Live)
+                        .then(|| monitor.tile_note(tile))
+                        .flatten();
+                    tile_card(tile, values, note, open, cx)
                 })),
         )
         .child(time.chart(&TOTAL_CPU, |range| monitor.total_cpu(range), cx))
         .child(time.top_list(Resource::Cpu, monitor, cx))
+        .children((range == TimeRange::Live).then(|| {
+            muted(
+                format!(
+                    "While this page is open, a new Process can show up to {} seconds late, to \
+                     save CPU time.",
+                    IDLE_READ_INTERVAL.as_secs()
+                ),
+                cx,
+            )
+        }))
         .overflow_y_scrollbar()
 }
 
@@ -184,9 +197,15 @@ fn finding_card(
     )
 }
 
-/// A tile with `values`, the main values of one part of the Mac, which
-/// opens its page.
-fn tile_card(tile: Tile, values: &[TileValue], open: &OpenPage, cx: &App) -> impl IntoElement {
+/// A tile with `values`, the main values of one part of the Mac, and the
+/// `note` that says how old they can be. It opens the part's page.
+fn tile_card(
+    tile: Tile,
+    values: &[TileValue],
+    note: Option<String>,
+    open: &OpenPage,
+    cx: &App,
+) -> impl IntoElement {
     keyboard::tab_stop(
         clickable(tile.name(), Page::of(tile), open, cx)
             .gap_2()
@@ -195,7 +214,8 @@ fn tile_card(tile: Tile, values: &[TileValue], open: &OpenPage, cx: &App) -> imp
                 values
                     .iter()
                     .map(|shown| metric_view::value_line(shown.metric, &shown.value)),
-            ),
+            )
+            .children(note.map(|note| muted(note, cx))),
     )
 }
 
