@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "deny": [
+      "Bash(git push * main)",
+      "Bash(git push * master)",
+      "Bash(git push * HEAD:main)",
+      "Bash(git push * HEAD:master)",
+      "Bash(git push --force *)",
+      "Bash(git push -f *)",
+      "Bash(git -C * push * main)",
+      "Bash(git -C * push * master)",
+      "Bash(git -C * push * HEAD:main)",
+      "Bash(git -C * push * HEAD:master)",
+      "Bash(git -C * push --force *)",
+      "Bash(git -C * push -f *)"
+    ]
+  }
+}
