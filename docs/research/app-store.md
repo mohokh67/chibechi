@@ -2,7 +2,7 @@
 
 Research for #59, done on 2026-12-24 against Apple's developer documentation, the App Review Guidelines (last updated October 16, 2026 [1]) and the public store pages of other system monitors. The question: can ChiBeChi ship in the Mac App Store, what would a store edition keep, and is it worth it? The decision is the user's. ADR 0009 records the options and the recommendation.
 
-Numbers in brackets point to the sources at the end. "Repo" means a fact from this repository (an ADR, `AGENTS.md` or the code).
+Numbers in brackets point to the sources at the end. "Repo" means a fact from this repository (an ADR, `AGENTS.md`, an area file in `docs/agents/` or the code).
 
 ## Summary
 
