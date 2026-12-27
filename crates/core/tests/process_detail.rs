@@ -448,6 +448,24 @@ fn one_hidden_field_is_enough_to_say_the_helper_is_needed() {
 }
 
 #[test]
+fn an_environment_macos_leaves_out_does_not_ask_for_the_helper() {
+    // As the real Platform reads a program of macOS, with and without the
+    // Helper.
+    let left_out = Unavailable::MacOsError("KERN_PROCARGS2 gave no environment".into());
+    let fields = DetailFields {
+        environment: Value::Unavailable(left_out.clone()),
+        ..cargo_fields()
+    };
+
+    assert_eq!(
+        left_out.text(),
+        "Unavailable: macOS did not give this value (KERN_PROCARGS2 gave no environment)"
+    );
+    // So Process Detail shows no link to the install step.
+    assert!(!fields.needs_helper());
+}
+
+#[test]
 fn fields_the_platform_has_none_for_are_unavailable_not_zero() {
     let zsh = find(&a_mac(), 710);
     let mut monitor = monitor_with(FakePlatform::new(vec![sample_at(0, a_mac())]));
