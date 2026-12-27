@@ -5,7 +5,7 @@ use chibechi_core::{
 };
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
-    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Render, Size,
+    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Point, Render, Size,
     StyleRefinement, Styled, Subscription, Window, WindowBounds, WindowOptions, deferred, div, px,
     size, transparent_black,
 };
@@ -26,8 +26,8 @@ use crate::processes_page::ProcessesPage;
 use crate::still::{self, Still};
 use crate::time_range::{self, TimeRangeView, ToolbarContent};
 use crate::{
-    cpu_page, disk_page, gpu_page, limited_mode, memory_page, network_page, onboarding, palette,
-    sampler, sensors_page, settings, surface, version_check, windows,
+    cpu_page, disk_page, gpu_page, limited_mode, memory_page, metric_view, network_page,
+    onboarding, palette, sampler, sensors_page, settings, surface, version_check, windows,
 };
 
 /// Shows a page of the main window, opening the window if it is closed.
@@ -170,6 +170,8 @@ pub struct MainWindow {
     /// or on another Space, and a display that sleeps, and does not say
     /// which. It draws nothing then, so nothing here reads.
     visible: bool,
+    /// Where the pointer was when the window was last drawn.
+    pointer: Point<Pixels>,
     time: TimeRangeView,
     open_page: OpenPage,
     overview: Overview,
@@ -350,6 +352,7 @@ impl MainWindow {
         let mut main_window = Self {
             page,
             visible: window.is_visible(),
+            pointer: window.mouse_position(),
             time,
             open_page,
             overview: Overview::default(),
@@ -461,6 +464,9 @@ impl MainWindow {
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
         self.show_onboarding(cx);
         if self.visible {
+            // A glide draws the whole window about 10 times. With the pointer at
+            // rest over a live chart, each Sample would start one.
+            metric_view::set_glide(false, cx);
             self.show_newest(cx);
         }
     }
@@ -708,6 +714,11 @@ fn sidebar(content: &SidebarContent, open: &OpenPage, cx: &App) -> AnyElement {
 
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pointer = window.mouse_position();
+        if pointer != self.pointer {
+            self.pointer = pointer;
+            metric_view::set_glide(true, cx);
+        }
         let interval = settings::get(cx).update_rate.interval();
         let body = if self.detail_open(cx) {
             self.process_detail.clone().into_any_element()
@@ -803,7 +814,9 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use chibechi_core::{CLOSED_INTERVAL, Unavailable, UpdateRate, read_sample_file};
-    use gpui::{Entity, TestAppContext, WindowHandle, WindowVisibility};
+    use gpui::{
+        Entity, Modifiers, TestAppContext, VisualTestContext, WindowHandle, WindowVisibility, point,
+    };
 
     use super::*;
     use crate::sampler::HistoryFolder;
@@ -1151,5 +1164,45 @@ mod tests {
         assert_eq!(on_show(cx), OnShow::OutOfView);
         cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
         assert_eq!(on_show(cx), OnShow::Network);
+    }
+
+    /// Lets the window draw until nothing in it asks for one more frame, and
+    /// gives how many frames that took.
+    fn more_frames(cx: &mut VisualTestContext) -> usize {
+        let mut frames = 0;
+        while cx.update(|window, cx| window.simulate_next_frame(cx)) > 0 {
+            frames += 1;
+            assert!(frames < 1000, "the window never stops drawing");
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+        }
+        frames
+    }
+
+    #[gpui::test]
+    fn a_sample_draws_the_window_once_with_the_pointer_at_rest_over_a_chart(
+        cx: &mut TestAppContext,
+    ) {
+        start(cx);
+        let window = show(Page::Cpu, cx);
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(FIRST_SIZE);
+        for _ in 0..10 {
+            next_sample(cx);
+        }
+        // The line of these few Samples ends left of the first place, so the
+        // newest value is the one nearest to it, and each Sample moves its mark.
+        let chart = |x: f32| point(px(x), px(290.));
+        cx.simulate_mouse_move(chart(740.), None, Modifiers::default());
+        assert!(more_frames(cx) > 0, "the pointer is not over a chart");
+
+        for _ in 0..5 {
+            next_sample(cx);
+            assert_eq!(more_frames(cx), 0);
+        }
+
+        // It still glides after the pointer.
+        cx.simulate_mouse_move(chart(400.), None, Modifiers::default());
+        assert!(more_frames(cx) > 1);
     }
 }
