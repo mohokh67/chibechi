@@ -1,0 +1,36 @@
+name: Dependency check
+
+# Checks Cargo.lock against the RustSec advisory database once a month, or by
+# hand (`gh workflow run audit.yml`). Pushes and PRs do not start it: a new
+# advisory comes from outside, not from a change here. It builds nothing of
+# ChiBeChi, so a Linux runner is enough. .cargo/audit.toml says what fails it,
+# and README.md, "Dependency check", what to do then.
+on:
+  schedule:
+    # 06:17 UTC on the 1st. GitHub starts runs late at the top of an hour.
+    - cron: "17 6 1 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      CARGO_TERM_COLOR: always
+      # Bump on purpose. The advisories themselves are always the newest.
+      CARGO_AUDIT_VERSION: "0.23.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # With the Rust that is on the runner: only this tool is built with it.
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version "$CARGO_AUDIT_VERSION" --locked
+
+      - name: Check Cargo.lock
+        run: cargo audit

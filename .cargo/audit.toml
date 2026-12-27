@@ -1,0 +1,22 @@
+# Settings of `cargo audit`, on a Mac and in .github/workflows/audit.yml.
+# README.md, "Dependency check", says what to do when it fails.
+
+[advisories]
+# Ignore an advisory only by its ID, and only when no update fixes it and it
+# cannot reach ChiBeChi. Say why here, and what takes it off the list.
+ignore = [
+    # zbus 5 (D-Bus, Linux only): a local program can cut it off from the bus.
+    # gpui-base asks for ashpd 0.13, which needs zbus 5, and only zbus 6.9.0
+    # has the fix. No Mac build has zbus in it: `cargo tree -i zbus@5.19.0`
+    # finds nothing. Remove this when a new gpui-component rev drops zbus 5.
+    "RUSTSEC-2026-0724",
+]
+
+[output]
+# A vulnerability always fails the check. An unsound crate can break memory
+# safety, and the Helper runs as root, so it fails too. An unmaintained or a
+# yanked crate only warns: that is not a security flaw by itself, and most come
+# with the pinned gpui revs (ADR 0003), where there is nothing to update to.
+deny = ["unsound"]
+# The default, but cargo-audit refuses an [output] section without it.
+quiet = false

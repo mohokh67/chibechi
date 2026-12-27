@@ -115,6 +115,20 @@ cargo run -p chibechi --example record_samples -- samples.jsonl 70
 
 To catch a real slowdown as it happens, turn on record mode under Developer in Settings. While it is on, the app saves every Sample to a new file in `~/Library/Application Support/ChiBeChi/Recordings/`. These files hold the name, path and user of every Process, so remove the Processes before you commit one as a test fixture: `jq -c "del(.processes)" samples.jsonl`. Each Process's network use is in them only for the Samples taken while the Network page, the Processes page or the Network part of Process Detail was open.
 
+## Dependency check
+
+On the 1st of each month, `.github/workflows/audit.yml` runs `cargo audit`, which compares `Cargo.lock` with the [RustSec](https://rustsec.org) list of security advisories. It fails for a vulnerability and for an unsound crate. An unmaintained or a yanked crate only gives a warning in the log. The settings are in `.cargo/audit.toml`. To start it by hand, run `gh workflow run audit.yml`. To run it on your Mac, install the version that `audit.yml` names (`cargo install cargo-audit --version <version> --locked`), then run `cargo audit`.
+
+When it fails:
+
+1. Read the log of the step "Check Cargo.lock". Each entry names the crate, the advisory (`RUSTSEC-...`), the version with the fix, and what brings the crate in. Entries with "Warning: unmaintained" or "Warning: yanked" are not the cause. If the log shows no advisory, the runner or the network failed: run it again.
+2. Read the advisory. A flaw in a crate of the Helper is urgent, because the Helper runs as root: `cargo tree -p chibechi-helper -i <crate>` shows if the Helper uses it.
+3. If a version with the fix exists, run `cargo update -p <crate> --precise <version>`. Look at the diff of `Cargo.lock`, because cargo can move other crates too. Then run the tests and open a PR.
+4. If cargo refuses that version, another crate holds the old one back. Update that crate. If it is gpui or gpui-component, the fix needs a new pinned revision, which can break the API (`docs/adr/0003-gpui-ui-toolkit.md`).
+5. If no update fixes it, find out if the flaw can reach ChiBeChi. `cargo tree -i <crate>` on a Mac finds nothing for a crate that only other systems use. If it cannot reach ChiBeChi, add the advisory's ID to `ignore` in `.cargo/audit.toml`, with the reason. If it can, open an issue and leave the check red until it is fixed.
+
+After each update of gpui or gpui-component, try to take the IDs out of `ignore` again.
+
 ## License
 
 ChiBeChi is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). The typefaces in `crates/app/fonts` (Geist, Geist Mono and Instrument Serif) have their own license, the SIL Open Font License 1.1, which is in the same folder.
