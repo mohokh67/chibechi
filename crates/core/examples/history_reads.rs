@@ -276,6 +276,7 @@ fn finding(since: Timestamp) -> Finding {
         check: Check::Cpu,
         level: Level::Yellow,
         title: "Example App uses most of the CPU".into(),
+        app_bundle: None,
         explanation: String::new(),
         since,
         evidence: Vec::new(),
