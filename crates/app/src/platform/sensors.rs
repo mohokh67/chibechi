@@ -6,8 +6,15 @@
 //! open-source tools such as macmon and Stats use on Apple Silicon: `Tp` for
 //! the CPU performance cores, `Te` for the efficiency cores, `Tg` for the GPU,
 //! `TH0` for the SSD, `F<n>Ac` for fan speeds and `PSTR` for whole-Mac power.
+//!
+//! One read asks the SMC for about 55 keys, one call each. So while no page
+//! shows them all ([`SensorReader::watch`]), they are read only once in
+//! [`IDLE_READ_INTERVAL`], and the Samples in between keep that read's values
+//! and say so (`Sensors::slow_read_at`).
 
-use chibechi_core::{Sensors, Unavailable, Value};
+use std::time::Instant;
+
+use chibechi_core::{IDLE_READ_INTERVAL, Sensors, Timestamp, Unavailable, Value};
 
 use super::ioreport::MemoryEnergy;
 use super::smc::{FloatKey, Key, Smc};
@@ -18,6 +25,10 @@ pub struct SensorReader {
     smc: Result<SmcSensors, Unavailable>,
     /// The memory's energy counters, if macOS gives any.
     memory: Option<MemoryEnergy>,
+    /// Whether every Sample reads the Sensors.
+    watched: bool,
+    /// The newest read, without the CPU and GPU power, and when it was made.
+    newest: Option<(Sensors, Instant)>,
 }
 
 impl SensorReader {
@@ -29,12 +40,54 @@ impl SensorReader {
                 Some(Ok(smc)) => Ok(SmcSensors::find(smc)),
             },
             memory: MemoryEnergy::new(),
+            watched: false,
+            newest: None,
         }
     }
 
-    /// Reads every Sensor now. `cpu_power` and `gpu_power` are what the CPU
-    /// and GPU readers measured for this Sample.
-    pub fn read(&mut self, cpu_power: Value<f64>, gpu_power: Value<f64>) -> Sensors {
+    /// Whether every Sample reads the Sensors, for a page that shows them.
+    pub fn watch(&mut self, watch: bool) {
+        self.watched = watch;
+    }
+
+    /// Every Sensor for the Sample at `timestamp`: read now, or kept from an
+    /// earlier read. `cpu_power` and `gpu_power` are what the CPU and GPU
+    /// readers measured for this Sample.
+    pub fn read(
+        &mut self,
+        timestamp: Timestamp,
+        cpu_power: Value<f64>,
+        gpu_power: Value<f64>,
+    ) -> Sensors {
+        let now = Instant::now();
+        let (sensors, read_at) = match self.newest.take() {
+            Some((sensors, read_at)) if self.stands(&sensors, read_at, now) => (sensors, read_at),
+            _ => {
+                let sensors = Sensors {
+                    slow_read_at: Some(timestamp),
+                    ..self.read_now()
+                };
+                (sensors, now)
+            }
+        };
+        self.newest = Some((sensors.clone(), read_at));
+        Sensors {
+            cpu_power,
+            gpu_power,
+            slow_read_at: sensors.slow_read_at.filter(|_| !self.watched),
+            ..sensors
+        }
+    }
+
+    /// Whether the Sample at `now` keeps the `sensors` read at `read_at`.
+    fn stands(&self, sensors: &Sensors, read_at: Instant, now: Instant) -> bool {
+        // Memory power needs two reads, so the second comes soon.
+        let complete = sensors.memory_power != Value::Unavailable(Unavailable::NeedsEarlierSample);
+        !self.watched && complete && now.duration_since(read_at) < IDLE_READ_INTERVAL
+    }
+
+    /// Reads every Sensor but the CPU and GPU power.
+    fn read_now(&mut self) -> Sensors {
         let memory_power = match &mut self.memory {
             Some(memory) => memory.read(),
             None => Value::Unavailable(Unavailable::NotReported),
@@ -56,8 +109,6 @@ impl SensorReader {
             }
         };
         Sensors {
-            cpu_power,
-            gpu_power,
             memory_power,
             ..smc
         }

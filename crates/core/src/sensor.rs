@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::gpu::GPU_POWER;
 use crate::{
-    Levels, Metric, Monitor, Platform, Point, QueryError, TimeRange, Unavailable, Unit, Value,
+    Levels, Metric, Monitor, Platform, Point, QueryError, TimeRange, Timestamp, Unavailable, Unit,
+    Value,
 };
 
 /// Temperatures, fan speeds and power draw at one moment.
@@ -33,6 +34,20 @@ pub struct Sensors {
     pub memory_power: Value<f64>,
     /// Power the whole Mac draws, in watts.
     pub system_power: Value<f64>,
+    /// Set while the Sensors page is closed, when ChiBeChi reads the Sensors
+    /// only once in [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) and
+    /// keeps that read's values until the next one: the timestamp of the Sample that read them. CPU and GPU
+    /// power are read for every Sample all the same. `None` when this Sample
+    /// read every value.
+    pub slow_read_at: Option<Timestamp>,
+}
+
+impl Sensors {
+    /// Whether the Sensors were read for the Sample at `timestamp`, not kept
+    /// from an earlier read ([`Sensors::slow_read_at`]).
+    pub(crate) fn read_for(&self, timestamp: Timestamp) -> bool {
+        self.slow_read_at.is_none_or(|read_at| read_at == timestamp)
+    }
 }
 
 /// The battery's details at one moment.
@@ -174,7 +189,18 @@ impl BatteryDetail {
 }
 
 impl<P: Platform> Monitor<P> {
-    /// The readings of `sensor` over `range`, oldest point first.
+    /// Whether each of the next Samples reads the Sensors. The UI turns it
+    /// on only while it shows the Sensors page, because reading them costs
+    /// CPU time. While it is off, they are read once in
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL)
+    /// ([`Sensors::slow_read_at`]).
+    pub fn watch_sensors(&mut self, watch: bool) {
+        self.platform.watch_sensors(watch);
+    }
+
+    /// The readings of `sensor` over `range`, oldest point first. A Sample
+    /// that kept an earlier read gives that read's value, so the line has a
+    /// step at each read and never a value nobody measured.
     pub fn sensor(&self, sensor: Sensor, range: TimeRange) -> Result<Vec<Point>, QueryError> {
         self.series(range, |sample| sensor.value(&sample.sensors))
     }

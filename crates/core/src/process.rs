@@ -11,11 +11,19 @@ use crate::{
     PROCESS_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, Process, Subject, Timestamp, Value,
 };
 
-/// How long a Process's CPU time must stay the same before ChiBeChi reads its
-/// CPU, memory, disk and thread values only once in that long, and how long
-/// its GPU time must before ChiBeChi reads that only once in that long. Most
-/// Processes sit idle, and reading one costs CPU time.
+/// How long ChiBeChi keeps a value that it reads less often than once a
+/// Sample, to save CPU time: the values of an idle Process ([`IDLE_AFTER`]),
+/// the GPU use of a Process that leaves the GPU idle for that long, the
+/// Sensors while their page is closed
+/// ([`Monitor::watch_sensors`](crate::Monitor::watch_sensors)), and the
+/// Process list and all GPU use by Process while the Overview is open
+/// ([`Monitor::watch_processes`](crate::Monitor::watch_processes)).
 pub const IDLE_READ_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long a Process's CPU time must stay the same before ChiBeChi reads its
+/// CPU, memory, disk and thread values only once in [`IDLE_READ_INTERVAL`].
+/// Most Processes sit idle, and reading one costs CPU time.
+pub const IDLE_AFTER: Duration = Duration::from_secs(1);
 
 impl Process {
     /// Whether the CPU, memory, disk and thread values were read for the
@@ -160,25 +168,34 @@ impl ProcessColumn {
 
     /// The note a value of this column shows when it counts `processes` (one
     /// Process, every Process of an App, or all of them) and can be up to
-    /// [`IDLE_READ_INTERVAL`] old, because one of them is idle
-    /// ([`Process::idle_read_at`], or [`Process::gpu_idle`] for GPU use).
+    /// [`IDLE_READ_INTERVAL`] old, because one of them is read less often
+    /// ([`Process::idle_read_at`], or [`Process::gpu_read_less_often`] for GPU
+    /// use).
     /// `None` when the value is from the newest Sample.
     pub fn idle_note(self, processes: &[Process]) -> Option<String> {
-        let (time, idle) = match self {
+        let seconds = IDLE_READ_INTERVAL.as_secs();
+        let (read_less_often, which) = match self {
             ProcessColumn::Cpu
             | ProcessColumn::Memory
             | ProcessColumn::DiskRead
             | ProcessColumn::DiskWrite
-            | ProcessColumn::Threads => ("CPU", processes.iter().any(|p| p.idle_read_at.is_some())),
-            ProcessColumn::Gpu => ("GPU", processes.iter().any(|p| p.gpu_idle)),
+            | ProcessColumn::Threads => (
+                processes.iter().any(|p| p.idle_read_at.is_some()),
+                String::from("a Process that uses no CPU"),
+            ),
+            ProcessColumn::Gpu => (
+                processes.iter().any(|p| p.gpu_read_less_often),
+                format!(
+                    "a Process whose GPU time has not grown for {seconds} seconds, and every \
+                     Process while the Overview is open,"
+                ),
+            ),
             _ => return None,
         };
-        idle.then(|| {
-            let seconds = IDLE_READ_INTERVAL.as_secs();
+        read_less_often.then(|| {
             format!(
-                "Counts a Process read less often: ChiBeChi reads a Process whose {time} time has \
-                 not grown for {seconds} seconds only once every {seconds} seconds, to save CPU \
-                 time, so this can be up to {seconds} seconds old."
+                "Counts a Process read less often: ChiBeChi reads {which} only once every \
+                 {seconds} seconds, to save CPU time, so this can be up to {seconds} seconds old."
             )
         })
     }

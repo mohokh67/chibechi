@@ -9,7 +9,8 @@ use std::time::{Duration, UNIX_EPOCH};
 use chibechi_core::{
     Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, InterfaceKind, Level, Memory,
     MemoryPressure, Monitor, Network, NetworkInterface, Point, Process, QueryError, RANGE_POINTS,
-    Resource, Sample, SavedFinding, TimeRange, Timestamp, Unavailable, Value, top_processes,
+    Resource, Sample, SavedFinding, Sensor, Sensors, TimeRange, Timestamp, Unavailable, Value,
+    top_processes,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -107,7 +108,7 @@ fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
         download_bytes_per_second: Value::default(),
         upload_bytes_per_second: Value::default(),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 
@@ -136,7 +137,7 @@ fn protected_process(pid: u32) -> Process {
         download_bytes_per_second: Value::default(),
         upload_bytes_per_second: Value::default(),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 
@@ -302,6 +303,40 @@ fn an_idle_process_counts_each_read_once_not_the_samples_that_keep_it() {
         vec![own_process(100, 0.0, 2e9)],
         "the two reads average 2 GB; counting the Samples that kept a read would give 1.33 GB"
     );
+}
+
+#[test]
+fn a_sensor_counts_each_read_once_not_the_samples_that_keep_it() {
+    let folder = TempFolder::new("slow-sensors");
+    let sensors = |seconds: u64, read_at: Option<u64>, temperature: f64| Sample {
+        sensors: Sensors {
+            chip_temperature: Value::Available(temperature),
+            slow_read_at: read_at.map(at),
+            ..Sensors::default()
+        },
+        ..sample(seconds, cpu(10.0), vec![])
+    };
+    // Read at 0 s, kept by the Samples at 1 to 4 s, read again at 5 s. At
+    // 6 s the Sensors page is open, so that Sample reads them too.
+    let mut samples: Vec<Sample> = (0..5)
+        .map(|seconds| sensors(seconds, Some(0), 40.0))
+        .collect();
+    samples.push(sensors(5, Some(5), 50.0));
+    samples.push(sensors(6, None, 60.0));
+    samples.push(sample(MINUTE, cpu(10.0), vec![]));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+
+    let tiles = monitor
+        .saved_overview(TimeRange::OneHour)
+        .unwrap()
+        .tiles
+        .into_iter()
+        .flatten();
+    let chip: Vec<Value<f64>> = tiles
+        .filter(|shown| *shown.metric == *Sensor::ChipTemperature.metric())
+        .map(|shown| shown.value)
+        .collect();
+    assert_eq!(chip, vec![Value::Available(50.0)]);
 }
 
 #[test]

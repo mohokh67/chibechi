@@ -79,6 +79,14 @@ impl Platform for MeasuredPlatform {
         self.platform.watch_process_traffic(watch);
     }
 
+    fn watch_sensors(&mut self, watch: bool) {
+        self.platform.watch_sensors(watch);
+    }
+
+    fn watch_processes(&mut self, watch: bool) {
+        self.platform.watch_processes(watch);
+    }
+
     fn request_location_permission(&mut self) {
         unreachable!("measuring never asks for Location permission");
     }

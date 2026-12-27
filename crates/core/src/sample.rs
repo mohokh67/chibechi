@@ -159,20 +159,24 @@ pub struct Process {
     #[serde(default)]
     pub upload_bytes_per_second: Value<f64>,
     /// Set while the Process is idle: its CPU time has not grown for
-    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so ChiBeChi reads
-    /// its CPU, memory, disk and thread values only once in that time and
-    /// shows that read's values until the next one. This is the timestamp
+    /// [`IDLE_AFTER`](crate::IDLE_AFTER), so ChiBeChi reads its CPU, memory,
+    /// disk and thread values only once in
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) and shows that
+    /// read's values until the next one. This is the timestamp
     /// of the Sample that read them. `None` when they are from this Sample's
     /// own read and the Process is busy.
     #[serde(default)]
     pub idle_read_at: Option<Timestamp>,
-    /// Whether part of `gpu_percent` is read less often: the Process holds
-    /// the GPU open, but has not used it for
-    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so ChiBeChi reads
-    /// that GPU time only once in that time and counts it as 0 until then.
-    /// `false` for a Process that does not have the GPU open: it uses none.
+    /// Whether part of `gpu_percent` is read only once in
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so it can be that
+    /// old. True for every Process while the Overview is open
+    /// ([`Monitor::watch_processes`](crate::Monitor::watch_processes)):
+    /// `gpu_percent` is then what the newest read measured, 0 for a Process
+    /// that started after it. Else only for a Process that holds the GPU open
+    /// but has not used it for that long, which counts as 0 until the next
+    /// read.
     #[serde(default)]
-    pub gpu_idle: bool,
+    pub gpu_read_less_often: bool,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.

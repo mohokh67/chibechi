@@ -5,7 +5,8 @@
 //! 24 hours, and 1-minute averages of each [`SavedMetric`] for 30 days. For
 //! each minute it also keeps the top 20 Processes for each [`Resource`], with
 //! their averages over that minute (an idle Process's over its reads,
-//! [`Process::idle_read_at`]), and the top Finding at the minute's end.
+//! [`Process::idle_read_at`]), and the top Finding at the minute's end. The
+//! Sensors' averages too are over their reads ([`Sensors::slow_read_at`](crate::Sensors::slow_read_at)).
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!
@@ -154,6 +155,17 @@ impl SavedMetric {
             SavedMetric::Upload => NetworkSpeed::Upload.metric(),
             SavedMetric::ChipTemperature => Sensor::ChipTemperature.metric(),
             SavedMetric::SystemPower => Sensor::SystemPower.metric(),
+        }
+    }
+
+    /// Whether its value was read for `sample`, not kept from an earlier
+    /// read, so that an average counts each read once.
+    fn read_for(self, sample: &Sample) -> bool {
+        match self {
+            SavedMetric::ChipTemperature | SavedMetric::SystemPower => {
+                sample.sensors.read_for(sample.timestamp)
+            }
+            _ => true,
         }
     }
 
@@ -483,7 +495,7 @@ impl History {
                     upload_bytes_per_second: Value::default(),
                     // Each value is an average of the minute's reads.
                     idle_read_at: None,
-                    gpu_idle: false,
+                    gpu_read_less_often: false,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -522,7 +534,9 @@ impl MinuteAverages {
 
     fn add(&mut self, sample: &Sample) {
         for (average, metric) in self.metrics.iter_mut().zip(SavedMetric::ALL) {
-            average.add(&metric.value(sample));
+            if metric.read_for(sample) {
+                average.add(&metric.value(sample));
+            }
         }
         let Value::Available(processes) = &sample.processes else {
             return;

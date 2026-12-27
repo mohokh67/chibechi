@@ -9,8 +9,8 @@ use crate::app::{app_bundles, app_bundles_of};
 use crate::diagnosis::{User, rank, users};
 use crate::history::SavedMetric;
 use crate::{
-    Level, Metric, Monitor, Platform, Process, QueryError, Resource, SavedFinding, TimeRange,
-    Unavailable, Unit, Value,
+    IDLE_READ_INTERVAL, Level, Metric, Monitor, Platform, Process, QueryError, Resource,
+    SavedFinding, TimeRange, Unavailable, Unit, Value,
 };
 
 /// Under this total CPU load, in percent, the CPU is idle.
@@ -125,6 +125,18 @@ impl<P: Platform> Monitor<P> {
         })
     }
 
+    /// Why the values of `tile` can be older than the newest Sample, or
+    /// `None` when they are from it.
+    pub fn tile_note(&self, tile: Tile) -> Option<String> {
+        let sensors = &self.newest()?.sensors;
+        (tile == Tile::Sensors && sensors.slow_read_at.is_some()).then(|| {
+            format!(
+                "Read every {} seconds while the Sensors page is closed, to save CPU time.",
+                IDLE_READ_INTERVAL.as_secs()
+            )
+        })
+    }
+
     /// What the Mac is doing now, in plain sentences, from the newest Sample:
     /// each part that is busy (yellow or red) with its values, the App or
     /// Process that uses the most CPU while the CPU is in use, high memory
@@ -140,6 +152,7 @@ impl<P: Platform> Monitor<P> {
             Period::Now {
                 processes: self.processes().unwrap_or(&[]),
                 physical_memory: &sample.memory.physical_bytes,
+                sensors_read_less_often: sample.sensors.slow_read_at.is_some(),
             },
         )
     }
@@ -174,10 +187,11 @@ impl<P: Platform> Monitor<P> {
 #[derive(Clone, Copy)]
 enum Period<'a> {
     /// The newest Sample, with its Processes, which the summary may name,
-    /// and the memory of the Mac.
+    /// the memory of the Mac, and whether its Sensors are read less often.
     Now {
         processes: &'a [Process],
         physical_memory: &'a Value<f64>,
+        sensors_read_less_often: bool,
     },
     /// The averages of a past range from History.
     Past(TimeRange),
@@ -207,6 +221,7 @@ fn summarize(value: impl Fn(SavedMetric) -> Value<f64>, period: Period) -> Strin
         if let Period::Now {
             processes,
             physical_memory,
+            ..
         } = period
             && let Some(sentence) = top_memory_user(processes, physical_memory)
         {
@@ -240,8 +255,15 @@ fn summarize(value: impl Fn(SavedMetric) -> Value<f64>, period: Period) -> Strin
     let chip = SavedMetric::ChipTemperature.metric();
     let temperature = value(SavedMetric::ChipTemperature);
     if let Some(level) = unhealthy(chip, &temperature) {
+        let age = match period {
+            Period::Now {
+                sensors_read_less_often: true,
+                ..
+            } => format!(", up to {} seconds old", IDLE_READ_INTERVAL.as_secs()),
+            _ => String::new(),
+        };
         summary.say(format!(
-            "The chip {} {} ({}).",
+            "The chip {} {} ({}{age}).",
             summary.is(),
             level_name(chip, level),
             chip.format(&temperature)

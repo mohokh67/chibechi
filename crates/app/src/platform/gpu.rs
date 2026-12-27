@@ -329,17 +329,25 @@ fn gpu_frequencies() -> Result<Vec<f64>, Unavailable> {
 /// once in that long: most clients sit idle, and reading one costs more than
 /// reading a Process. When it wakes up, its GPU use shows up to that late, as
 /// the average since its previous read, so its Process says so
-/// ([`GpuTimes::idle`]).
+/// ([`GpuTimes::read_less_often`]).
+///
+/// Until a page asks for the newest ([`GpuTimeReader::watch`]), all of it is
+/// read only once in that long, because finding the clients costs CPU time
+/// too.
 pub(super) struct GpuTimeReader {
     /// The GPU's accelerators (one on Apple Silicon), or why there are none.
     accelerators: Result<Vec<IoObject>, Unavailable>,
-    /// When the previous Sample was taken, or `None` before the first.
+    /// Whether every Sample reads the clients.
+    watched: bool,
+    /// When the clients were last read, or `None` before the first read.
     previous: Option<Instant>,
-    /// Every client on the GPU at the previous Sample, by the port name of
-    /// its registry entry. Mach gives a task one name per object while it
-    /// holds a right to it, and each client holds its entry, so the next
-    /// Sample's iterator gives the same name for it without an extra call.
+    /// Every client on the GPU at the previous read, by the port name of its
+    /// registry entry. Mach gives a task one name per object while it holds a
+    /// right to it, and each client holds its entry, so the next read's
+    /// iterator gives the same name for it without an extra call.
     clients: HashMap<mach_port_t, Client>,
+    /// What the newest read measured.
+    newest: GpuTimes,
 }
 
 /// One user client on the GPU.
@@ -396,9 +404,16 @@ fn gpu_percent(gpu_nanos: u64, elapsed: Duration) -> f64 {
     }
 }
 
-/// The GPU use since the previous Sample of each Process that has a client on
-/// the GPU, or why it is unavailable.
-pub(super) struct GpuTimes(Result<FxHashMap<u32, GpuUse>, Unavailable>);
+/// The GPU use of each Process, from one read of the clients.
+pub(super) struct GpuTimes {
+    /// The use since the read before, of each Process that has a client on
+    /// the GPU, or why it is unavailable.
+    uses: Result<FxHashMap<u32, GpuUse>, Unavailable>,
+    /// The number of the Process read it was made for.
+    read_in: u64,
+    /// Whether Samples keep it for up to [`IDLE_READ_INTERVAL`].
+    kept: bool,
+}
 
 /// What the clients of one Process used, all together.
 #[derive(Default)]
@@ -410,21 +425,27 @@ struct GpuUse {
 }
 
 impl GpuTimes {
-    /// The GPU use of `pid` in percent of the whole GPU. A Process with no
-    /// GPU time since the previous Sample used none.
-    pub(super) fn percent(&self, pid: u32) -> Value<f64> {
-        match &self.0 {
-            Ok(uses) => Value::Available(uses.get(&pid).map_or(0.0, |used| used.percent)),
+    /// The GPU use in percent of the whole GPU of the Process `pid`, which
+    /// was looked up in the Process read `looked_up_in`. A Process with no
+    /// GPU time since the read before used none, and so did one that came
+    /// after this read: what its PID used then was another Process's.
+    pub(super) fn percent(&self, pid: u32, looked_up_in: u64) -> Value<f64> {
+        match &self.uses {
+            Ok(uses) => Value::Available(
+                uses.get(&pid)
+                    .filter(|_| looked_up_in <= self.read_in)
+                    .map_or(0.0, |used| used.percent),
+            ),
             Err(reason) => Value::Unavailable(reason.clone()),
         }
     }
 
-    /// Whether the GPU use of `pid` counts a client read less often
-    /// ([`Process::gpu_idle`](chibechi_core::Process::gpu_idle)).
-    pub(super) fn idle(&self, pid: u32) -> bool {
-        self.0
+    /// Whether the GPU use of `pid`, or a part of it, is read less often
+    /// ([`Process::gpu_read_less_often`](chibechi_core::Process::gpu_read_less_often)).
+    pub(super) fn read_less_often(&self, pid: u32) -> bool {
+        self.uses
             .as_ref()
-            .is_ok_and(|uses| uses.get(&pid).is_some_and(|used| used.idle))
+            .is_ok_and(|uses| self.kept || uses.get(&pid).is_some_and(|used| used.idle))
     }
 }
 
@@ -432,36 +453,59 @@ impl GpuTimeReader {
     pub(super) fn new() -> Self {
         Self {
             accelerators: accelerators(),
+            watched: false,
             previous: None,
             clients: HashMap::new(),
+            newest: GpuTimes {
+                uses: Err(Unavailable::NeedsEarlierSample),
+                read_in: 0,
+                kept: false,
+            },
         }
     }
 
-    /// Each Process's GPU use since the previous Sample.
-    pub(super) fn read(&mut self) -> GpuTimes {
-        let accelerators = match &self.accelerators {
-            Ok(accelerators) => accelerators,
-            Err(reason) => return GpuTimes(Err(reason.clone())),
-        };
-        let iterators: Vec<IoIterator> = match accelerators.iter().map(user_clients).collect() {
-            Ok(iterators) => iterators,
-            Err(reason) => return GpuTimes(Err(reason)),
-        };
+    /// Whether every Sample reads the clients.
+    pub(super) fn watch(&mut self, watch: bool) {
+        self.watched = watch;
+    }
+
+    /// Each Process's GPU use for the Process read number `read`: measured
+    /// now, or kept from an earlier read.
+    pub(super) fn read(&mut self, read: u64) -> &GpuTimes {
         let now = Instant::now();
+        let stands = self.newest.uses.is_ok()
+            && self
+                .previous
+                .is_some_and(|previous| now.duration_since(previous) < IDLE_READ_INTERVAL);
+        if self.watched || !stands {
+            self.newest.uses = self.measure(now);
+            self.newest.read_in = read;
+        }
+        self.newest.kept = !self.watched;
+        &self.newest
+    }
+
+    /// Each Process's GPU use from the previous read to `now`.
+    fn measure(&mut self, now: Instant) -> Result<FxHashMap<u32, GpuUse>, Unavailable> {
+        let accelerators = self.accelerators.as_ref().map_err(Clone::clone)?;
+        let iterators: Vec<IoIterator> = accelerators
+            .iter()
+            .map(user_clients)
+            .collect::<Result<_, _>>()?;
         let mut clients = HashMap::with_capacity(self.clients.len());
         let mut uses: FxHashMap<u32, GpuUse> = FxHashMap::default();
         for child in iterators.into_iter().flatten() {
             // For a known client, `child` is a second right to the entry the
             // client holds, released at the end of this loop.
             let (client, percent) = match self.clients.remove(&child.0) {
-                Some(client) if !client.due(now) => (client, 0.0),
+                Some(client) if self.watched && !client.due(now) => (client, 0.0),
                 Some(mut client) => {
                     let percent = client.update(client.entry.gpu_nanos(), now);
                     (client, percent)
                 }
                 None => {
                     let gpu_nanos = child.gpu_nanos();
-                    // A client opened since the previous Sample, so all its
+                    // A client opened since the previous read, so all its
                     // time is new.
                     let percent = self.previous.map_or(0.0, |previous| {
                         gpu_percent(gpu_nanos, now.duration_since(previous))
@@ -485,8 +529,8 @@ impl GpuTimeReader {
         }
         self.clients = clients;
         match self.previous.replace(now) {
-            Some(_) => GpuTimes(Ok(uses)),
-            None => GpuTimes(Err(Unavailable::NeedsEarlierSample)),
+            Some(_) => Ok(uses),
+            None => Err(Unavailable::NeedsEarlierSample),
         }
     }
 }
@@ -666,4 +710,29 @@ unsafe extern "C" {
     fn IOReportStateGetCount(channel: CFDictionaryRef) -> i32;
     fn IOReportStateGetNameForIndex(channel: CFDictionaryRef, index: i32) -> CFStringRef;
     fn IOReportStateGetResidency(channel: CFDictionaryRef, index: i32) -> i64;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_never_gets_the_gpu_use_that_its_pid_had_before_it() {
+        let used = GpuUse {
+            percent: 40.0,
+            idle: false,
+        };
+        let kept = GpuTimes {
+            uses: Ok(FxHashMap::from_iter([(812, used)])),
+            read_in: 5,
+            kept: true,
+        };
+
+        assert_eq!(kept.percent(812, 5), Value::Available(40.0));
+        // Another Process got the PID, or another program runs in it, after
+        // the read. Its value says that it can be old.
+        assert_eq!(kept.percent(812, 6), Value::Available(0.0));
+        assert!(kept.read_less_often(812));
+        assert!(kept.read_less_often(4000));
+    }
 }

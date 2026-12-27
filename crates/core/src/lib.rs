@@ -65,7 +65,7 @@ pub use ports::{
     Ports, Protocol, Socket, SocketId, TcpState, port_list,
 };
 pub use process::{
-    IDLE_READ_INTERVAL, ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses,
+    IDLE_AFTER, IDLE_READ_INTERVAL, ProcessColumn, ProcessSort, Resource, SortOrder, TopProcesses,
     process_rows, top_processes,
 };
 pub use process_detail::{

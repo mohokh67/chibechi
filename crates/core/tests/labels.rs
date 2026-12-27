@@ -54,7 +54,7 @@ fn process(pid: u32, user: &str, path: &str, volume: ProgramVolume) -> Process {
         download_bytes_per_second: usage(0.0),
         upload_bytes_per_second: usage(0.0),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 

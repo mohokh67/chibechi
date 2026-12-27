@@ -43,7 +43,7 @@ fn process(pid: u32, name: &str, parent: u32) -> Process {
         download_bytes_per_second: Value::Unavailable(Unavailable::NotWatched),
         upload_bytes_per_second: Value::Unavailable(Unavailable::NotWatched),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 
