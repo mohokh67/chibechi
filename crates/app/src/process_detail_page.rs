@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use chibechi_core::{
     ActionReport, DataMode, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY,
-    PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS,
-    PROCESS_RESIDENT_MEMORY, PROCESS_THREADS, Ports, Process, ProcessColumn, ProcessDetail,
-    Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
+    PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_DOWNLOAD, PROCESS_FOOTPRINT,
+    PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, PROCESS_THREADS, PROCESS_UPLOAD, Ports, Process,
+    ProcessColumn, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -109,8 +109,8 @@ impl Section {
             Section::Threads => "Each line of work inside the Process, the busiest first.",
             Section::OpenFiles => "Every file, folder, pipe and socket the Process has open.",
             Section::Network => {
-                "The ports where the Process waits for others to connect, and its open \
-                 Connections, live."
+                "How fast the Process downloads and uploads, the ports where it waits for \
+                 others to connect, and its open Connections, live."
             }
             Section::Environment => {
                 "The settings the Process got from the Process that started it."
@@ -192,8 +192,9 @@ impl ProcessDetailPage {
         self.process.as_ref()
     }
 
-    /// Whether the open Process Detail shows its Listening Ports and
-    /// Connections, which need the socket list in each Sample.
+    /// Whether the open Process Detail shows its network part: its download
+    /// and upload speed, Listening Ports and Connections, which each Sample
+    /// reads only while they show.
     pub fn shows_network(&self) -> bool {
         self.process.is_some() && self.section == Section::Network
     }
@@ -304,7 +305,17 @@ impl Render for ProcessDetailPage {
                     Section::Overview => overview(detail, self.mode, cx),
                     Section::Threads => self.threads(&detail.fields.threads, cx),
                     Section::OpenFiles => self.open_files(&detail.fields.open_files, cx),
-                    Section::Network => self.network(&detail.network, cx),
+                    Section::Network => v_flex()
+                        .size_full()
+                        .gap_4()
+                        .child(speeds(&detail.process, self.mode, cx))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_h_0()
+                                .child(self.network(&detail.network, cx)),
+                        )
+                        .into_any_element(),
                     Section::Environment => self.environment(&detail.fields, cx),
                 };
                 v_flex()
@@ -678,6 +689,25 @@ impl ProcessDetailPage {
             .child(self.list(list, header, rows.len(), notes, line, cx))
             .into_any_element()
     }
+}
+
+/// How fast `process` downloads and uploads.
+fn speeds(process: &Process, mode: DataMode, cx: &App) -> impl IntoElement {
+    v_flex()
+        .max_w(px(480.))
+        .gap_2()
+        .child(value_row(
+            &PROCESS_DOWNLOAD,
+            &process.download_bytes_per_second,
+            mode,
+            cx,
+        ))
+        .child(value_row(
+            &PROCESS_UPLOAD,
+            &process.upload_bytes_per_second,
+            mode,
+            cx,
+        ))
 }
 
 /// The columns of the Listening Ports of one Process: the Ports page's,

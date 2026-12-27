@@ -6,11 +6,15 @@
 //! What macOS gives a normal app, checked on macOS 27.3: for the user's own
 //! Processes, the command line (`KERN_PROCARGS2`), every thread with its CPU
 //! time, every open file, the memory breakdown (`TASK_VM_INFO` through
-//! `task_name_for_pid`) and the counters (`PROC_PIDTASKINFO`). The
-//! environment only of programs that do not ship with macOS: for Apple's own
-//! programs, such as `/bin/zsh` or Finder, `KERN_PROCARGS2` leaves it out
-//! while System Integrity Protection is on. With SIP off, as on GitHub's
-//! macOS runners, it gives it, and ChiBeChi shows it.
+//! `task_name_for_pid`) and the counters (`PROC_PIDTASKINFO`).
+//!
+//! `KERN_PROCARGS2` can leave the environment out, for root too, so the
+//! Helper cannot give it either. A check as root, with System Integrity
+//! Protection on, found it left out for all of Apple's own programs, such as
+//! `/bin/zsh` or Finder, and for about half of the others, for an unknown
+//! reason. With SIP off, as on GitHub's macOS runners, macOS gives it for
+//! Apple's own programs, and ChiBeChi shows it.
+//!
 //! For a Process of another user every read fails (EPERM from libproc,
 //! EINVAL from `KERN_PROCARGS2`, KERN_FAILURE from `task_name_for_pid`), and
 //! ChiBeChi reports "needs the Helper" (ADR 0002).
@@ -208,9 +212,9 @@ fn procargs_error(full_rights: bool) -> Unavailable {
 /// The arguments and environment in a `KERN_PROCARGS2` buffer: the number of
 /// arguments (a C int), the program's path, NULs up to the first argument,
 /// the arguments, then the environment variables up to an empty string. Each
-/// string ends with a NUL. For Apple's own programs, while SIP is on, the
-/// buffer ends after the arguments: macOS leaves the environment out (checked
-/// only without root).
+/// string ends with a NUL. When macOS leaves the environment out, the buffer
+/// ends after the arguments. It does not say why, and root gets no more, so
+/// the reason names no cause and never asks for the Helper.
 fn parse_procargs(buffer: &[u8]) -> Option<(Strings, Strings)> {
     let (count, rest) = buffer.split_first_chunk::<4>()?;
     let count = usize::try_from(i32::from_ne_bytes(*count)).ok()?;
@@ -223,7 +227,9 @@ fn parse_procargs(buffer: &[u8]) -> Option<(Strings, Strings)> {
     let mut strings = CStrings(&rest[first..]);
     let arguments = strings.by_ref().take(count).collect();
     let environment = if strings.0.is_empty() {
-        Value::Unavailable(Unavailable::NeedsHelper)
+        Value::Unavailable(Unavailable::MacOsError(
+            "KERN_PROCARGS2 gave no environment".into(),
+        ))
     } else {
         Value::Available(strings.take_while(|string| !string.is_empty()).collect())
     };

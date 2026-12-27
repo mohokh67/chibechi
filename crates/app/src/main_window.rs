@@ -94,6 +94,11 @@ impl Page {
         }
     }
 
+    /// Whether the page shows how fast each Process downloads and uploads.
+    fn shows_process_traffic(self) -> bool {
+        matches!(self, Page::Network | Page::Processes)
+    }
+
     /// The page a tile of the Overview opens.
     pub fn of(tile: Tile) -> Page {
         match tile {
@@ -257,7 +262,10 @@ impl MainWindow {
                 page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
         ];
-        let detail_changed = cx.observe(&process_detail, |this, _, cx| this.watch_sockets(cx));
+        let detail_changed = cx.observe(&process_detail, |this, _, cx| {
+            this.watch_sockets(cx);
+            this.watch_traffic(cx);
+        });
         let this = cx.weak_entity();
         let on_pick = Rc::new(move |moment: Timestamp, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.pick_moment(moment, cx))
@@ -435,7 +443,8 @@ impl MainWindow {
             monitor.watch_wifi(page == Page::Network);
             monitor.watch_ports(page == Page::Ports);
             monitor.watch_protected_ports(page == Page::Ports);
-            monitor.watch_process_traffic(matches!(page, Page::Network | Page::Processes));
+            monitor.watch_process_traffic(page.shows_process_traffic());
+            monitor.watch_protected_traffic(page.shows_process_traffic());
         }
         // Fill the page now, as after a Sample.
         self.show_page(cx);
@@ -488,18 +497,38 @@ impl MainWindow {
     /// each time Process Detail changes, so picking its network part starts
     /// the reads at once and leaving it stops them.
     fn watch_sockets(&mut self, cx: &mut Context<Self>) {
-        let detail = self.process_detail.read(cx);
-        let (watch, through_helper) = match detail.process() {
-            Some(process) => (
-                detail.shows_network(),
-                detail.shows_network() && process.is_protected(),
-            ),
-            None => (self.page == Page::Ports, self.page == Page::Ports),
-        };
+        let (watch, through_helper) = self.network_watches(self.page == Page::Ports, cx);
         let monitor = sampler::monitor(cx);
         let mut monitor = monitor.lock();
         monitor.watch_ports(watch);
         monitor.watch_protected_ports(through_helper);
+    }
+
+    /// Whether Samples must read a part of the network data, and whether they
+    /// must ask the Helper for it too. An open Process Detail decides both by
+    /// its network part; else the page does, which shows it or not.
+    fn network_watches(&self, page_shows: bool, cx: &App) -> (bool, bool) {
+        let detail = self.process_detail.read(cx);
+        match detail.process() {
+            Some(process) => (
+                detail.shows_network(),
+                detail.shows_network() && process.is_protected(),
+            ),
+            None => (page_shows, page_shows),
+        }
+    }
+
+    /// Samples read how fast each Process downloads and uploads only while a
+    /// page with those speeds or the network part of Process Detail shows, and
+    /// ask the Helper for them only while those of a Protected Process can
+    /// show. Runs each time Process Detail changes, as
+    /// [`MainWindow::watch_sockets`].
+    fn watch_traffic(&mut self, cx: &mut Context<Self>) {
+        let (watch, through_helper) = self.network_watches(self.page.shows_process_traffic(), cx);
+        let monitor = sampler::monitor(cx);
+        let mut monitor = monitor.lock();
+        monitor.watch_process_traffic(watch);
+        monitor.watch_protected_traffic(through_helper);
     }
 
     /// Fills the Ports page with the newest Sample's Listening Ports and
@@ -550,6 +579,7 @@ impl MainWindow {
             monitor.watch_ports(false);
             monitor.watch_protected_ports(false);
             monitor.watch_process_traffic(false);
+            monitor.watch_protected_traffic(false);
         }
         self.process_detail
             .update(cx, |page, cx| page.open(process, cx));

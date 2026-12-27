@@ -60,6 +60,10 @@ const HEADER_LEN: usize = 16;
 const UPDATE_SOURCE_ID: usize = 16;
 const UPDATE_BYTES_IN: usize = 40;
 const UPDATE_BYTES_OUT: usize = 56;
+/// The bytes over a cellular, Wi-Fi and wired network, which leave out data
+/// that stays inside this Mac (loopback). The two counts above include it.
+const UPDATE_NETWORK_BYTES_IN: [usize; 3] = [64, 80, 96];
+const UPDATE_NETWORK_BYTES_OUT: [usize; 3] = [72, 88, 104];
 const UPDATE_PROVIDER: usize = 144;
 const UPDATE_DESCRIPTOR: usize = 152;
 /// In each descriptor: the unique id (`upid`) of the Process that used the
@@ -119,12 +123,23 @@ pub struct Found {
     pub age_ticks: Option<u64>,
 }
 
+/// One source update.
+pub(crate) struct Update {
+    pub(crate) found: Found,
+    /// The unique id of the Process the kernel recorded for the socket.
+    unique_id: u64,
+    /// The bytes the socket received and sent over the network since it
+    /// opened, loopback left out.
+    pub(crate) network_in: u64,
+    pub(crate) network_out: u64,
+}
+
 impl Found {
     /// A number for the socket that every connection to the network
     /// statistics gives it the same: from its protocol, addresses, PID and
     /// open time, which stay the same while it is open. Each connection
     /// numbers its sources from 1 again, so a source id never could.
-    fn lasting_id(&self) -> u64 {
+    pub(crate) fn lasting_id(&self) -> u64 {
         let mut hasher = DefaultHasher::new();
         (
             self.protocol.name(),
@@ -240,29 +255,36 @@ impl NetworkStatistics {
     /// Every socket the network statistics follow, each with its source id
     /// and the PID version of its Process (see [`Found::pid_version`]).
     pub fn sockets(&mut self) -> Result<Vec<Found>, Unavailable> {
-        let mut found = Vec::new();
+        let updates = self.updates()?;
+        Ok(updates.into_iter().map(|update| update.found).collect())
+    }
+
+    /// The newest update of every socket the network statistics follow, each
+    /// with the PID version of its Process.
+    pub(crate) fn updates(&mut self) -> Result<Vec<Update>, Unavailable> {
+        let mut updates = Vec::new();
         let mut request = self.header(GET_UPDATE, 24, CONTINUATION);
         request.extend_from_slice(&ALL_SOURCES.to_ne_bytes());
         // The kernel answers in parts; each repeat of the request with the
         // same context asks for the next part.
         while self.request(&request, |message| {
             if field::<u32>(message, 8) == Some(SOURCE_UPDATE) {
-                found.extend(socket(message)?);
+                updates.extend(socket(message)?);
             }
             Ok(())
         })? {}
         // One read per PID: many sockets share one.
         let mut holders = HashMap::new();
-        Ok(found
-            .into_iter()
-            .map(|(mut socket, unique_id)| {
-                let holder = holders
-                    .entry(socket.pid)
-                    .or_insert_with(|| libproc::process_identity(socket.pid).ok());
-                socket.pid_version = owner_pid_version(unique_id, holder.as_ref());
-                socket
-            })
-            .collect())
+        for Update {
+            found, unique_id, ..
+        } in &mut updates
+        {
+            let holder = holders
+                .entry(found.pid)
+                .or_insert_with(|| libproc::process_identity(found.pid).ok());
+            found.pid_version = owner_pid_version(*unique_id, holder.as_ref());
+        }
+        Ok(updates)
     }
 
     /// The header of a new request of `kind` that is `len` bytes long.
@@ -353,9 +375,8 @@ fn owner_pid_version(unique_id: u64, holder: Option<&ProcessIdentity>) -> Option
         .map(|holder| holder.pid_version)
 }
 
-/// The socket in a source update, with the unique id of the Process the
-/// kernel recorded for it, or `None` when it has no local address.
-fn socket(update: &[u8]) -> Result<Option<(Found, u64)>, Unavailable> {
+/// What a source update says, or `None` when its socket has no local address.
+fn socket(update: &[u8]) -> Result<Option<Update>, Unavailable> {
     let layout = match field::<u32>(update, UPDATE_PROVIDER) {
         Some(TCP_KERNEL | TCP_USERLAND) => &TCP,
         Some(UDP_KERNEL | UDP_USERLAND) => &UDP,
@@ -384,14 +405,27 @@ fn socket(update: &[u8]) -> Result<Option<(Found, u64)>, Unavailable> {
         remote: socket_address(descriptor, layout.remote)?
             .filter(|remote| remote.port() != 0 || !remote.ip().is_unspecified()),
         pid: field(descriptor, layout.pid).ok_or_else(layout_error)?,
-        // `NetworkStatistics::sockets` sets it from `unique_id`.
+        // `NetworkStatistics::updates` sets it from `unique_id`.
         pid_version: None,
         bytes_in: field(update, UPDATE_BYTES_IN).ok_or_else(layout_error)?,
         bytes_out: field(update, UPDATE_BYTES_OUT).ok_or_else(layout_error)?,
         start_ticks,
         age_ticks: start_ticks.and_then(|start| now.checked_sub(start)),
     };
-    Ok(Some((found, unique_id)))
+    Ok(Some(Update {
+        found,
+        unique_id,
+        network_in: total(update, UPDATE_NETWORK_BYTES_IN)?,
+        network_out: total(update, UPDATE_NETWORK_BYTES_OUT)?,
+    }))
+}
+
+/// The sum of the counts at `offsets` in a source update.
+fn total(update: &[u8], offsets: [usize; 3]) -> Result<u64, Unavailable> {
+    offsets.iter().try_fold(0u64, |total, &offset| {
+        let count = field::<u64>(update, offset).ok_or_else(layout_error)?;
+        Ok(total.saturating_add(count))
+    })
 }
 
 /// The `sockaddr_in` or `sockaddr_in6` at `offset`, or `None` when it is

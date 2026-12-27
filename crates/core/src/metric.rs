@@ -125,8 +125,9 @@ pub const PROCESS_DOWNLOAD: Metric = Metric {
     summary: "How fast this Process receives data from the network, in bytes each second.",
     explanation: "This is how much data arrived over the network for this Process since the \
         last Sample, counted each second. Data that Processes send each other inside this Mac \
-        is not counted, because it never leaves the Mac. macOS gives ChiBeChi this number for \
-        your own Processes only, so it is unavailable for Protected Processes.",
+        is not counted, because it never leaves the Mac. For a Protected Process, ChiBeChi needs \
+        the Helper and an admin account to read it, and does not count the last data of a \
+        connection that closed since the last Sample.",
     unit: Unit::FileSizePerSecond,
     levels: None,
 };
@@ -137,8 +138,9 @@ pub const PROCESS_UPLOAD: Metric = Metric {
     summary: "How fast this Process sends data to the network, in bytes each second.",
     explanation: "This is how much data this Process sent over the network since the last \
         Sample, counted each second. Data that Processes send each other inside this Mac is not \
-        counted, because it never leaves the Mac. macOS gives ChiBeChi this number for your own \
-        Processes only, so it is unavailable for Protected Processes.",
+        counted, because it never leaves the Mac. For a Protected Process, ChiBeChi needs the \
+        Helper and an admin account to read it, and does not count the last data of a \
+        connection that closed since the last Sample.",
     unit: Unit::FileSizePerSecond,
     levels: None,
 };

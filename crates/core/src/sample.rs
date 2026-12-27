@@ -240,7 +240,8 @@ pub enum Unavailable {
     /// The value needs an earlier Sample: it is a rate with nothing to compare
     /// with yet, or no Sample is taken yet.
     NeedsEarlierSample,
-    /// macOS refused or failed the call that gives the value.
+    /// macOS refused or failed the call that gives the value, or left the
+    /// value out of its answer.
     MacOsError(String),
     /// macOS gives the value only to root, so ChiBeChi needs the Helper to
     /// read it.
