@@ -282,8 +282,8 @@ fn clock_time(timestamp: Timestamp) -> String {
 
 /// The chart of a Finding: one bar per 10 seconds of the last 10 minutes,
 /// filled up to the highest value of those seconds in its Level's color and
-/// pattern. A Level that macOS reports itself fills each bar. A stretch with no value
-/// stays empty, never 0.
+/// pattern. A Level that macOS reports itself fills each bar. A stretch with
+/// no value stays empty, never 0.
 fn small_chart(chart: &Chart, cx: &App) -> impl IntoElement {
     let metric = chart.metric;
     let bar_span = DIAGNOSIS_SPAN / CHART_BARS as u32;

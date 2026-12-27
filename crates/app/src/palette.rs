@@ -129,10 +129,11 @@ fn use_system_appearance(window: &mut Window, cx: &mut App) {
 /// selected table row and the focus ring are too faint to find in both
 /// appearances. The ring is almost as strong as text, because
 /// gpui-component draws it at half strength. Muted text is too faint on a
-/// selected row and on that of a port open to the network. In light appearance the success, warning and
-/// danger colors are too light for text (a Process Action's result) and for
-/// white text on them (the Suspended tag, the Force Kill button). In dark
-/// appearance the Suspended tag's text is too dark.
+/// selected row and on that of a port open to the network. In light
+/// appearance the success, warning and danger colors are too light for text
+/// (a Process Action's result) and for white text on them (the Suspended tag,
+/// the Force Kill button). In dark appearance the Suspended tag's text is too
+/// dark.
 fn readable(mut colors: ThemeColor, dark: bool) -> ThemeColor {
     if dark {
         colors.ring = rgb(0xD4D4D4).into();

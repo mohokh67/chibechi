@@ -141,8 +141,8 @@ pub struct MainWindow {
 /// Registers what the main window does app-wide, and gives the action of each
 /// page, in sidebar order, for their shortcuts.
 pub fn init(cx: &mut App) -> [ShowPage; Page::ALL.len()] {
-    cx.on_action(|ShowPage(page): &ShowPage, cx| show_page(*page, cx));
-    cx.on_action(|_: &FocusSearch, cx| {
+    windows::on_action(cx, |ShowPage(page): &ShowPage, cx| show_page(*page, cx));
+    windows::on_action(cx, |_: &FocusSearch, cx| {
         if let Some((root, main_window)) = windows::find::<MainWindow>(cx) {
             root.update(cx, |_, window, cx| {
                 // Not from the Settings window.
