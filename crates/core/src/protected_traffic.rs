@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use crate::{Platform, Process, Unavailable, Value};
+use crate::{Process, SampleReader, Unavailable, Value};
 
 /// How many bytes each socket moved over the network, as the Helper read it
 /// as root.
@@ -75,11 +75,11 @@ impl ProtectedTraffic {
     /// Sets the download and upload speed of each Protected Process in
     /// `processes` from the Helper. Without an answer, each one that needs the
     /// Helper says why. It asks only for a Sample that has network use, so
-    /// never while the Platform reads none.
+    /// never while the reader reads none.
     pub(crate) fn fill(
         &mut self,
         processes: &mut Value<Vec<Process>>,
-        platform: &mut impl Platform,
+        reader: &mut impl SampleReader,
     ) {
         // First, so other pages do not pay for the walk over every Process.
         if !self.watching {
@@ -99,7 +99,7 @@ impl ProtectedTraffic {
         if protected.is_empty() {
             return;
         }
-        let speeds = match platform.helper_traffic() {
+        let speeds = match reader.helper_traffic() {
             Value::Available(traffic) => self.speeds(traffic),
             Value::Unavailable(reason) => {
                 self.previous = None;

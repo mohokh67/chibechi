@@ -17,8 +17,8 @@ use chibechi_core::{
     IDLE_READ_INTERVAL, InterfaceKind, LaunchdService, ListeningPort, LocationPermission,
     MemoryMetric, Monitor, NetworkName, NetworkSpeed, NetworkTotal, OnShow, OpenFileKind, Platform,
     Point, Ports, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume,
-    Protocol, Sample, Sensor, Signal, SortOrder, Subject, TableRow, TcpState, Tile, TimeRange,
-    Unavailable, Value, apps, check_action, check_app_action, process_table,
+    Protocol, Sample, SampleReader, Sensor, Signal, SortOrder, Subject, TableRow, TcpState, Tile,
+    TimeRange, Unavailable, Value, apps, check_action, check_app_action, process_table,
 };
 
 #[test]
@@ -226,16 +226,16 @@ fn every_sensor_is_measured_without_root_or_says_why() {
 
 #[test]
 fn the_sensors_are_read_less_often_and_say_so_until_their_page_shows() {
-    let mut platform = MacPlatform::new();
-    let first = platform.sample();
+    let mut reader = MacPlatform::new().reader();
+    let first = reader.sample();
     assert_eq!(first.sensors.slow_read_at, Some(first.timestamp));
     // Memory power needs two reads, so on a Mac that reports it the second
     // Sample reads the Sensors too.
     thread::sleep(Duration::from_millis(100));
-    let read = platform.sample();
+    let read = reader.sample();
 
     thread::sleep(Duration::from_millis(100));
-    let kept = platform.sample();
+    let kept = reader.sample();
     assert_eq!(kept.sensors.slow_read_at, read.sensors.slow_read_at);
     assert!(kept.sensors.slow_read_at < Some(kept.timestamp));
     assert_eq!(kept.sensors.chip_temperature, read.sensors.chip_temperature);
@@ -244,11 +244,11 @@ fn the_sensors_are_read_less_often_and_say_so_until_their_page_shows() {
     assert_eq!(kept.sensors.cpu_power, kept.cpu.power_watts);
     assert_eq!(kept.sensors.gpu_power, kept.gpu.power_watts);
 
-    platform.watch_sensors(true);
-    assert_eq!(platform.sample().sensors.slow_read_at, None);
-    platform.watch_sensors(false);
+    reader.watch_sensors(true);
+    assert_eq!(reader.sample().sensors.slow_read_at, None);
+    reader.watch_sensors(false);
     thread::sleep(IDLE_READ_INTERVAL);
-    let again = platform.sample();
+    let again = reader.sample();
     assert_eq!(again.sensors.slow_read_at, Some(again.timestamp));
 }
 
@@ -263,8 +263,8 @@ fn gpu_use_by_process_is_read_less_often_and_says_so_until_its_page_shows() {
             .find(|process| process.pid == std::process::id())
             .unwrap()
     };
-    let mut platform = MacPlatform::new();
-    let first = own(platform.sample());
+    let mut reader = MacPlatform::new().reader();
+    let first = own(reader.sample());
     if first.gpu_percent == Value::Unavailable(Unavailable::NotReported) {
         return; // This Mac reports no GPU.
     }
@@ -274,15 +274,15 @@ fn gpu_use_by_process_is_read_less_often_and_says_so_until_its_page_shows() {
     );
     // The second Sample has a value; it does not wait for 5 seconds.
     thread::sleep(Duration::from_millis(100));
-    let second = own(platform.sample());
+    let second = own(reader.sample());
     assert!(second.gpu_percent.available().is_some());
     assert!(second.gpu_read_less_often);
     assert!(ProcessColumn::Gpu.idle_note(&[second]).is_some());
 
     // This test does not use the GPU, so once every Sample reads its GPU
     // use, nothing of it is old.
-    platform.watch_processes(true);
-    assert!(!own(platform.sample()).gpu_read_less_often);
+    reader.watch_processes(true);
+    assert!(!own(reader.sample()).gpu_read_less_often);
 }
 
 #[test]
@@ -1116,10 +1116,10 @@ fn an_idle_process_that_runs_another_program_shows_it_in_the_next_sample() {
 #[test]
 fn a_new_process_can_show_late_but_an_ended_one_never_stays() {
     let sleep = || Child::start(Command::new("/bin/sleep").arg("60"));
-    let mut platform = MacPlatform::new();
+    let mut reader = MacPlatform::new().reader();
     let mut listed = move |pid: u32, watch: bool| {
-        platform.watch_processes(watch);
-        let Value::Available(processes) = platform.sample().processes else {
+        reader.watch_processes(watch);
+        let Value::Available(processes) = reader.sample().processes else {
             panic!("the Process list is available");
         };
         processes.iter().any(|process| process.pid == pid)

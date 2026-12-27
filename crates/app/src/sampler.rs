@@ -16,17 +16,7 @@ use crate::{settings, support_folder};
 const HISTORY_FILE: &str = "history.sqlite";
 
 /// The Monitor, shared by the sampling thread and the windows.
-#[derive(Clone)]
-pub struct SharedMonitor(Arc<Mutex<Monitor<MacPlatform>>>);
-
-impl SharedMonitor {
-    /// Waits for the sampling thread to finish its Sample, if it is taking
-    /// one, and gives the Monitor.
-    pub fn lock(&self) -> MutexGuard<'_, Monitor<MacPlatform>> {
-        // A panic while sampling leaves the Monitor usable.
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
+pub type SharedMonitor = chibechi_core::SharedMonitor<MacPlatform>;
 
 /// Runs the sampling loop.
 struct Sampler {
@@ -80,8 +70,8 @@ pub fn monitor(cx: &App) -> SharedMonitor {
 pub fn set_on_show(on_show: OnShow, cx: &mut App) {
     let sampler = cx.global::<CurrentSampler>().0.clone();
     sampler.update(cx, |sampler, cx| {
-        // The Monitor can be busy with a Sample, so wait for it only for a
-        // change.
+        // While a Sample is read, the Monitor keeps the change until it is
+        // done, so this never waits for one.
         if on_show != sampler.on_show {
             let opens = sampler.on_show == OnShow::Closed;
             sampler.on_show = on_show;
@@ -110,7 +100,7 @@ pub fn observe<V: 'static>(
 
 impl Sampler {
     fn new(monitor: Monitor<MacPlatform>, cx: &mut Context<Self>) -> Self {
-        let monitor = SharedMonitor(Arc::new(Mutex::new(monitor)));
+        let monitor = SharedMonitor::new(monitor);
         let settings = settings::get(cx);
         let update_rate = settings.update_rate;
         let looks_up_host_names = settings.look_up_host_names;
@@ -137,7 +127,7 @@ impl Sampler {
     /// Saves the minute in progress to History when ChiBeChi quits, so that
     /// minute keeps its average.
     fn save_minute_in_progress(&self) {
-        if let Some(history) = self.monitor.lock().history_mut()
+        if let Some(mut history) = self.monitor.lock().history()
             && let Err(error) = history.save_minute_in_progress()
         {
             eprintln!("ChiBeChi could not save the last minute to History: {error}");
@@ -174,9 +164,9 @@ impl Sampler {
                     .background_executor()
                     .spawn(async move {
                         let recording = lock(&recorder).is_on();
+                        sampled.take_sample();
                         let (error, sample) = {
-                            let mut monitor = sampled.lock();
-                            monitor.take_sample();
+                            let monitor = sampled.lock();
                             let sample = recording.then(|| monitor.newest_sample()).flatten();
                             (monitor.history_error().cloned(), sample)
                         };

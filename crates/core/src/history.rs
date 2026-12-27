@@ -338,6 +338,15 @@ impl History {
         Ok(written?)
     }
 
+    /// Whether recording `sample` finishes the minute in progress, so
+    /// [`History::record`] asks for the top Finding.
+    pub(crate) fn finishes_minute(&self, sample: &Sample) -> bool {
+        let minute_start = start_of_minute(millis(sample.timestamp));
+        self.minute
+            .as_ref()
+            .is_some_and(|minute| minute.start != minute_start)
+    }
+
     /// Saves the waiting Samples, and the averages and top Processes of the
     /// minute in progress, from the Samples it has so far, without a Finding.
     /// Call it before ChiBeChi quits, so that no Sample is lost and that
