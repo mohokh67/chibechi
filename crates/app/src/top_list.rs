@@ -141,10 +141,16 @@ fn ranked(
                     .child(
                         h_flex()
                             .flex_1()
+                            // A long name gets shorter, not the value.
+                            .min_w_0()
                             .justify_between()
                             .gap_4()
                             .child(app_icon::named(app_bundle, process.name.clone()))
-                            .child(value(resource, process, index, cx)),
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .child(value(resource, process, index, cx)),
+                            ),
                     )
                     .tooltip("Opens the Process Detail of this Process.")
                     .on_click(move |_, window, cx| {
