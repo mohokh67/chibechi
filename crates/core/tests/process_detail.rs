@@ -196,6 +196,7 @@ fn port_numbers(ports: &Ports) -> (Vec<u16>, Vec<String>) {
 /// A Monitor that has taken the first of `samples`.
 fn monitor_with(platform: FakePlatform) -> Monitor<FakePlatform> {
     let mut monitor = Monitor::new(platform);
+    monitor.watch_ports(true);
     monitor.take_sample();
     monitor
 }
