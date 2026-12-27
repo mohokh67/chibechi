@@ -31,6 +31,7 @@ use crate::palette::open_to_network_row;
 use crate::ports_page::{CUT_SHORT, LIMITED_MODE, PortColumn, Row};
 use crate::process_actions::{self, RunAction};
 use crate::row_notes::RowNotes;
+use crate::surface::section_title;
 
 /// How far each level of the parent/child tree is indented.
 const INDENT: f32 = 16.;
@@ -251,23 +252,21 @@ impl Render for ProcessDetailPage {
             .detail
             .as_ref()
             .map(|detail| Subject::Process(detail.process.clone()));
-        let header = h_flex()
-            .justify_between()
-            .items_start()
-            .gap_4()
+        let header = v_flex()
+            .gap_3()
             .child(
                 h_flex()
                     .gap_3()
                     .child(
                         Button::new("back")
-                            .ghost()
+                            .outline()
                             .small()
                             .icon(IconName::ArrowLeft)
                             .label("Back")
                             .tooltip("Closes Process Detail and shows the page again.")
                             .on_click(|_, window, cx| close(window, cx)),
                     )
-                    .child(div().text_2xl().child(title(process))),
+                    .child(section_title(title(process)).min_w_0().truncate()),
             )
             .child(process_actions::action_bar(
                 subject.as_ref(),
@@ -287,7 +286,6 @@ impl Render for ProcessDetailPage {
             Some(detail) => {
                 let sections = ButtonGroup::new("detail-sections")
                     .small()
-                    .outline()
                     .children(Section::ALL.map(|section| {
                         Button::new(section.name())
                             .label(section.name())

@@ -251,7 +251,6 @@ impl Render for ProcessesPage {
             });
         let views = ButtonGroup::new("process-view")
             .small()
-            .outline()
             .children(ProcessView::ALL.map(|view| {
                 Button::new(view.name())
                     .label(view.name())
@@ -298,34 +297,32 @@ impl Render for ProcessesPage {
             .gap_4()
             .child(
                 h_flex()
-                    .justify_between()
-                    .gap_4()
-                    .child(div().text_2xl().child("Processes"))
+                    .flex_wrap()
+                    .gap_x_4()
+                    .gap_y_2()
                     .child(
-                        h_flex()
-                            .gap_4()
-                            .child(
-                                Switch::new("hide-system-processes")
-                                    .small()
-                                    .label("Hide System Processes")
-                                    .tooltip(
-                                        "Hides the Processes that run programs shipped with \
-                                         macOS, so your own Apps stand out.",
-                                    )
-                                    .checked(rows.hide_system_processes)
-                                    .on_change(|on, _, cx| {
-                                        settings::update(cx, |settings| {
-                                            settings.processes_page_hides_system_processes = *on;
-                                        });
-                                    }),
+                        Input::new(&self.search)
+                            .prefix(Icon::new(IconName::Search).small())
+                            .cleanable(true)
+                            .w(px(260.)),
+                    )
+                    .child(views)
+                    .child(
+                        Switch::new("hide-system-processes")
+                            .small()
+                            .label("Hide System Processes")
+                            .tooltip(
+                                "Hides the Processes that run programs shipped with macOS, so \
+                                 your own Apps stand out.",
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(count),
-                            ),
-                    ),
+                            .checked(rows.hide_system_processes)
+                            .on_change(|on, _, cx| {
+                                settings::update(cx, |settings| {
+                                    settings.processes_page_hides_system_processes = *on;
+                                });
+                            }),
+                    )
+                    .child(div().text_color(cx.theme().muted_foreground).child(count)),
             )
             .children(self.note.clone().map(|note| {
                 div()
@@ -335,21 +332,10 @@ impl Render for ProcessesPage {
             }))
             .child(
                 h_flex()
-                    .justify_between()
+                    .flex_wrap()
                     .items_start()
-                    .gap_4()
-                    .child(
-                        h_flex()
-                            .gap_4()
-                            .child(
-                                Input::new(&self.search)
-                                    .prefix(Icon::new(IconName::Search).small())
-                                    .cleanable(true)
-                                    .w(px(320.)),
-                            )
-                            .child(views)
-                            .child(detail),
-                    )
+                    .gap_2()
+                    .child(detail)
                     .child(action_bar),
             )
             .children(

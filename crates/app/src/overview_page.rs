@@ -12,14 +12,15 @@ use chibechi_core::{
 };
 use gpui::{
     AnyElement, App, Div, InteractiveElement, IntoElement, ParentElement, Stateful,
-    StatefulInteractiveElement, Styled, div,
+    StatefulInteractiveElement, Styled, div, relative,
 };
-use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::diagnosis_page::{duration_text, impact, muted, slow_since};
 use crate::keyboard;
 use crate::main_window::{OpenPage, Page};
 use crate::metric_view;
+use crate::surface::{card, section_title};
 use crate::time_range::{TimeRangeView, moment_text};
 
 /// The parts of the Overview that take work to find: the summary, the tiles
@@ -97,8 +98,12 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("Overview"))
-        .child(div().text_lg().child(overview.summary.clone()))
+        .child(
+            div()
+                .text_lg()
+                .line_height(relative(1.4))
+                .child(overview.summary.clone()),
+        )
         .children(
             overview
                 .finding
@@ -191,7 +196,7 @@ fn finding_card(
                 h_flex()
                     .gap_2()
                     .child(impact(level))
-                    .child(div().text_lg().font_semibold().child(title.to_owned())),
+                    .child(section_title(title.to_owned())),
             )
             .child(muted(when, cx)),
     )
@@ -209,27 +214,22 @@ fn tile_card(
     keyboard::tab_stop(
         clickable(tile.name(), Page::of(tile), open, cx)
             .gap_2()
-            .child(div().text_lg().font_semibold().child(tile.name()))
+            .child(section_title(tile.name()))
             .children(
                 values
                     .iter()
-                    .map(|shown| metric_view::value_line(shown.metric, &shown.value)),
+                    .map(|shown| metric_view::value_line(shown.metric, &shown.value, cx)),
             )
-            .children(note.map(|note| muted(note, cx))),
+            .children(note.map(|note| {
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(note)
+            })),
     )
 }
 
-/// A bordered box.
-fn card(id: &'static str, cx: &App) -> Stateful<Div> {
-    v_flex()
-        .id(id)
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-}
-
-/// A bordered box that opens `page` when clicked. Put it in
+/// A card that opens `page` when clicked. Put it in
 /// [`keyboard::tab_stop`], so the keyboard can click it.
 fn clickable(id: &'static str, page: Page, open: &OpenPage, cx: &App) -> Stateful<Div> {
     let open = open.clone();

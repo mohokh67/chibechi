@@ -34,7 +34,6 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("Memory"))
         .child(pressure)
         .child(h_flex().flex_wrap().gap_4().children(categories))
         .children(swap)

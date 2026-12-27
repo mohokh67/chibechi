@@ -7,6 +7,7 @@ use chibechi_core::{
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
 
+use crate::surface::section_title;
 use crate::{metric_view, top_list};
 
 /// The Disk page: read and write speed on live charts, the space on each
@@ -34,7 +35,6 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("Disk"))
         .children(charts)
         .child(section_title("Volumes"))
         .children(volumes(monitor.volumes(), cx))
@@ -47,10 +47,6 @@ pub fn render(
                 .children(top_lists),
         )
         .overflow_y_scrollbar()
-}
-
-fn section_title(title: &'static str) -> impl IntoElement {
-    div().text_xl().child(title)
 }
 
 /// Each volume's name, used and free space, and how full it is.

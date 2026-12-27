@@ -66,6 +66,7 @@ fn body(cx: &App) -> impl IntoElement {
     let mode = |mode: DataMode| {
         v_flex()
             .flex_1()
+            .min_w_0()
             .gap_1()
             .p_3()
             .border_1()

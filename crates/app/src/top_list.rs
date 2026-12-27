@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div,
 };
 use gpui_component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
@@ -15,6 +15,7 @@ use gpui_component::{
 use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 use crate::process_detail_page;
+use crate::surface;
 
 /// How many Processes a resource page shows.
 const TOP_COUNT: usize = 5;
@@ -67,16 +68,11 @@ fn card(resource: Resource, at: Option<String>, body: AnyElement, cx: &App) -> i
         None => title.clone(),
     };
 
-    v_flex()
-        .id(SharedString::from(title))
-        .gap_3()
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
+    surface::card(SharedString::from(title), cx)
         .child(
             div()
                 .id("title")
+                .font_medium()
                 .child(heading)
                 .tooltip(plain_words_tooltip(metric.summary)),
         )
@@ -170,10 +166,14 @@ fn value(resource: Resource, process: &Process, index: usize, cx: &App) -> AnyEl
     match resource.column().idle_note(std::slice::from_ref(process)) {
         Some(note) => div()
             .id(("idle", index))
+            .font_family(cx.theme().mono_font_family.clone())
             .text_color(cx.theme().muted_foreground)
             .child(value)
             .tooltip(plain_words_tooltip(note))
             .into_any_element(),
-        None => div().child(value).into_any_element(),
+        None => div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(value)
+            .into_any_element(),
     }
 }

@@ -3,15 +3,15 @@ use std::rc::Rc;
 use chibechi_core::{ActionReport, ActionRequest, DataMode, Process, Tile, TimeRange, Timestamp};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
-    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Render,
-    StyleRefinement, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
-    div, px, size,
+    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Render, Size,
+    StyleRefinement, Styled, Subscription, Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::{
     ActiveTheme, Root, WindowExt, h_flex,
-    sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
+    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
     v_flex,
 };
+use gpui_kit_assets::IconName;
 
 use crate::diagnosis_page::DiagnosisPage;
 use crate::keyboard::{self, FocusSearch};
@@ -24,7 +24,7 @@ use crate::still::{self, Still};
 use crate::time_range::{self, TimeRangeView, ToolbarContent};
 use crate::{
     cpu_page, disk_page, gpu_page, limited_mode, memory_page, network_page, onboarding, palette,
-    sampler, sensors_page, settings, version_check, windows,
+    sampler, sensors_page, settings, surface, version_check, windows,
 };
 
 /// Shows a page of the main window, opening the window if it is closed.
@@ -60,6 +60,22 @@ impl Page {
         Page::Sensors,
         Page::Processes,
     ];
+
+    /// The page's picture in the sidebar.
+    fn icon(self) -> IconName {
+        match self {
+            Page::Overview => IconName::LayoutDashboard,
+            Page::Diagnosis => IconName::Stethoscope,
+            Page::Cpu => IconName::Cpu,
+            Page::Memory => IconName::MemoryStick,
+            Page::Gpu => IconName::Gpu,
+            Page::Disk => IconName::HardDrive,
+            Page::Network => IconName::ArrowDownUp,
+            Page::Ports => IconName::EthernetPort,
+            Page::Sensors => IconName::Thermometer,
+            Page::Processes => IconName::ListTree,
+        }
+    }
 
     fn name(self) -> &'static str {
         match self {
@@ -113,6 +129,14 @@ impl Page {
 }
 
 const SIDEBAR_WIDTH: Pixels = px(200.);
+
+/// The size of a new window: wide enough for the Listening Ports table, and
+/// high enough for the Overview's tiles and most of its chart. gpui makes it
+/// smaller on a screen where it does not fit.
+const FIRST_SIZE: Size<Pixels> = size(px(1280.), px(860.));
+
+/// The smallest window in which every page still fits.
+const SMALLEST_WINDOW: Size<Pixels> = size(px(860.), px(560.));
 
 // Each page needs a shortcut.
 const _: () = assert!(Page::ALL.len() <= keyboard::PAGES.len());
@@ -226,12 +250,9 @@ fn show_page(page: Page, cx: &mut App) {
 
 fn open_on(page: Page, cx: &mut App) {
     let options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("ChiBeChi".into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(960.), px(640.)), cx)),
-        ..Default::default()
+        window_bounds: Some(WindowBounds::centered(None, FIRST_SIZE, cx)),
+        window_min_size: Some(SMALLEST_WINDOW),
+        ..surface::window_options("ChiBeChi")
     };
     let window = cx.open_window(options, move |window, cx| {
         palette::follow_system_appearance(window, cx);
@@ -292,6 +313,7 @@ impl MainWindow {
         };
         let toolbar = {
             let content = ToolbarContent {
+                title: page.name(),
                 range: time.range(),
                 live_only: page.live_only(),
             };
@@ -340,6 +362,7 @@ impl MainWindow {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show(content, cx));
         let content = ToolbarContent {
+            title: self.page.name(),
             range: self.time.range(),
             // Process Detail shows only what is happening now.
             live_only: self.detail_open(cx) || self.page.live_only(),
@@ -632,13 +655,25 @@ fn sidebar(content: &SidebarContent, open: &OpenPage, cx: &App) -> AnyElement {
     let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
         let open = open.clone();
         SidebarMenuItem::new(page.name())
+            .icon(page.icon())
             .active(page == content.page)
             .on_click(move |_, window, cx| open(page, window, cx))
     }));
-    Sidebar::new("sidebar")
+    let sidebar = Sidebar::new("sidebar")
         .w(SIDEBAR_WIDTH)
-        .child(SidebarGroup::new("Pages").child(menu))
-        .footer(limited_mode::indicator(content.mode, cx))
+        .child(menu)
+        .footer(limited_mode::indicator(content.mode, cx));
+    v_flex()
+        .size_full()
+        // The window buttons are on this bar.
+        .child(
+            surface::bar()
+                .bg(cx.theme().sidebar)
+                .border_b_0()
+                .border_r_1()
+                .border_color(cx.theme().sidebar_border),
+        )
+        .child(div().flex_1().min_h_0().child(sidebar))
         .into_any_element()
 }
 
@@ -693,13 +728,14 @@ impl Render for MainWindow {
             .flex_shrink_0();
         let toolbar = StyleRefinement::default()
             .w_full()
-            .h(self.toolbar.read(cx).content().height(window))
+            .h(surface::BAR_HEIGHT)
             .flex_shrink_0();
 
         h_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .text_sm()
             .child(still::place(&self.sidebar, sidebar, window))
             .child(
                 v_flex()

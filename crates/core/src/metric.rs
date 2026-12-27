@@ -472,6 +472,34 @@ impl Unit {
         }
     }
 
+    /// The value at the top of a chart whose highest point is `highest`: the
+    /// unit's full scale, or else the next 1, 2, 4 or 8 times a power of
+    /// ten of the unit's size, so its quarters are round and it changes seldom.
+    pub fn chart_top(self, highest: f64) -> f64 {
+        if let Some(top) = self.full_scale() {
+            return top;
+        }
+        let (base, lowest): (f64, f64) = match self {
+            // Sizes that count in 1024s, from 1 KB.
+            Unit::MemorySize | Unit::SystemMemorySize | Unit::MemorySizePerSecond => {
+                (1024.0, 1024.0)
+            }
+            Unit::FileSize | Unit::FileSizePerSecond => (1000.0, 1000.0),
+            _ => (1000.0, 1.0),
+        };
+        let mut unit = lowest;
+        while highest >= unit * base {
+            unit *= base;
+        }
+        [
+            1.0, 2.0, 4.0, 8.0, 10.0, 20.0, 40.0, 80.0, 100.0, 200.0, 400.0, 800.0,
+        ]
+        .into_iter()
+        .map(|step| unit * step)
+        .find(|&top| highest <= top)
+        .unwrap_or(unit * base)
+    }
+
     /// A round value on a scale, such as a chart axis label or a Level
     /// boundary in a legend, with no decimals: "60%".
     pub fn format_scale(self, value: f64) -> String {

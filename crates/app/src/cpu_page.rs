@@ -8,6 +8,7 @@ use gpui::{
 use gpui_component::{h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::metric_view;
+use crate::surface::section_title;
 use crate::time_range::TimeRangeView;
 
 /// The CPU page: total CPU load over the picked time range, each cluster's
@@ -29,7 +30,6 @@ pub fn render(
         .size_full()
         .p_6()
         .gap_4()
-        .child(div().text_2xl().child("CPU"))
         .child(time.chart(&TOTAL_CPU, |range| monitor.total_cpu(range), cx))
         .child(clusters(monitor, time, cx))
         .child(
@@ -96,7 +96,7 @@ fn clusters(monitor: &Monitor<impl Platform>, time: &mut TimeRangeView, cx: &App
                     v_flex()
                         .id(("cluster", index))
                         .gap_3()
-                        .child(div().text_lg().child(format!("{name}, {count} {cores}")))
+                        .child(section_title(format!("{name}, {count} {cores}")))
                         .child(metric_view::level_bars(
                             &CLUSTER_LOAD,
                             &cluster.load(),

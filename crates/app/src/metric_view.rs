@@ -1,6 +1,6 @@
 //! Shows any core Metric the same way on every page: its name with a
 //! plain-words tooltip, a "?" button that opens the longer explanation, the
-//! current value and Level, and a chart with Level bands and a legend, live
+//! current value and Level, and a chart with a Level rail and a legend, live
 //! ([`live_chart`]) or over a range from History ([`range_chart`]). A page
 //! shows a new metric by defining it in the core and passing it to these,
 //! [`value_card`], [`value_rows`], [`value_line`], [`level_bars`] or, for a
@@ -20,10 +20,7 @@ use gpui_component::{
     button::{Button, ButtonVariants},
     chart::LineChart,
     h_flex,
-    plot::{
-        AxisLabelPlacement,
-        label::{TEXT_GAP, TEXT_SIZE},
-    },
+    plot::label::{TEXT_GAP, TEXT_SIZE},
     popover::Popover,
     tooltip::Tooltip,
     v_flex,
@@ -32,16 +29,34 @@ use gpui_component::{
 use crate::keyboard;
 use crate::limited_mode;
 use crate::palette::{level_area, level_color};
+use crate::surface;
 
-/// The height of a live chart, its x-axis labels included.
-const CHART_HEIGHT: f32 = 240.;
+/// The height of a chart, its x-axis labels included.
+const CHART_HEIGHT: f32 = 184.;
 
 /// The space `LineChart` keeps below the plot for its x-axis labels (its
-/// private `AXIS_GAP`). The Level bands stop above it.
+/// private `AXIS_GAP`). The scale and the Level rail stop above it.
 const X_AXIS_GAP: f32 = TEXT_SIZE + TEXT_GAP * 4.;
 
+/// The width of the scale left of a plot. It is the same for every value, so
+/// the plots of a page line up and do not move: wide enough for the longest
+/// label of a unit with a fixed top, such as "6,000 rpm", or of a size, such
+/// as "768.0 KB/s".
+const SCALE_WIDTH: f32 = 52.;
+const SIZE_SCALE_WIDTH: f32 = 72.;
+
+/// The room above a plot for the upper half of the scale's top label.
+const TOP_ROOM: f32 = 6.;
+
+/// How many labels the scale has, and lines the plot, evenly spread.
+const SCALE_STEPS: usize = 5;
+
+/// The width of the Level rail right of a plot. The Level patterns still
+/// show on it.
+const RAIL_WIDTH: f32 = 10.;
+
 /// The height of a bar in [`level_bars`].
-const BAR_HEIGHT: f32 = 96.;
+const BAR_HEIGHT: f32 = 72.;
 
 /// What to do when the user picks a moment on a chart.
 pub type OnPick = Rc<dyn Fn(Timestamp, &mut Window, &mut App)>;
@@ -76,7 +91,7 @@ impl Datum for RangePoint {
 }
 
 /// A card with `metric`'s name, current value and Level, and a live chart of
-/// `points` with Level bands and a legend.
+/// `points` with a Level rail and a legend.
 pub fn live_chart(
     metric: &Metric,
     points: Vec<Point>,
@@ -92,8 +107,8 @@ pub fn live_chart(
 }
 
 /// A card with `metric` over a `range` from History: the value and Level at
-/// the `picked` moment (or at the newest point), a chart of `points` with
-/// Level bands and a mark at the picked moment, and a legend. A click on the
+/// the `picked` moment (or at the newest point), a chart of `points` with a
+/// Level rail and a mark at the picked moment, and a legend. A click on the
 /// chart picks the moment of the nearest point and passes it to `on_pick`, and
 /// so do the arrow keys while the chart has the focus. The value and stretch
 /// of time above the chart are those its tooltip shows for the point.
@@ -153,29 +168,30 @@ pub fn value_rows(
         .children(rows.into_iter().map(|(label, value)| {
             h_flex()
                 .id(label)
+                .flex_wrap()
                 .justify_between()
-                .gap_4()
+                .gap_x_4()
                 .child(label)
-                .child(reading(metric, Some(&value)))
+                .child(reading(metric, Some(&value), cx))
         }))
         .children(legend(metric, cx))
 }
 
-/// One line with `metric`'s name and its value and Level, for a short list
-/// of different metrics such as an Overview tile. Both show the metric's
+/// `metric`'s name with its value and Level below, for a short list of
+/// different metrics such as an Overview tile. Both show the metric's
 /// one-sentence summary on hover.
-pub fn value_line(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
-    h_flex()
+pub fn value_line(metric: &Metric, value: &Value<f64>, cx: &App) -> impl IntoElement {
+    v_flex()
         .id(metric.name)
-        .justify_between()
-        .gap_4()
         .child(
             div()
                 .id("name")
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
                 .child(metric.name)
                 .tooltip(plain_words_tooltip(metric.summary)),
         )
-        .child(reading(metric, Some(value)))
+        .child(div().text_lg().child(reading(metric, Some(value), cx)))
 }
 
 /// A card with `metric`'s name, `current` value and Level, one bar per item
@@ -255,16 +271,10 @@ pub fn level_timeline(metric: &Metric, points: Vec<Point>, cx: &App) -> impl Int
         .children(legend(metric, cx))
 }
 
-/// The bordered box of a metric's card, keyed by the metric's name so several
-/// cards fit on one page.
+/// The box of a metric's card, keyed by the metric's name so several cards
+/// fit on one page.
 fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
-    v_flex()
-        .id(metric.name)
-        .gap_3()
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
+    surface::card(metric.name, cx)
 }
 
 /// One line with `metric`'s name, "?" button and `value`, for a page that
@@ -281,38 +291,36 @@ pub fn value_row(
         Value::Unavailable(reason) if mode.links_to_install(reason) => {
             limited_mode::unavailable("value", reason.text(), reason, true, cx)
         }
-        _ => reading(metric, Some(value)).into_any_element(),
+        _ => reading(metric, Some(value), cx).into_any_element(),
     };
     h_flex()
         .id(metric.name)
+        .flex_wrap()
         .justify_between()
-        .gap_4()
+        .gap_x_4()
         .child(title(metric))
         .child(reading)
 }
 
-/// The name and "?" button, and the current value and Level. `when` names
-/// the stretch of time a value from History averages.
+/// The name and "?" button, and below them the current value and Level.
+/// `when` names the stretch of time a value from History averages.
 fn header(
     metric: &Metric,
     current: Option<&Value<f64>>,
     when: Option<SharedString>,
     cx: &App,
 ) -> impl IntoElement {
-    h_flex()
-        .justify_between()
-        .gap_4()
-        .child(title(metric))
-        .child(
-            h_flex()
-                .gap_2()
-                .child(reading(metric, current))
-                .children(when.map(|when| {
-                    div()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(format!("from {when}"))
-                })),
-        )
+    v_flex().gap_1().child(title(metric)).child(
+        h_flex()
+            .flex_wrap()
+            .gap_x_3()
+            .child(div().text_2xl().child(reading(metric, current, cx)))
+            .children(when.map(|when| {
+                div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("from {when}"))
+            })),
+    )
 }
 
 /// The name, which shows the one-sentence summary on hover, and the "?"
@@ -321,22 +329,32 @@ fn title(metric: &Metric) -> impl IntoElement {
     explained_name(metric.name, metric.summary, metric.explanation)
 }
 
-/// A value and its Level, which show the one-sentence summary on hover.
-fn reading(metric: &Metric, value: Option<&Value<f64>>) -> impl IntoElement {
+/// A value, in the text size around it, and its Level. Both show the
+/// one-sentence summary on hover. In a narrow box the Level goes below the
+/// value.
+fn reading(metric: &Metric, value: Option<&Value<f64>>, cx: &App) -> impl IntoElement {
     let level = value
         .and_then(|value| metric.level(value))
         .zip(metric.levels);
     // The value of a Level metric is its Level, which the chip already shows.
-    let text = (metric.unit != Unit::Level || level.is_none()).then(|| {
-        value.map_or_else(
-            || String::from("Unavailable: no Sample yet"),
-            |value| metric.format(value),
-        )
+    let text = (metric.unit != Unit::Level || level.is_none()).then(|| match value {
+        Some(value @ Value::Available(_)) => div()
+            .font_family(cx.theme().mono_font_family.clone())
+            .child(metric.format(value)),
+        // A sentence, not a value, so small.
+        missing => div()
+            .text_sm()
+            .text_color(cx.theme().muted_foreground)
+            .child(missing.map_or_else(
+                || String::from("Unavailable: no Sample yet"),
+                |reason| metric.format(reason),
+            )),
     });
 
     h_flex()
         .id("value")
-        .gap_2()
+        .flex_wrap()
+        .gap_x_2()
         .children(text)
         .children(level.map(|(level, levels)| level_chip(levels.name(level), level)))
         .tooltip(plain_words_tooltip(metric.summary))
@@ -385,8 +403,15 @@ fn help(name: &'static str, explanation: &'static str) -> impl IntoElement {
         .child(explanation)
 }
 
-fn level_chip(name: &'static str, level: Level) -> impl IntoElement {
-    div().px_2().rounded_md().bg(level_color(level)).child(name)
+/// A Level in words, on its color.
+pub fn level_chip(name: &'static str, level: Level) -> impl IntoElement {
+    div()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(level_color(level))
+        .text_xs()
+        .child(name)
 }
 
 /// A value as the user reads it, with its Level's name when it has one:
@@ -441,7 +466,7 @@ fn bar(metric: &Metric, label: SharedString, value: Value<f64>, cx: &App) -> imp
         .tooltip(plain_words_tooltip(tooltip))
 }
 
-/// The live chart: the line over the green, yellow and red bands.
+/// The live chart, with its scale and Level rail.
 fn chart(
     metric: &Metric,
     points: Vec<Point>,
@@ -451,7 +476,8 @@ fn chart(
     let newest = points.last().map(|point| point.timestamp);
     let point_count = (LIVE_SPAN.as_millis() / sample_interval.as_millis()) as usize + 1;
 
-    let line = line(metric, points, cx)
+    let top = chart_top(metric, &points);
+    let line = line(metric, points, top, cx)
         .x(move |point: &Point| age(newest, point.timestamp))
         .point_count(point_count)
         .x_tick_count(3)
@@ -461,12 +487,12 @@ fn chart(
             LIVE_SPAN.as_secs()
         ));
 
-    plot(metric).child(line)
+    framed(metric, top, plot().child(line), cx)
 }
 
-/// The chart of a range from History: the line over the green, yellow and
-/// red bands, a mark at the `picked` point, and a clear layer on top that
-/// picks the point the user clicks. The arrow keys move from the picked
+/// The chart of a range from History, with its scale and Level rail, a mark at
+/// the `picked` point, and a clear layer on top that picks the point the user
+/// clicks. The arrow keys move from the picked
 /// point, or from the newest one, whose value shows while none is picked.
 fn range_plot(
     metric: &Metric,
@@ -476,7 +502,8 @@ fn range_plot(
     on_pick: OnPick,
     cx: &App,
 ) -> impl IntoElement {
-    let line = line(metric, points.to_vec(), cx)
+    let top = chart_top(metric, points);
+    let line = line(metric, points.to_vec(), top, cx)
         .x(|point: &RangePoint| point.label.clone())
         .tooltip_title(|point| point.when.clone())
         .x_tick_count(3)
@@ -492,55 +519,105 @@ fn range_plot(
                 .left(relative(index as f32 / last))
                 .ml(px(-1.))
                 .w(px(2.))
-                .bg(cx.theme().foreground),
+                .bg(cx.theme().link),
         )
     });
     let moments: Rc<[Timestamp]> = points.iter().map(|point| point.point.timestamp).collect();
     let (shown, count) = (picked.or(moments.len().checked_sub(1)), moments.len());
-    let chart = plot(metric)
+    let chart = plot()
         .id("moments")
         .child(line)
         .children(mark)
         .child(plot_area().child(pick_layer(moments.clone(), on_pick.clone()).size_full()));
 
-    keyboard::steps(chart, shown, count, move |index, window, cx| {
+    let chart = keyboard::steps(chart, shown, count, move |index, window, cx| {
         on_pick(moments[index], window, cx);
-    })
+    });
+    framed(metric, top, chart, cx)
 }
 
-/// A line chart of `metric` with the look every chart shares. The caller
-/// sets its x axis.
-fn line<T: Datum>(metric: &Metric, data: Vec<T>, cx: &App) -> LineChart<T, SharedString, f64> {
+/// The value at the top of a chart of `data`.
+fn chart_top<T: Datum>(metric: &Metric, data: &[T]) -> f64 {
+    let highest = data
+        .iter()
+        .filter_map(|datum| datum.point().value.available().copied())
+        .fold(0., f64::max);
+    metric.unit.chart_top(highest)
+}
+
+/// A line chart of `metric` from 0 to `top` with the look every chart shares.
+/// The caller sets its x axis.
+fn line<T: Datum>(
+    metric: &Metric,
+    data: Vec<T>,
+    top: f64,
+    cx: &App,
+) -> LineChart<T, SharedString, f64> {
     let metric = *metric;
-    let line = LineChart::new(data)
+    LineChart::new(data)
         .id("chart")
         // An unavailable point is NaN, which the chart leaves out instead of
         // drawing it as 0.
         .y(|datum: &T| datum.point().value.available().copied().unwrap_or(f64::NAN))
-        // No headroom above the top and the labels inside the plot, so the
-        // plot fills the chart above the x axis, where the Level bands are.
+        // No headroom above the top and no labels of its own, so the plot
+        // fills the chart above the x axis, next to the scale and the rail.
         .y_padding(0., 0.)
-        .y_axis(true)
-        .y_axis_label_placement(AxisLabelPlacement::Inside)
-        .y_tick_format(move |value| metric.unit.format_scale(value))
+        .y_domain(0., top)
+        .y_tick_count(SCALE_STEPS)
         .stroke(cx.theme().foreground)
         .linear()
         .appear(false)
         .name(metric.name)
-        .tooltip_value(move |datum: &T, _| value_and_level(&metric, &datum.point().value).into());
-    // A unit with no fixed top lets the chart scale to its data.
-    match metric.unit.full_scale() {
-        Some(top) => line.y_domain(0., top),
-        None => line,
-    }
+        .tooltip_value(move |datum: &T, _| value_and_level(&metric, &datum.point().value).into())
 }
 
-/// The box a chart draws in, with the Level bands behind the plot.
-fn plot(metric: &Metric) -> Div {
+/// The box a chart draws in.
+fn plot() -> Div {
+    div().relative().flex_1().min_w_0().h_full()
+}
+
+/// `chart` between the scale of its values from 0 to `top` and the Level
+/// rail. Both are outside the plot, so the line never crosses a label.
+fn framed(metric: &Metric, top: f64, chart: impl IntoElement, cx: &App) -> impl IntoElement {
+    let width = match metric.unit.full_scale() {
+        Some(_) => SCALE_WIDTH,
+        None => SIZE_SCALE_WIDTH,
+    };
+    let last = (SCALE_STEPS - 1) as f32;
+    let labels = (0..SCALE_STEPS).map(|step| {
+        let down = step as f32 / last;
+        div()
+            .absolute()
+            .right_0()
+            .top(relative(down))
+            // The middle of the label is at its line.
+            .mt(px(-TEXT_SIZE / 2.))
+            .text_size(px(TEXT_SIZE))
+            .line_height(px(TEXT_SIZE))
+            .whitespace_nowrap()
+            .child(metric.unit.format_scale(top * f64::from(1. - down)))
+    });
+    h_flex()
+        .items_start()
+        .gap_2()
+        .pt(px(TOP_ROOM))
+        .h(px(CHART_HEIGHT))
+        .child(
+            beside_plot(width)
+                .text_color(cx.theme().muted_foreground)
+                .children(labels),
+        )
+        .child(chart)
+        .children(level_rail(metric).map(|rail| beside_plot(RAIL_WIDTH).child(rail)))
+}
+
+/// A box `width` wide and as high as the plot of the chart next to it.
+fn beside_plot(width: f32) -> Div {
     div()
         .relative()
-        .h(px(CHART_HEIGHT))
-        .children(level_bands(metric))
+        .flex_none()
+        .w(px(width))
+        .h(px(CHART_HEIGHT - TOP_ROOM - X_AXIS_GAP))
 }
 
 /// The plot of a chart: all of it above the x-axis labels.
@@ -581,23 +658,27 @@ fn pick_layer(moments: Rc<[Timestamp]>, on_pick: OnPick) -> impl IntoElement + S
     )
 }
 
-/// The green, yellow and red bands behind the plot, each covering the values
-/// of its Level, or `None` for a metric with no Levels or no fixed top.
-fn level_bands(metric: &Metric) -> Option<impl IntoElement> {
+/// A rail with a green, a yellow and a red part, each as high as the values of
+/// its Level on the scale next to it, or `None` for a metric with no Levels or
+/// no fixed top.
+fn level_rail(metric: &Metric) -> Option<impl IntoElement> {
     let top = metric.unit.full_scale()?;
     let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
-    // Each band's highest and lowest value, top band first.
-    let bands = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
+    // Each part's highest and lowest value, top part first.
+    let parts = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
 
-    let bands = plot_area().children(bands.map(|(level, high, low)| {
-        level_area(level)
-            .absolute()
-            .left_0()
-            .right_0()
-            .top(relative(((top - high) / top) as f32))
-            .h(relative(((high - low) / top) as f32))
-    }));
-    Some(bands)
+    let rail = div()
+        .relative()
+        .size_full()
+        .children(parts.map(|(level, high, low)| {
+            level_area(level)
+                .absolute()
+                .left_0()
+                .right_0()
+                .top(relative(((top - high) / top) as f32))
+                .h(relative(((high - low) / top) as f32))
+        }));
+    Some(rail)
 }
 
 /// How long before `newest` a point at `timestamp` was taken, as a chart
@@ -618,15 +699,17 @@ fn legend(metric: &Metric, cx: &App) -> Option<impl IntoElement> {
     Some(
         h_flex()
             .flex_wrap()
-            .gap_4()
-            .text_sm()
+            .gap_x_4()
+            .gap_y_1()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
             .children(entries.map(|(level, text)| {
                 h_flex()
                     .gap_1p5()
                     // Big enough to show the Level's pattern.
                     .child(
                         level_area(level)
-                            .size_4()
+                            .size_3()
                             .rounded_sm()
                             .border_1()
                             .border_color(cx.theme().border),

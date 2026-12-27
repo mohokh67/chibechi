@@ -82,8 +82,9 @@ pub fn indicator(mode: DataMode, cx: &App) -> impl IntoElement {
                 .child(mode.name())
                 .tooltip(plain_words_tooltip(mode.summary())),
         )
-        .children(
-            (mode == DataMode::LimitedMode)
-                .then(|| install_link("install-helper", "Install Helper").small()),
-        )
+        .children((mode == DataMode::LimitedMode).then(|| {
+            install_link("install-helper", "Install Helper")
+                .small()
+                .px_0()
+        }))
 }

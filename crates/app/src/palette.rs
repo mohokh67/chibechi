@@ -7,18 +7,20 @@
 //! readable. Over the tint, each Level has its own pattern (none, lines,
 //! checks), so the Levels differ by more than color: [`level_area`].
 //!
-//! [`follow_system_appearance`] also changes the few gpui-component theme
-//! colors that are too faint to read or to see as focus.
+//! [`follow_system_appearance`] gives gpui-component's controls ChiBeChi's own
+//! look: [`LUMEN`] in dark appearance and [`CORAL`] in light appearance.
 //!
-//! The tests simulate color blindness and measure contrast, on the real
-//! gpui-component themes, so keep them passing when a color changes.
+//! The tests simulate color blindness and measure contrast on both looks, so
+//! keep them passing when a color changes.
 
 use chibechi_core::Level;
 use gpui::{
     App, Background, Div, Hsla, ParentElement, Styled, Window, canvas, checkerboard, div, fill,
-    pattern_slash, rgb,
+    pattern_slash, px, rgb,
 };
 use gpui_component::{Theme, ThemeColor};
+
+use crate::assets::{BODY_FONT, VALUE_FONT};
 
 /// How strongly a Level color covers the background.
 const TINT_OPACITY: f32 = 0.35;
@@ -43,7 +45,7 @@ pub fn level_color(level: Level) -> Hsla {
     rgb(base(level)).alpha(TINT_OPACITY).into()
 }
 
-/// An area in `level`'s color with its pattern on top, for a chart band, a
+/// An area in `level`'s color with its pattern on top, for a chart's rail, a
 /// bar, a timeline cell or a legend swatch. The pattern tells the Levels
 /// apart without color: none for green, diagonal lines for yellow and a
 /// fine check for red.
@@ -107,8 +109,8 @@ fn level_pattern(level: Level, scale: f32) -> Option<Background> {
 }
 
 /// Follows the system dark or light appearance in `window`, now and whenever
-/// it changes, with the theme's faint colors made readable. gpui-component's
-/// theme starts in light appearance.
+/// it changes, with ChiBeChi's own look for each: [`LUMEN`] when dark and
+/// [`CORAL`] when light. gpui-component's theme starts in light appearance.
 pub fn follow_system_appearance(window: &mut Window, cx: &mut App) {
     use_system_appearance(window, cx);
     window
@@ -117,40 +119,209 @@ pub fn follow_system_appearance(window: &mut Window, cx: &mut App) {
 }
 
 fn use_system_appearance(window: &mut Window, cx: &mut App) {
-    // Syncing loads the theme's own colors back, so the readable ones go on
-    // top each time.
+    // Syncing loads gpui-component's own look back, so ChiBeChi's goes on top
+    // each time.
     Theme::sync_system_appearance(Some(window), cx);
     Theme::update(cx, |theme| {
-        theme.colors = readable(theme.colors, theme.mode.is_dark());
+        let look = if theme.mode.is_dark() { LUMEN } else { CORAL };
+        theme.colors = look.colors(theme.colors);
+        theme.font_family = BODY_FONT.into();
+        theme.mono_font_family = VALUE_FONT.into();
+        theme.radius = px(6.);
+        theme.radius_lg = px(look.card_radius);
     });
 }
 
-/// `colors` with the ones that fail the checks in the tests replaced. The
-/// selected table row and the focus ring are too faint to find in both
-/// appearances. The ring is almost as strong as text, because
-/// gpui-component draws it at half strength. Muted text is too faint on a
-/// selected row and on that of a port open to the network. In light
-/// appearance the success, warning and danger colors are too light for text
-/// (a Process Action's result) and for white text on them (the Suspended tag,
-/// the Force Kill button). In dark appearance the Suspended tag's text is too
-/// dark.
-fn readable(mut colors: ThemeColor, dark: bool) -> ThemeColor {
-    if dark {
-        colors.ring = rgb(0xD4D4D4).into();
-        colors.muted_foreground = rgb(0xADADAD).into();
-        colors.warning_foreground = rgb(0x0A0A0A).into();
-        colors.table_active = rgb(0x1E3A8A).into();
-    } else {
-        colors.ring = rgb(0x171717).into();
-        colors.muted_foreground = rgb(0x595959).into();
-        colors.success = rgb(0x15803D).into();
-        colors.warning = rgb(0xA16207).into();
-        colors.danger = rgb(0xB91C1C).into();
-        colors.button_danger = colors.danger;
-        colors.button_danger_foreground = colors.danger_foreground;
-        colors.table_active = rgb(0xBFDBFE).into();
+/// The colors of one appearance, each named for what it does.
+struct Look {
+    /// The window behind everything.
+    paper: u32,
+    /// The sidebar and the heads of tables.
+    paper_2: u32,
+    /// A control, and what is under the pointer.
+    paper_3: u32,
+    /// Cards, tables, popovers and dialogs.
+    card: u32,
+    /// Every second row of a table.
+    striped: u32,
+    /// The selected row, page or choice.
+    selected: u32,
+    /// Lines around and between things.
+    rule: u32,
+    /// Lines around controls, and a switch that is off.
+    rule_2: u32,
+    ink: u32,
+    ink_2: u32,
+    muted: u32,
+    /// The main button, and the text on it.
+    accent: u32,
+    on_accent: u32,
+    /// The accent where it must be readable: links, a switch that is on.
+    accent_text: u32,
+    /// Text on [`Look::accent_text`] and on the three colors below.
+    on_strong: u32,
+    success: u32,
+    warning: u32,
+    danger: u32,
+    /// The keyboard focus. gpui-component draws it at half strength, so it is
+    /// stronger than the accent.
+    ring: u32,
+    card_radius: f32,
+}
+
+/// Dark appearance, after Hallmark's Lumen theme: violet black with amber.
+const LUMEN: Look = Look {
+    paper: 0x060510,
+    paper_2: 0x0D0B19,
+    paper_3: 0x1C182D,
+    card: 0x0D0B19,
+    striped: 0x120F20,
+    selected: 0x352D5C,
+    rule: 0x262436,
+    rule_2: 0x3D3951,
+    ink: 0xF3F0F8,
+    ink_2: 0xCFCCD8,
+    muted: 0xA29EB0,
+    accent: 0xFFA54B,
+    on_accent: 0x090714,
+    accent_text: 0xFFA54B,
+    on_strong: 0x090714,
+    success: 0x6FC884,
+    warning: 0xEEBC4A,
+    danger: 0xF47C70,
+    ring: 0xFFC58A,
+    card_radius: 10.,
+};
+
+/// Light appearance, after Hallmark's Coral theme: warm grey with coral.
+const CORAL: Look = Look {
+    paper: 0xF8F4F1,
+    paper_2: 0xF1ECE8,
+    paper_3: 0xE8E1DD,
+    card: 0xFDFBF8,
+    striped: 0xF8F4F1,
+    selected: 0xEFC0B6,
+    rule: 0xD9D3CF,
+    rule_2: 0xC7BFBA,
+    ink: 0x1D1614,
+    ink_2: 0x312926,
+    muted: 0x544C48,
+    accent: 0xEF8B7B,
+    on_accent: 0x1D1614,
+    accent_text: 0x94241A,
+    on_strong: 0xFDFBF8,
+    success: 0x196632,
+    warning: 0x7E4E00,
+    danger: 0xA91518,
+    ring: 0x3E0F0A,
+    card_radius: 8.,
+};
+
+impl Look {
+    /// `colors` with every color that ChiBeChi shows replaced by this look's.
+    fn colors(&self, mut colors: ThemeColor) -> ThemeColor {
+        let [paper, paper_2, paper_3, card, selected] = [
+            self.paper,
+            self.paper_2,
+            self.paper_3,
+            self.card,
+            self.selected,
+        ]
+        .map(solid);
+        let [rule, rule_2, ink, ink_2, muted] =
+            [self.rule, self.rule_2, self.ink, self.ink_2, self.muted].map(solid);
+        let [accent_text, on_strong, success, warning, danger] = [
+            self.accent_text,
+            self.on_strong,
+            self.success,
+            self.warning,
+            self.danger,
+        ]
+        .map(solid);
+
+        colors.background = paper;
+        colors.foreground = ink;
+        colors.muted = paper_3;
+        colors.muted_foreground = muted;
+        colors.border = rule;
+        colors.input = rule_2;
+        colors.caret = accent_text;
+        colors.ring = solid(self.ring);
+        colors.selection = selected;
+        colors.accent = paper_3;
+        colors.accent_foreground = ink;
+
+        colors.group_box = card;
+        colors.group_box_foreground = ink;
+        colors.popover = card;
+        colors.popover_foreground = ink;
+        colors.title_bar = paper;
+        colors.title_bar_border = rule;
+
+        colors.sidebar = paper_2;
+        colors.sidebar_foreground = ink_2;
+        colors.sidebar_border = rule;
+        colors.sidebar_accent = selected;
+        colors.sidebar_accent_foreground = ink;
+
+        colors.table = card;
+        colors.table_even = solid(self.striped);
+        colors.table_head = paper_2;
+        colors.table_head_foreground = muted;
+        colors.table_hover = paper_3;
+        colors.table_active = selected;
+        colors.table_active_border = accent_text;
+        colors.table_row_border = rule;
+        colors.list = card;
+        colors.list_hover = paper_3;
+        colors.list_active = selected;
+
+        colors.button = card;
+        colors.button_foreground = ink;
+        colors.button_hover = paper_3;
+        colors.button_active = selected;
+        colors.secondary = paper_3;
+        colors.secondary_foreground = ink;
+        colors.secondary_hover = solid(self.rule);
+        colors.secondary_active = selected;
+
+        colors.primary = accent_text;
+        colors.primary_hover = accent_text.opacity(0.9);
+        colors.primary_active = accent_text.opacity(0.8);
+        colors.primary_foreground = on_strong;
+        colors.button_primary = solid(self.accent);
+        colors.button_primary_hover = colors.button_primary.opacity(0.9);
+        colors.button_primary_active = colors.button_primary.opacity(0.8);
+        colors.button_primary_foreground = solid(self.on_accent);
+        colors.switch = rule_2;
+        colors.switch_thumb = card;
+        colors.link = accent_text;
+        colors.link_hover = accent_text;
+        colors.link_active = accent_text;
+        colors.info = accent_text;
+        colors.info_foreground = on_strong;
+
+        colors.success = success;
+        colors.success_foreground = on_strong;
+        colors.warning = warning;
+        colors.warning_foreground = on_strong;
+        colors.danger = danger;
+        colors.danger_foreground = on_strong;
+        colors.button_danger = danger;
+        colors.button_danger_hover = danger.opacity(0.9);
+        colors.button_danger_active = danger.opacity(0.8);
+        colors.button_danger_foreground = on_strong;
+
+        colors.chart_grid = rule;
+        colors.scrollbar = paper.opacity(0.);
+        colors.scrollbar_thumb = rule_2;
+        colors.scrollbar_thumb_hover = muted;
+        colors
     }
-    colors
+}
+
+fn solid(color: u32) -> Hsla {
+    rgb(color).into()
 }
 
 #[cfg(test)]
@@ -216,21 +387,35 @@ mod tests {
     /// The gpui-component themes as ChiBeChi shows them.
     fn themes() -> [(&'static str, ThemeColor); 2] {
         [
-            ("light", readable(*ThemeColor::light(), false)),
-            ("dark", readable(*ThemeColor::dark(), true)),
+            ("light", CORAL.colors(*ThemeColor::light())),
+            ("dark", LUMEN.colors(*ThemeColor::dark())),
         ]
+    }
+
+    /// What a Level area or a chart can be on: a card, or the page itself.
+    fn surfaces(theme: &ThemeColor) -> [Hsla; 2] {
+        [theme.background, theme.group_box]
+    }
+
+    fn level_surfaces(theme: &ThemeColor) -> impl Iterator<Item = (Level, Hsla)> {
+        let surfaces = surfaces(theme);
+        LEVELS
+            .into_iter()
+            .flat_map(move |level| surfaces.map(|surface| (level, surface)))
     }
 
     #[test]
     fn level_colors_stay_apart_under_color_blindness() {
         for (appearance, theme) in themes() {
-            let seen = LEVELS.map(|level| over(level_color(level), theme.background));
-            for (a, b) in [(0, 1), (0, 2), (1, 2)] {
-                assert_apart(
-                    seen[a],
-                    seen[b],
-                    &format!("{:?} and {:?} in {appearance}", LEVELS[a], LEVELS[b]),
-                );
+            for surface in surfaces(&theme) {
+                let seen = LEVELS.map(|level| over(level_color(level), surface));
+                for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+                    assert_apart(
+                        seen[a],
+                        seen[b],
+                        &format!("{:?} and {:?} in {appearance}", LEVELS[a], LEVELS[b]),
+                    );
+                }
             }
         }
     }
@@ -238,8 +423,8 @@ mod tests {
     #[test]
     fn level_patterns_show_under_color_blindness() {
         for (appearance, theme) in themes() {
-            for level in LEVELS {
-                let tint = over(level_color(level), theme.background);
+            for (level, surface) in level_surfaces(&theme) {
+                let tint = over(level_color(level), surface);
                 if let Some(color) = pattern_color(level) {
                     assert_apart(
                         over(color, tint),
@@ -273,13 +458,13 @@ mod tests {
         }
     }
 
-    /// Level chips and legends write text on the tint, and charts draw their
-    /// line in the text color over the tint and its pattern.
+    /// Level chips write text on the tint, and marks in the text color cross
+    /// the tint and its pattern.
     #[test]
     fn text_and_chart_lines_stand_out_on_level_colors() {
         for (appearance, theme) in themes() {
-            for level in LEVELS {
-                let tint = over(level_color(level), theme.background);
+            for (level, surface) in level_surfaces(&theme) {
+                let tint = over(level_color(level), surface);
                 let ratio = contrast(theme.foreground, tint);
                 assert!(
                     ratio >= TEXT_CONTRAST,
@@ -324,6 +509,14 @@ mod tests {
                 ("striped row", theme.foreground, theme.table_even),
                 ("version notice", theme.foreground, info_notice),
                 ("popover", theme.popover_foreground, theme.popover),
+                ("text on a card", theme.foreground, theme.group_box),
+                (
+                    "muted text on a card",
+                    theme.muted_foreground,
+                    theme.group_box,
+                ),
+                ("link on a card", theme.link, theme.group_box),
+                ("table head", theme.table_head_foreground, theme.table_head),
             ];
             for (name, text, background) in pairs {
                 let ratio = contrast(text, over(background, theme.background));
@@ -375,6 +568,11 @@ mod tests {
                 // An Overview tile under the pointer.
                 ("tile", theme.foreground, theme.list_hover),
                 (
+                    "muted text on a tile",
+                    theme.muted_foreground,
+                    theme.list_hover,
+                ),
+                (
                     "muted text in a popover",
                     theme.muted_foreground,
                     theme.popover,
@@ -409,8 +607,9 @@ mod tests {
         for (appearance, theme) in themes() {
             let pairs = [
                 // A Finding's bars for a metric with no Levels.
-                ("Diagnosis bar", theme.muted_foreground, theme.background),
-                ("picked moment", theme.foreground, theme.background),
+                ("Diagnosis bar", theme.muted_foreground, theme.group_box),
+                ("chart line", theme.foreground, theme.group_box),
+                ("picked moment", theme.link, theme.group_box),
                 ("Limited Mode dot", theme.warning, theme.sidebar),
                 ("Full data dot", theme.success, theme.sidebar),
                 ("Helper notice border", theme.warning, theme.background),
@@ -461,6 +660,7 @@ mod tests {
             for (name, background) in [
                 ("a page", theme.background),
                 ("the sidebar", theme.sidebar),
+                ("a card", theme.group_box),
                 ("a popover or dialog", theme.popover),
                 ("a table", theme.table),
             ] {

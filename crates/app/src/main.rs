@@ -1,3 +1,4 @@
+mod assets;
 mod cpu_page;
 mod diagnosis_page;
 mod disk_page;
@@ -25,6 +26,7 @@ mod settings;
 mod settings_window;
 mod still;
 mod support_folder;
+mod surface;
 mod time_range;
 mod top_list;
 mod version_check;
@@ -49,14 +51,14 @@ actions!(
 
 fn main() {
     let hidden = std::env::args().any(|argument| argument == open_at_login::HIDDEN);
-    // gpui-component's icons (the arrows that open a row, the search glass)
-    // draw nothing without its bundled assets.
-    let application = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
+    // The icons draw nothing without these assets.
+    let application = gpui_platform::application().with_assets(assets::Icons);
     // Clicking the Dock icon while no window is open brings the main window
     // back.
     application.on_reopen(main_window::open);
     application.run(move |cx: &mut App| {
         gpui_component::init(cx);
+        assets::load_fonts(cx);
         settings::init(cx);
         version_check::init(cx);
         sampler::init(cx);

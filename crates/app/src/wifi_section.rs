@@ -15,6 +15,7 @@ use gpui_component::{
 };
 
 use crate::metric_view;
+use crate::surface::{card, section_title};
 
 /// The width of the field names in the details card.
 const NAME_WIDTH: f32 = 160.;
@@ -35,7 +36,7 @@ pub fn render(
             return Some(
                 v_flex()
                     .gap_4()
-                    .child(div().text_xl().child("Wi-Fi"))
+                    .child(section_title("Wi-Fi"))
                     .child(div().child(reason.text()))
                     .into_any_element(),
             );
@@ -64,13 +65,7 @@ pub fn render(
             .into_any_element(),
         Value::Unavailable(reason) => div().child(reason.text()).into_any_element(),
     };
-    let details = v_flex()
-        .id("wifi-details")
-        .gap_3()
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
+    let details = card("wifi-details", cx)
         .child(field(&WIFI_CHANNEL, div().child(channel)))
         .child(field(&WIFI_IP_ADDRESSES, ip_addresses))
         .children(
@@ -85,7 +80,7 @@ pub fn render(
                 h_flex()
                     .gap_2()
                     .items_baseline()
-                    .child(div().text_xl().child("Wi-Fi"))
+                    .child(section_title("Wi-Fi"))
                     .child(
                         div()
                             .text_sm()

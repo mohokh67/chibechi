@@ -1,11 +1,14 @@
 use chibechi_core::UpdateRate;
 use gpui::{
-    App, AppContext, Context, IntoElement, ParentElement, Render, Styled, Subscription,
-    TitlebarOptions, Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    Subscription, Window, WindowBounds, WindowOptions, div, px, size,
 };
-use gpui_component::{ActiveTheme, Root, StyledExt, radio::RadioGroup, switch::Switch, v_flex};
+use gpui_component::{
+    ActiveTheme, Root, StyledExt, radio::RadioGroup, scroll::ScrollableElement, switch::Switch,
+    v_flex,
+};
 
-use crate::{palette, settings, windows};
+use crate::{palette, settings, surface, windows};
 
 /// The settings window: the update rate, the version check, host names,
 /// open at login and record mode.
@@ -28,13 +31,9 @@ pub fn open(cx: &mut App) {
     }
 
     let options = WindowOptions {
-        titlebar: Some(TitlebarOptions {
-            title: Some("Settings".into()),
-            ..Default::default()
-        }),
-        window_bounds: Some(WindowBounds::centered(None, size(px(400.), px(940.)), cx)),
-        is_resizable: false,
-        ..Default::default()
+        window_bounds: Some(WindowBounds::centered(None, size(px(460.), px(680.)), cx)),
+        window_min_size: Some(size(px(400.), px(400.))),
+        ..surface::window_options("Settings")
     };
     let window = cx.open_window(options, |window, cx| {
         palette::follow_system_appearance(window, cx);
@@ -53,12 +52,11 @@ impl Render for SettingsWindow {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = settings::get(cx);
 
-        v_flex()
+        let content = v_flex()
+            .id("settings")
             .size_full()
             .p_6()
             .gap_3()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
             .child(div().font_semibold().child("Update rate"))
             .child(
                 div()
@@ -171,5 +169,18 @@ impl Render for SettingsWindow {
                          before you share it.",
                     ),
             )
+            .overflow_y_scrollbar();
+
+        v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .text_sm()
+            .child(
+                surface::bar()
+                    .pl(px(92.))
+                    .child(surface::title("Settings", cx)),
+            )
+            .child(div().flex_1().min_h_0().child(content))
     }
 }

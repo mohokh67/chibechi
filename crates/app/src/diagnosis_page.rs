@@ -18,9 +18,10 @@ use gpui_component::{
     scroll::ScrollableElement, v_flex,
 };
 
-use crate::metric_view::plain_words_tooltip;
-use crate::palette::{level_area, level_color};
+use crate::metric_view::{level_chip, plain_words_tooltip};
+use crate::palette::level_area;
 use crate::process_actions::{self, RunAction};
+use crate::surface::{card, section_title};
 
 /// How many bars a Finding's chart has over the last 10 minutes.
 const CHART_BARS: usize = 60;
@@ -90,7 +91,6 @@ impl Render for DiagnosisPage {
             .size_full()
             .p_6()
             .gap_4()
-            .child(div().text_2xl().child("Diagnosis"))
             .child(muted(
                 format!(
                     "Why is this Mac slow? Fixed rules check the last {} of Samples, on this \
@@ -123,26 +123,10 @@ fn nothing_wrong(covers: Duration, cx: &App) -> impl IntoElement {
             duration_text(DIAGNOSIS_SPAN)
         )
     };
-    v_flex()
-        .gap_2()
-        .p_6()
-        .items_center()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
-        .child(
-            div()
-                .px_2()
-                .rounded_md()
-                .bg(level_color(Level::Green))
-                .child("Nothing wrong"),
-        )
-        .child(
-            div()
-                .text_lg()
-                .font_semibold()
-                .child("Nothing slows this Mac down"),
-        )
+    card("nothing-wrong", cx)
+        .items_start()
+        .child(level_chip("Nothing wrong", Level::Green))
+        .child(section_title("Nothing slows this Mac down"))
         .child(muted(
             format!(
                 "No check found a cause of slowness {looked}. Checks: {}.",
@@ -175,13 +159,7 @@ fn finding_card(
             .children(finding.top_users.iter().map(evidence_row))
     });
 
-    v_flex()
-        .id(("finding", index))
-        .gap_3()
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
+    card(("finding", index), cx)
         .child(
             h_flex()
                 .justify_between()
@@ -191,7 +169,7 @@ fn finding_card(
                     h_flex()
                         .gap_2()
                         .child(impact(finding.level))
-                        .child(div().text_lg().font_semibold().child(finding.title.clone())),
+                        .child(section_title(finding.title.clone())),
                 )
                 .child(muted(slow_since(finding), cx)),
         )
@@ -226,7 +204,7 @@ pub fn impact(level: Level) -> impl IntoElement {
         Level::Yellow => "Slows the Mac",
         Level::Green => "Normal",
     };
-    div().px_2().rounded_md().bg(level_color(level)).child(text)
+    level_chip(text, level)
 }
 
 fn evidence_row(evidence: &Evidence) -> impl IntoElement {

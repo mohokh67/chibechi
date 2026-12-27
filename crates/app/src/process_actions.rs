@@ -171,9 +171,14 @@ pub fn action_bar<T: EventEmitter<RunAction>>(
     };
 
     v_flex()
-        .items_end()
         .gap_1()
-        .child(h_flex().gap_2().children(buttons).child(send_signal))
+        .child(
+            h_flex()
+                .flex_wrap()
+                .gap_2()
+                .children(buttons)
+                .child(send_signal),
+        )
         .children(BUTTONS.into_iter().find_map(blocked).map(|reason| {
             div()
                 .text_sm()

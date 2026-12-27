@@ -335,3 +335,30 @@ fn an_unavailable_process_metric_reads_as_unavailable_with_its_reason_not_zero()
         );
     }
 }
+
+#[test]
+fn a_chart_with_no_fixed_top_gets_a_round_one_above_its_points() {
+    let speed = Unit::FileSizePerSecond;
+    assert_eq!(speed.chart_top(0.0), 1_000.0);
+    assert_eq!(speed.chart_top(1_000.0), 1_000.0);
+    assert_eq!(speed.chart_top(312_400.0), 400_000.0);
+    assert_eq!(speed.chart_top(720_000.0), 800_000.0);
+    assert_eq!(speed.chart_top(820_000.0), 1_000_000.0);
+    assert_eq!(speed.chart_top(12_300_000.0), 20_000_000.0);
+}
+
+#[test]
+fn a_chart_of_memory_counts_in_1024s() {
+    let memory = Unit::SystemMemorySize;
+    assert_eq!(memory.chart_top(0.0), 1024.0);
+    assert_eq!(
+        memory.chart_top(1.5 * 1024.0 * 1024.0),
+        2.0 * 1024.0 * 1024.0
+    );
+    assert_eq!(memory.chart_top(700.0 * 1024.0), 800.0 * 1024.0);
+}
+
+#[test]
+fn a_chart_with_a_full_scale_keeps_it() {
+    assert_eq!(Unit::Percent.chart_top(3.0), 100.0);
+}
