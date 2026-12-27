@@ -29,6 +29,7 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
     let mut monitor = Monitor::with_history(MacPlatform::new(), history);
     monitor.take_sample();
 
+    let cycles_before = own_cycles();
     let cpu_before = own_cpu_time();
     let started = Instant::now();
     let mut samples = 0;
@@ -49,6 +50,7 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
         samples += 1;
     }
     let cpu_used = own_cpu_time() - cpu_before;
+    let cycles = (own_cycles() - cycles_before) as f64;
     let elapsed = started.elapsed();
     assert_eq!(monitor.history_error(), None);
     drop(monitor);
@@ -56,10 +58,33 @@ fn sampling_at_the_1_second_update_rate_uses_under_1_percent_cpu() {
 
     let percent = cpu_used.as_secs_f64() / elapsed.as_secs_f64() * 100.0;
     println!("{samples} Samples in {elapsed:.1?} used {cpu_used:?} of CPU time: {percent:.3}% CPU");
+    // The same work takes more CPU time on a quiet Mac, where macOS runs the
+    // cores slower, so the cycles tell two builds apart better.
+    println!(
+        "{:.2} million cycles per Sample at {:.0} MHz",
+        cycles / f64::from(samples) / 1e6,
+        cycles / cpu_used.as_secs_f64() / 1e6
+    );
     assert!(
         percent < BUDGET_PERCENT,
         "ChiBeChi used {percent:.3}% CPU, over its budget of {BUDGET_PERCENT}%"
     );
+}
+
+/// The CPU cycles this process has used so far.
+fn own_cycles() -> u64 {
+    // SAFETY: `rusage_info_v4` is plain data, so all zeros is a valid value.
+    let mut usage: libc::rusage_info_v4 = unsafe { std::mem::zeroed() };
+    // SAFETY: `usage` is a `rusage_info_v4`, as RUSAGE_INFO_V4 expects.
+    let result = unsafe {
+        libc::proc_pid_rusage(
+            libc::getpid(),
+            libc::RUSAGE_INFO_V4,
+            (&raw mut usage).cast(),
+        )
+    };
+    assert_eq!(result, 0, "proc_pid_rusage failed");
+    usage.ri_cycles
 }
 
 /// The CPU time this process has used so far, user and system together.

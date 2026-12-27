@@ -973,6 +973,60 @@ fn a_process_that_runs_another_program_with_the_same_short_name_shows_the_new_on
 }
 
 #[test]
+fn an_idle_process_that_runs_another_program_shows_it_in_the_next_sample() {
+    let mut child = Child::start(
+        Command::new("/bin/bash")
+            .args(["-c", "read line; exec /bin/sleep 60"])
+            .stdin(Stdio::piped()),
+    );
+    let pid = child.pid();
+    let mut monitor = Monitor::new(MacPlatform::new());
+    // Wait until bash itself has started and waits for the line.
+    thread::sleep(Duration::from_millis(500));
+    wait_for(&mut monitor, pid, |process| process.name == "bash");
+    thread::sleep(IDLE_READ_INTERVAL);
+    let idle = wait_for(&mut monitor, pid, |process| process.idle_read_at.is_some());
+
+    child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
+    thread::sleep(Duration::from_millis(500));
+    // One Sample, not `wait_for`: the change must not wait for the next read
+    // of an idle Process.
+    monitor.take_sample();
+    let processes = monitor.processes().unwrap();
+    let after = processes.iter().find(|process| process.pid == pid).unwrap();
+    assert_eq!(after.name, "sleep");
+    assert_ne!(after.pid_version, idle.pid_version);
+}
+
+#[test]
+fn each_process_keeps_its_own_details_while_others_start_and_end() {
+    let sleep = || Child::start(Command::new("/bin/sleep").arg("60"));
+    let mut monitor = Monitor::new(MacPlatform::new());
+    let (ends, stays) = (sleep(), sleep());
+    let first = wait_for(&mut monitor, stays.pid(), |process| process.name == "sleep");
+    let ended = ends.pid();
+    drop(ends);
+    let later = Child::start(Command::new("/bin/cat").stdin(Stdio::piped()));
+
+    // A Sample is made from the list of two Samples before it.
+    for _ in 0..4 {
+        monitor.take_sample();
+        let processes = monitor.processes().unwrap();
+        let named = |pid| processes.iter().find(|process| process.pid == pid);
+        assert!(named(ended).is_none());
+        let kept = named(stays.pid()).unwrap();
+        assert_eq!((&kept.name, &kept.path), (&first.name, &first.path));
+        assert_eq!(kept.pid_version, first.pid_version);
+        let own = named(std::process::id()).unwrap();
+        assert!(own.name.starts_with("live-"), "{}", own.name);
+        assert!(named(later.pid()).is_some());
+        let pids: std::collections::HashSet<u32> =
+            processes.iter().map(|process| process.pid).collect();
+        assert_eq!(pids.len(), processes.len(), "each Process has one row");
+    }
+}
+
+#[test]
 fn disk_speed_volumes_and_ssd_health_are_read_without_the_helper() {
     let mut monitor = Monitor::new(MacPlatform::new());
     monitor.take_sample();

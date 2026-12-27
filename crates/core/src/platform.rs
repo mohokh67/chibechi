@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use crate::{
-    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, ProcessAction,
-    Sample, Unavailable, Value,
+    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, Process,
+    ProcessAction, Sample, Unavailable, Value,
 };
 
 /// The only way the core reaches macOS. It takes Samples (and reads the
@@ -17,6 +17,13 @@ use crate::{
 pub trait Platform {
     /// Takes one Sample of every metric at this moment.
     fn sample(&mut self) -> Sample;
+
+    /// Takes back the Process list of the Sample before the newest one, which
+    /// the Monitor no longer needs. Most Processes stay the same from Sample
+    /// to Sample, so a Platform can update this list for its next Sample
+    /// instead of building a new one. A Platform that does not need to save
+    /// that time drops it.
+    fn reuse_processes(&mut self, _processes: Vec<Process>) {}
 
     /// Reads what Process Detail shows of exactly the Process `target` that
     /// no Sample holds: its command line, environment, threads, open files,

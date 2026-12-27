@@ -12,29 +12,26 @@
 //! responsible Process or the start time) stays "needs the Helper" (Limited
 //! Mode, ADR 0002).
 //!
-//! Each call costs kernel time, so the reader makes as few as it can. For a
-//! Process known from the previous Sample it makes one call, which gives the
-//! details only while the kernel finds the same PID version as then, so the
-//! PID version is checked for every Process on every Sample. For each of the
-//! user's own Processes that call gives the task and BSD info (name, user,
-//! parent, run state, start time, CPU time, threads); a resource usage call
-//! for the memory footprint and disk totals follows only if the Process ran
-//! since the previous Sample. For every other Process the call gives only the
-//! short BSD info, and the Helper gets one request for all of them. A Process
-//! that is new or changed has its PID version read before and after its other
-//! details.
+//! Each call costs kernel time, so the reader makes as few as it can. One
+//! call gives the short BSD info of every Process at once, and one tells which
+//! PIDs have changed hands or program since the previous Sample
+//! ([`ProcessList`]), so the PID version is up to date for every Process on
+//! every Sample. Each of the user's own Processes then gets a call for its
+//! task info (CPU time, threads), and one for the memory footprint and disk
+//! totals only if it ran since the previous Sample. The Helper gets one
+//! request for every other Process. A Process that is new or changed has its
+//! PID version read before and after its other details.
 //!
 //! An own Process whose CPU time has not grown for [`IDLE_READ_INTERVAL`] is
-//! idle: its task info is read only once in that time, and on the Samples in
-//! between only its PID version and short BSD info. Those Samples keep
-//! the values of its newest read and say so (`Process::idle_read_at`). So its
-//! name, user, parent and Suspended state, and the PID version a Process
-//! Action names it by, are read on every Sample.
+//! idle: its task info is read only once in that time. The Samples in between
+//! keep the values of its newest read and say so (`Process::idle_read_at`).
+//! Its name, user, parent and Suspended state, and the PID version a Process
+//! Action names it by, are up to date on every Sample.
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ffi::{CString, c_char, c_int};
-use std::mem::{self, size_of};
+use std::mem;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::Path;
 use std::ptr;
@@ -52,18 +49,26 @@ use rustc_hash::FxHashMap;
 
 use super::gpu::GpuTimeReader;
 use super::network::TrafficReader;
+use super::process_list::{Brief, ProcessList, micros, short_name};
 
 /// Reads every running Process. Between Samples it remembers what it learned
 /// about each Process (its program, user, CPU time, memory and disk totals),
 /// to measure CPU and disk use since then and to skip calls whose answer
 /// cannot have changed.
 pub(super) struct ProcessReader {
+    list: ProcessList,
     /// Each Process's GPU time, to measure GPU use since the previous Sample.
     gpu_times: GpuTimeReader,
     clock: CpuClock,
     /// What the newest Sample learned about each Process, by PID. Each Sample
     /// changes it in place: a new map would copy over 1,000 entries.
     known: FxHashMap<u32, Known>,
+    /// The list of an earlier Sample and the number of the read that made it.
+    /// The next list takes over its rows, which saves copying the name, user
+    /// and path of every Process on every Sample.
+    spare: (Vec<Process>, u64),
+    /// How many lists this reader has made, which numbers each read.
+    reads: u64,
     /// User names, by user ID.
     users: HashMap<libc::uid_t, String>,
     /// The user ID ChiBeChi runs as. A Process of any other user is a
@@ -79,12 +84,21 @@ pub(super) struct ProcessReader {
 struct Known {
     /// The Sample's `now`, which tells the Processes that have ended since.
     seen_at: Instant,
+    /// The number of the read ([`ProcessReader::reads`]) that looked up the
+    /// program and user.
+    looked_up_in: u64,
     program: Program,
     /// The short name macOS gave, which changes when the Process runs
     /// another program.
     short_name: [c_char; libc::MAXCOMLEN],
     uid: libc::uid_t,
+    /// When it started, as in [`Brief`]. A PID alone can be given to a new
+    /// Process once the old one ends.
+    started_at: u64,
     user: String,
+    /// Whether the kernel tells when the Process changes, so its PID version
+    /// stands until then ([`ProcessList::watch`]).
+    watched: bool,
     /// What the Process had used, or why neither macOS nor the Helper said.
     usage: Result<Used, Unavailable>,
     /// Whether macOS refused this app the Process's task info, so only the
@@ -107,16 +121,20 @@ impl Known {
         brief: &Brief,
         users: &mut HashMap<libc::uid_t, String>,
         now: Instant,
+        read: u64,
     ) -> Self {
         let program = Program::look_up(pid, brief.short_name);
         Self {
             seen_at: now,
+            looked_up_in: read,
             program: Program {
                 pid_version: same_version(version_before, pid_version(pid)),
                 ..program
             },
             short_name: brief.short_name,
             uid: brief.uid,
+            started_at: brief.started_at,
+            watched: false,
             user: users
                 .entry(brief.uid)
                 .or_insert_with(|| look_up_user(brief.uid))
@@ -126,22 +144,54 @@ impl Known {
         }
     }
 
+    /// A row with what stays the same until the Process is looked up again.
+    /// `own_uid` is the user ChiBeChi runs as. The rest is not read yet.
+    fn row(&self, pid: u32, own_uid: libc::uid_t) -> Process {
+        let program = &self.program;
+        Process {
+            pid,
+            pid_version: program.pid_version.clone(),
+            name: program.name.clone(),
+            user: self.user.clone(),
+            protected: Value::Available(self.uid != own_uid),
+            volume: program.volume.clone(),
+            path: program.path.clone(),
+            suspended: Value::default(),
+            parent_pid: Value::default(),
+            responsible_pid: program.responsible_pid.clone(),
+            started_at: program.started_at.clone(),
+            cpu_percent: Value::default(),
+            memory_bytes: Value::default(),
+            gpu_percent: Value::default(),
+            disk_read_bytes_per_second: Value::default(),
+            disk_write_bytes_per_second: Value::default(),
+            threads: Value::default(),
+            download_bytes_per_second: Value::default(),
+            upload_bytes_per_second: Value::default(),
+            idle_read_at: None,
+            gpu_idle: false,
+        }
+    }
+
     /// Whether the Process with the PID version `version` that `brief` tells
     /// of is this one, unchanged: the same PID version, short name and user.
     /// Then nothing needs looking up again, which saves calls for nearly
     /// every Process.
     fn is_unchanged(&self, version: &Value<u32>, brief: &Brief) -> bool {
-        version.available().is_some()
-            && self.program.pid_version == *version
-            && self.short_name == brief.short_name
+        version.available().is_some() && self.program.pid_version == *version && self.is_as(brief)
+    }
+
+    /// Whether `brief` tells of the same short name, user and start time.
+    fn is_as(&self, brief: &Brief) -> bool {
+        self.short_name == brief.short_name
             && self.uid == brief.uid
+            && self.started_at == brief.started_at
     }
 
     /// Whether the newest read of the Process's usage can still stand at
     /// `now`: the Process is read less often and was read less than
-    /// [`IDLE_READ_INTERVAL`] ago. It stands only while the Process keeps its
-    /// PID version and user, so it is the same Process running the same
-    /// program ([`read_known`] checks).
+    /// [`IDLE_READ_INTERVAL`] ago. It stands only while it is the same
+    /// Process running the same program ([`read_info`] checks).
     fn resting(&self, now: Instant) -> bool {
         self.usage
             .as_ref()
@@ -281,11 +331,14 @@ struct Program {
 impl ProcessReader {
     pub(super) fn new() -> Self {
         Self {
+            list: ProcessList::new(),
             gpu_times: GpuTimeReader::new(),
             clock: CpuClock {
                 nanos_per_tick: nanos_per_tick(),
             },
             known: FxHashMap::default(),
+            spare: (Vec::new(), 0),
+            reads: 0,
             users: HashMap::new(),
             // SAFETY: no preconditions; geteuid always succeeds.
             own_uid: unsafe { libc::geteuid() },
@@ -297,25 +350,34 @@ impl ProcessReader {
     /// Every running Process, or why macOS gave no list, for the Sample at
     /// `timestamp`.
     pub(super) fn read(&mut self, timestamp: Timestamp) -> Value<Vec<Process>> {
-        let pids = match all_pids() {
-            Ok(pids) => pids,
-            Err(reason) => return Value::Unavailable(reason),
-        };
+        if let Err(reason) = self.list.read() {
+            return Value::Unavailable(reason);
+        }
         let now = Instant::now();
         let gpu_times = self.gpu_times.read();
         let traffic = self.traffic.read();
-        let mut processes = Vec::with_capacity(pids.len());
+        self.reads += 1;
+        let (spare, spare_read) = mem::take(&mut self.spare);
+        let mut spare = spare.into_iter();
+        let mut processes = Vec::with_capacity(self.known.len());
         // The places in `processes` of those whose usage macOS refused this
         // app, so the Helper may read it.
         let mut refused = Vec::new();
-        for pid in pids {
+        for listed in self.list.processes() {
+            let pid = listed.pid;
             let entry = self.known.entry(pid);
             let earlier = match &entry {
                 Entry::Occupied(known) => Some(known.get()),
                 Entry::Vacant(_) => None,
             };
             // A Process with no info has ended since the list was made.
-            let Some((version, brief, task)) = read_info(pid, earlier, now) else {
+            let Some(Info {
+                version,
+                brief,
+                task,
+                watched,
+            }) = read_info(&self.list, listed, earlier, now)
+            else {
                 continue;
             };
             let known = match entry {
@@ -323,7 +385,8 @@ impl ProcessReader {
                     known.into_mut()
                 }
                 entry => {
-                    let looked_up = Known::look_up(pid, version, &brief, &mut self.users, now);
+                    let users = &mut self.users;
+                    let looked_up = Known::look_up(pid, version, &brief, users, now, self.reads);
                     match entry {
                         // A changed Process may still be the one measured
                         // before: `Used::started_at` tells.
@@ -338,7 +401,15 @@ impl ProcessReader {
                 }
             };
             known.seen_at = now;
+            known.watched = watched;
             known.refused = matches!(task, TaskInfo::Missing(Unavailable::NeedsHelper));
+            // A Process looked up before the spare list was made has a row in
+            // it that is still right. Both lists have the same order, so the
+            // rows passed over are of Processes that ended or changed.
+            let mut row = (known.looked_up_in <= spare_read)
+                .then(|| spare.find(|row| row.pid == pid))
+                .flatten()
+                .unwrap_or_else(|| known.row(pid, self.own_uid));
             let values = match (task, &known.usage) {
                 (TaskInfo::Read(task), _) => {
                     let (values, used) =
@@ -363,36 +434,30 @@ impl ProcessReader {
                 _ => None,
             };
             let (download, upload) = traffic.speeds(pid, brief.uid);
-            let program = &known.program;
-            processes.push(Process {
-                pid,
-                pid_version: program.pid_version.clone(),
-                name: program.name.clone(),
-                user: known.user.clone(),
-                protected: Value::Available(brief.uid != self.own_uid),
-                volume: program.volume.clone(),
-                path: program.path.clone(),
-                suspended: Value::Available(brief.suspended),
-                parent_pid: Value::Available(brief.parent_pid),
-                responsible_pid: program.responsible_pid.clone(),
-                started_at: program.started_at.clone(),
-                cpu_percent: values.cpu_percent,
-                memory_bytes: values.memory_bytes,
-                gpu_percent: gpu_times.percent(pid),
-                disk_read_bytes_per_second: values.disk_read,
-                disk_write_bytes_per_second: values.disk_write,
-                threads: values.threads,
-                download_bytes_per_second: download,
-                upload_bytes_per_second: upload,
-                idle_read_at,
-                gpu_idle: gpu_times.idle(pid),
-            });
+            row.suspended = Value::Available(brief.suspended);
+            row.parent_pid = Value::Available(brief.parent_pid);
+            row.cpu_percent = values.cpu_percent;
+            row.memory_bytes = values.memory_bytes;
+            row.gpu_percent = gpu_times.percent(pid);
+            row.disk_read_bytes_per_second = values.disk_read;
+            row.disk_write_bytes_per_second = values.disk_write;
+            row.threads = values.threads;
+            row.download_bytes_per_second = download;
+            row.upload_bytes_per_second = upload;
+            row.idle_read_at = idle_read_at;
+            row.gpu_idle = gpu_times.idle(pid);
+            processes.push(row);
         }
         if self.known.len() != processes.len() {
             self.known.retain(|_, known| known.seen_at == now);
         }
         self.read_through_helper(&mut processes, &refused, now, timestamp);
         Value::Available(processes)
+    }
+
+    /// Takes back the list of the read before the newest one, for its rows.
+    pub(super) fn reuse(&mut self, processes: Vec<Process>) {
+        self.spare = (processes, self.reads.saturating_sub(1));
     }
 
     /// Whether [`ProcessReader::read`] reads each Process's network use.
@@ -506,73 +571,105 @@ fn measure_helper(
     (values, used)
 }
 
-/// The PID version, short name and user of the Process `pid`, and what this
-/// Sample learns of its task info, or `None` when the Process has ended.
-///
-/// The PID version is checked or read on every Sample, never assumed: a
-/// Process Action names its Process with it.
-fn read_info(
-    pid: u32,
-    earlier: Option<&Known>,
-    now: Instant,
-) -> Option<(Value<u32>, Brief, TaskInfo)> {
-    earlier
-        .and_then(|earlier| read_known(pid, earlier, now))
-        .or_else(|| read_new(pid))
+/// What this Sample learned of one Process.
+struct Info {
+    version: Value<u32>,
+    brief: Brief,
+    task: TaskInfo,
+    /// As [`Known::watched`].
+    watched: bool,
 }
 
-/// [`read_info`] in one call, for a Process known from the previous Sample:
-/// the kernel gives the details only while the PID version is still the
-/// `earlier` one. `None` when it is not, when the Process has ended, or when
-/// its user changed, so [`read_new`] must look.
+/// What this Sample learns of the `listed` Process, or `None` when it has
+/// ended.
+///
+/// A Process Action names its Process with the PID version, so that is never
+/// assumed: it stands only while the kernel tells of no change.
+fn read_info(
+    list: &ProcessList,
+    listed: Brief,
+    earlier: Option<&Known>,
+    now: Instant,
+) -> Option<Info> {
+    earlier
+        .filter(|known| known.watched && !list.may_have_changed(listed.pid) && known.is_as(&listed))
+        .and_then(|known| read_known(listed, known, now))
+        .or_else(|| {
+            let watched = list.watch(listed.pid);
+            read_new(listed, watched)
+        })
+}
+
+/// [`read_info`] for a Process that has not changed since the `earlier`
+/// Sample. `None` when it has since the list was made, so [`read_new`] must
+/// look.
 ///
 /// macOS refuses task info by user. So when it refused this Process in the
-/// previous Sample and the Process still runs as the same user, ChiBeChi does
-/// not ask again. While the Process rests (at `now`), its task info is not
-/// read either.
-fn read_known(pid: u32, earlier: &Known, now: Instant) -> Option<(Value<u32>, Brief, TaskInfo)> {
+/// previous Sample, ChiBeChi does not ask again. While the Process rests (at
+/// `now`), its task info is not read either.
+fn read_known(listed: Brief, earlier: &Known, now: Instant) -> Option<Info> {
     let version = *earlier.program.pid_version.available()?;
-    let unread = if earlier.refused {
-        Some(TaskInfo::Missing(Unavailable::NeedsHelper))
+    let task = if earlier.refused {
+        TaskInfo::Missing(Unavailable::NeedsHelper)
+    } else if earlier.resting(now) {
+        TaskInfo::Resting
     } else {
-        earlier.resting(now).then_some(TaskInfo::Resting)
+        // SAFETY: all zeros is a valid `proc_taskinfo`.
+        let mut info: libc::proc_taskinfo = unsafe { mem::zeroed() };
+        pid_info_at_version(listed.pid, version, libc::PROC_PIDTASKINFO, &mut info).ok()?;
+        TaskInfo::Read(Task::new(listed.started_at, &info))
     };
-    let (brief, task) = match unread {
-        Some(unread) => {
-            // SAFETY: all zeros is a valid `proc_bsdshortinfo`.
-            let mut info: libc::proc_bsdshortinfo = unsafe { mem::zeroed() };
-            pid_info_at_version(pid, version, libc::PROC_PIDT_SHORTBSDINFO, &mut info).ok()?;
-            (Brief::from(info), unread)
-        }
-        None => {
-            // SAFETY: all zeros is a valid `proc_taskallinfo`.
-            let mut info: libc::proc_taskallinfo = unsafe { mem::zeroed() };
-            pid_info_at_version(pid, version, libc::PROC_PIDTASKALLINFO, &mut info).ok()?;
-            (Brief::from(info.pbsd), TaskInfo::Read(Task::from(info)))
-        }
-    };
-    (brief.uid == earlier.uid).then_some((Value::Available(version), brief, task))
+    Some(Info {
+        version: Value::Available(version),
+        brief: listed,
+        task,
+        watched: true,
+    })
 }
 
 /// [`read_info`] for a Process that is new, or changed since the previous
 /// Sample. The PID version is read before the other details, so it is never
 /// newer than them.
-fn read_new(pid: u32) -> Option<(Value<u32>, Brief, TaskInfo)> {
+fn read_new(listed: Brief, watched: bool) -> Option<Info> {
+    let pid = listed.pid;
     let version = pid_version(pid);
     // SAFETY: all zeros is a valid `proc_taskallinfo`.
     let mut info: libc::proc_taskallinfo = unsafe { mem::zeroed() };
-    match pid_info(pid, libc::PROC_PIDTASKALLINFO, &mut info) {
-        Ok(()) => Some((
-            version,
-            Brief::from(info.pbsd),
-            TaskInfo::Read(Task::from(info)),
-        )),
-        Err(reason) => Some((
-            version,
-            Brief::from(short_info(pid)?),
-            TaskInfo::Missing(reason),
-        )),
-    }
+    let (brief, task) = match pid_info(pid, libc::PROC_PIDTASKALLINFO, &mut info) {
+        Ok(()) => {
+            let brief = Brief {
+                pid,
+                short_name: short_name(&info.pbsd.pbi_comm),
+                uid: info.pbsd.pbi_uid,
+                parent_pid: info.pbsd.pbi_ppid,
+                suspended: info.pbsd.pbi_status == libc::SSTOP,
+                started_at: micros(info.pbsd.pbi_start_tvsec, info.pbsd.pbi_start_tvusec),
+            };
+            let task = Task::new(brief.started_at, &info.ptinfo);
+            (brief, TaskInfo::Read(task))
+        }
+        Err(reason) => {
+            let info = short_info(pid)?;
+            let brief = Brief {
+                pid,
+                short_name: short_name(&info.pbsi_comm),
+                uid: info.pbsi_uid,
+                parent_pid: info.pbsi_ppid,
+                suspended: info.pbsi_status == libc::SSTOP,
+                // The short info has none. When the PID went to another
+                // Process since the list was made, the next list differs, so
+                // the Process is looked at again.
+                started_at: listed.started_at,
+            };
+            (brief, TaskInfo::Missing(reason))
+        }
+    };
+    Some(Info {
+        version,
+        brief,
+        task,
+        watched,
+    })
 }
 
 /// Nanoseconds per tick of the Mach clock (125/3 on Apple Silicon, so ticks
@@ -616,37 +713,6 @@ impl Program {
     }
 }
 
-/// The short name of a Process, the user it runs as, its parent and whether
-/// it is Suspended, which macOS gives for every Process.
-struct Brief {
-    short_name: [c_char; libc::MAXCOMLEN],
-    uid: libc::uid_t,
-    parent_pid: u32,
-    suspended: bool,
-}
-
-impl From<libc::proc_bsdshortinfo> for Brief {
-    fn from(info: libc::proc_bsdshortinfo) -> Self {
-        Self {
-            short_name: info.pbsi_comm,
-            uid: info.pbsi_uid,
-            parent_pid: info.pbsi_ppid,
-            suspended: info.pbsi_status == libc::SSTOP,
-        }
-    }
-}
-
-impl From<libc::proc_bsdinfo> for Brief {
-    fn from(info: libc::proc_bsdinfo) -> Self {
-        Self {
-            short_name: info.pbi_comm,
-            uid: info.pbi_uid,
-            parent_pid: info.pbi_ppid,
-            suspended: info.pbi_status == libc::SSTOP,
-        }
-    }
-}
-
 /// What the task info of a Process says, which macOS gives only for the
 /// user's own Processes.
 struct Task {
@@ -657,6 +723,14 @@ struct Task {
 }
 
 impl Task {
+    fn new(started_at: u64, info: &libc::proc_taskinfo) -> Self {
+        Self {
+            started_at,
+            cpu_ticks: info.pti_total_user + info.pti_total_system,
+            threads: f64::from(info.pti_threadnum),
+        }
+    }
+
     /// What this read of the Process `pid` says it uses, measured since the
     /// `earlier` read, and what to remember of it.
     fn measure(
@@ -711,16 +785,6 @@ impl Task {
             grew_at: Used::grew_at(earlier, self.cpu_ticks, now),
         };
         (values, used)
-    }
-}
-
-impl From<libc::proc_taskallinfo> for Task {
-    fn from(info: libc::proc_taskallinfo) -> Self {
-        Self {
-            started_at: info.pbsd.pbi_start_tvsec * 1_000_000 + info.pbsd.pbi_start_tvusec,
-            cpu_ticks: info.ptinfo.pti_total_user + info.ptinfo.pti_total_system,
-            threads: f64::from(info.ptinfo.pti_threadnum),
-        }
     }
 }
 
@@ -891,25 +955,6 @@ pub(super) fn volume_of(file: &impl AsRawFd, path: &str) -> Value<ProgramVolume>
     } else {
         ProgramVolume::Other
     })
-}
-
-/// The PID of every running Process.
-fn all_pids() -> Result<Vec<u32>, Unavailable> {
-    // SAFETY: a null buffer asks only for the number of Processes.
-    let count = unsafe { libc::proc_listallpids(ptr::null_mut(), 0) };
-    if count <= 0 {
-        return Err(os_error("proc_listallpids"));
-    }
-    // Leave room for Processes that start before the second call.
-    let mut pids = vec![0 as c_int; count as usize + 256];
-    let size = (pids.len() * size_of::<c_int>()) as c_int;
-    // SAFETY: `pids` has `size` writable bytes.
-    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
-    if count <= 0 {
-        return Err(os_error("proc_listallpids"));
-    }
-    pids.truncate(count as usize);
-    Ok(pids.into_iter().map(|pid| pid as u32).collect())
 }
 
 fn look_up_user(uid: libc::uid_t) -> String {

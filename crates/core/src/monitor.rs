@@ -208,7 +208,10 @@ impl<P: Platform> Monitor<P> {
             self.history = Some(history);
         }
         self.recent.record(&newest);
-        self.processes = std::mem::take(&mut newest.processes);
+        let earlier = std::mem::replace(&mut self.processes, std::mem::take(&mut newest.processes));
+        if let Value::Available(earlier) = earlier {
+            self.platform.reuse_processes(earlier);
+        }
         self.network_totals.add(&newest.network);
         self.wifi.take(&mut newest.network, &mut self.platform);
         self.sockets = std::mem::take(&mut newest.sockets);
