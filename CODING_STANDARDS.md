@@ -9,6 +9,7 @@ Rules that no linter or formatter checks. `AGENTS.md` has the layout and the mac
 - Take the difference of growing counters for each source (socket, disk, client), with `saturating_sub`, and add up afterwards.
 - Read data that costs CPU time only while a page shows it, behind a `Monitor::watch_...` switch. Check the switch before any walk over every Process, so other pages pay nothing.
 - A value that a Sample keeps from an earlier read carries a mark of that. Every place that shows it says how old it can be, and an average counts each read once.
+- A view that keeps its drawing (`Still`) has everything it shows in its content, and gets its content after every change and every Sample. Test that new content shows in the next frame.
 - Test a slower read from both sides: what is read less often, and what must still be read on every Sample.
 - The Helper trusts nothing the app checked. A new request takes the least input possible, refuses unknown fields, checks the caller on the Helper's side, has a size limit that a test checks, and keeps nothing between requests.
 - Say in a `// SAFETY:` comment why each `unsafe` block is sound.

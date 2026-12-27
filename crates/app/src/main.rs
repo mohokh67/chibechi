@@ -23,6 +23,7 @@ mod sampler;
 mod sensors_page;
 mod settings;
 mod settings_window;
+mod still;
 mod support_folder;
 mod time_range;
 mod top_list;

@@ -526,8 +526,13 @@ pub fn top_processes(processes: &[Process], resource: Resource, count: usize) ->
         column: resource.column(),
         order: SortOrder::Descending,
     };
-    ranked.sort_by(|a, b| sort.cmp(a, b));
-    ranked.truncate(count);
+    // Put the top ones first and sort only them: a page asks for 5 of about
+    // 1,000 Processes on each Sample.
+    if count < ranked.len() {
+        ranked.select_nth_unstable_by(count, |a, b| sort.cmp(a, b));
+        ranked.truncate(count);
+    }
+    ranked.sort_unstable_by(|a, b| sort.cmp(a, b));
     TopProcesses {
         processes: ranked,
         unranked,

@@ -494,6 +494,29 @@ fn top_processes_by_cpu_rank_the_busiest_first() {
 }
 
 #[test]
+fn top_processes_with_equal_use_rank_by_pid_whatever_their_order() {
+    let template = limited_mode_processes()
+        .into_iter()
+        .find(|process| process.pid == 812)
+        .unwrap();
+    // 40 Processes in a mixed order that all use the same, so the last ones
+    // shown tie with the first ones left out.
+    let processes: Vec<_> = (0..40)
+        .map(|index| Process {
+            pid: 100 + index * 7 % 40,
+            ..template.clone()
+        })
+        .collect();
+
+    for count in [0, 1, 5, 39, 40, 41] {
+        let top = top_processes(&processes, Resource::Cpu, count);
+
+        let expected: Vec<u32> = (100..140).take(count).collect();
+        assert_eq!(pids(&top.processes), expected, "{count}");
+    }
+}
+
+#[test]
 fn top_processes_never_rank_an_unavailable_value_as_zero() {
     let monitor = monitor_with(limited_mode_processes());
 
