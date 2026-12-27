@@ -21,7 +21,7 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::ptr;
 use std::time::Instant;
 
-use chibechi_core::{IDLE_READ_INTERVAL, Unavailable};
+use chibechi_core::{IDLE_READ_INTERVAL, Unavailable, read_is_due};
 use rustc_hash::FxHashSet;
 
 /// Lists every running Process, and tells which PIDs have changed hands or
@@ -78,9 +78,12 @@ impl ProcessList {
     /// always among the changes.
     pub(super) fn read(&mut self, anew: bool) -> Result<(), Unavailable> {
         let now = Instant::now();
-        let is_recent = |then: Instant| now.duration_since(then) < IDLE_READ_INTERVAL;
-        let stands = self.listed_at.is_some_and(is_recent);
-        let expecting = self.expecting_since.is_some_and(is_recent);
+        let stands = self
+            .listed_at
+            .is_some_and(|then| !read_is_due(now.duration_since(then), IDLE_READ_INTERVAL));
+        let expecting = self
+            .expecting_since
+            .is_some_and(|then| now.duration_since(then) < IDLE_READ_INTERVAL);
         if anew || expecting || !stands {
             self.listed_at = None;
             self.count = self.fill()?;

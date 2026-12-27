@@ -7,7 +7,9 @@ use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{HISTORY_SIZE_CAP, History, HistoryError, Monitor, OnShow, UpdateRate};
+use chibechi_core::{
+    HISTORY_SIZE_CAP, History, HistoryError, Monitor, OnShow, SampleTimes, UpdateRate,
+};
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 
 use crate::recorder::Recorder;
@@ -177,23 +179,28 @@ impl Sampler {
         }
     }
 
-    /// Takes a Sample now and then one after each
-    /// [`OnShow::sample_interval`], until the task is dropped. This is the only
-    /// place that sets how often ChiBeChi samples. Observers hear of each
-    /// Sample. While no window is visible, gpui draws nothing, so only the
-    /// sampling goes on.
+    /// Takes a Sample now and then one at each whole
+    /// [`OnShow::sample_interval`] from now ([`SampleTimes`]), until the task
+    /// is dropped. This is the only place that sets how often ChiBeChi samples.
+    /// Observers hear of each Sample. While no window is visible, gpui draws
+    /// nothing, so only the sampling goes on.
+    ///
+    /// The clock and the timer both stop while the Mac sleeps, so after a wake
+    /// the rest of the wait goes on.
     fn keep_sampling(
         monitor: SharedMonitor,
         recorder: Arc<Mutex<Recorder>>,
         cx: &mut Context<Self>,
     ) -> Task<()> {
         cx.spawn(async move |this, cx| {
+            let executor = cx.background_executor().clone();
+            let mut times = SampleTimes::starting(executor.now());
             let mut reported: Option<HistoryError> = None;
             loop {
+                let began = executor.now();
                 let sampled = monitor.clone();
                 let recorder = recorder.clone();
-                let error = cx
-                    .background_executor()
+                let error = executor
                     .spawn(async move {
                         let recording = lock(&recorder).is_on();
                         sampled.take_sample();
@@ -224,7 +231,9 @@ impl Sampler {
                 let Ok(interval) = interval else {
                     break;
                 };
-                cx.background_executor().timer(interval).await;
+                let ended = executor.now();
+                let due = times.next_due(began, ended, interval);
+                executor.timer(due.duration_since(ended)).await;
                 if this
                     .update(cx, |this, _| this.taking_sample = true)
                     .is_err()

@@ -3,6 +3,7 @@
 
 use std::fs::File;
 use std::io::BufReader;
+use std::time::Duration;
 
 use chibechi_core::{
     FakePlatform, LIVE_SPAN, Monitor, Point, QueryError, Sample, TimeRange, Unavailable, Value,
@@ -64,11 +65,16 @@ fn live_total_cpu_keeps_only_the_last_60_seconds() {
         monitor.take_sample();
     }
 
+    // The Sample 60 steps back counts too, although timers made it 60.2
+    // seconds old. The one before it does not.
     let newest = samples.last().unwrap().timestamp;
     let last_60_seconds: Vec<&Sample> = samples
         .iter()
-        .filter(|sample| newest.duration_since(sample.timestamp) <= LIVE_SPAN)
+        .filter(|sample| {
+            newest.duration_since(sample.timestamp) <= LIVE_SPAN + Duration::from_millis(750)
+        })
         .collect();
+    assert_eq!(last_60_seconds.len(), 61);
     assert!(last_60_seconds.len() < samples.len());
     assert_eq!(
         monitor.total_cpu(TimeRange::Live).unwrap(),

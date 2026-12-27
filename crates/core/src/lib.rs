@@ -24,6 +24,7 @@ mod process_detail;
 mod process_view;
 mod protected_traffic;
 mod sample;
+mod sample_times;
 mod sampling;
 mod sensor;
 mod settings;
@@ -78,6 +79,7 @@ pub use protected_traffic::{HelperTraffic, SocketTraffic};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };
+pub use sample_times::{SampleTimes, read_is_due, shortest_gap};
 pub use sampling::SharedMonitor;
 pub use sensor::{Battery, BatteryDetail, Sensor, Sensors};
 pub use settings::{Appearance, Settings, UpdateRate, read_settings_file, write_settings_file};

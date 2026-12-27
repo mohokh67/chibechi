@@ -17,7 +17,7 @@ use std::ptr::{null, null_mut};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chibechi_core::{Disk, Ssd, Unavailable, Value, Volume};
+use chibechi_core::{Disk, Ssd, Unavailable, Value, Volume, read_is_due};
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::boolean::CFBoolean;
 use core_foundation::dictionary::CFDictionary;
@@ -72,7 +72,7 @@ impl<T: Clone> Every<T> {
     fn get(&mut self, now: Instant, read: impl FnOnce() -> Value<T>) -> Value<T> {
         if self
             .read_at
-            .is_none_or(|at| now.duration_since(at) >= self.every)
+            .is_none_or(|at| read_is_due(now.duration_since(at), self.every))
         {
             self.value = read();
             self.read_at = Some(now);
