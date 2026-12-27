@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 
+use rustc_hash::FxHashMap;
+
 use crate::{Process, Value};
 
 /// One App: a `.app` bundle plus every Process it launched, such as helpers
@@ -150,7 +152,7 @@ pub fn apps(processes: &[Process]) -> Vec<App> {
 /// For each of `processes`, the bundle path of the App it belongs to, or
 /// `None` when it belongs to no App, as [`app_bundle`] tells.
 pub(crate) fn app_bundles(processes: &[Process]) -> Vec<Option<&str>> {
-    let by_pid: HashMap<u32, &Process> = processes
+    let by_pid: FxHashMap<u32, &Process> = processes
         .iter()
         .map(|process| (process.pid, process))
         .collect();
@@ -160,29 +162,29 @@ pub(crate) fn app_bundles(processes: &[Process]) -> Vec<Option<&str>> {
         .collect()
 }
 
-/// For each of `chosen`, some of the Processes of one Sample, the bundle path
+/// Each of `chosen`, some of the Processes of one Sample, with the bundle path
 /// of the App it belongs to, as [`app_bundles`] tells. Only the Processes of
 /// `all`, the whole Sample, that macOS holds responsible for `chosen` are
-/// looked up, so the rest of the Sample costs nothing.
+/// looked up, so the rest of the Sample costs nothing. The Diagnosis asks on
+/// every Sample, so the pairs come one by one, with no list made of them.
 pub(crate) fn app_bundles_of<'a>(
-    chosen: &[&'a Process],
+    chosen: Vec<&'a Process>,
     all: &'a [Process],
-) -> Vec<Option<&'a str>> {
+) -> impl Iterator<Item = (&'a Process, Option<&'a str>)> {
     let mut responsible: Vec<u32> = chosen
         .iter()
         .filter_map(|process| process.responsible_pid.available().copied())
         .collect();
     responsible.sort_unstable();
     responsible.dedup();
-    let by_pid: HashMap<u32, &Process> = all
+    let by_pid: FxHashMap<u32, &Process> = all
         .iter()
         .filter(|process| responsible.binary_search(&process.pid).is_ok())
         .map(|process| (process.pid, process))
         .collect();
     chosen
-        .iter()
-        .map(|process| app_bundle(process, &by_pid))
-        .collect()
+        .into_iter()
+        .map(move |process| (process, app_bundle(process, &by_pid)))
 }
 
 /// The bundle path of the App `process` belongs to, or `None` when it
@@ -193,10 +195,7 @@ pub(crate) fn app_bundles_of<'a>(
 /// macOS gives no answer, or names a Process outside any `.app` bundle, it
 /// belongs to the `.app` bundle that holds its own program file. A Process
 /// with neither belongs to no App.
-pub(crate) fn app_bundle<'a>(
-    process: &'a Process,
-    by_pid: &HashMap<u32, &'a Process>,
-) -> Option<&'a str> {
+fn app_bundle<'a>(process: &'a Process, by_pid: &FxHashMap<u32, &'a Process>) -> Option<&'a str> {
     responsible(process, by_pid)
         .and_then(bundle_path)
         .or_else(|| bundle_path(process))
@@ -218,7 +217,7 @@ pub(crate) fn app_name(bundle_path: &str) -> &str {
 /// when `process` runs another program, so it could look newer than the new
 /// Process. When either start time is unknown, ChiBeChi cannot tell, so it
 /// names no responsible Process.
-fn responsible<'a>(process: &Process, by_pid: &HashMap<u32, &'a Process>) -> Option<&'a Process> {
+fn responsible<'a>(process: &Process, by_pid: &FxHashMap<u32, &'a Process>) -> Option<&'a Process> {
     let pid = *process.responsible_pid.available()?;
     if pid == process.pid {
         return None;
