@@ -19,7 +19,7 @@ use gpui_component::{
 };
 
 use crate::metric_view::plain_words_tooltip;
-use crate::palette::level_color;
+use crate::palette::{level_area, level_color};
 use crate::process_actions::{self, RunAction};
 
 /// How many bars a Finding's chart has over the last 10 minutes.
@@ -281,8 +281,8 @@ fn clock_time(timestamp: Timestamp) -> String {
 }
 
 /// The chart of a Finding: one bar per 10 seconds of the last 10 minutes,
-/// filled up to the highest value of those seconds in its Level color. A
-/// Level that macOS reports itself fills each bar. A stretch with no value
+/// filled up to the highest value of those seconds in its Level's color and
+/// pattern. A Level that macOS reports itself fills each bar. A stretch with no value
 /// stays empty, never 0.
 fn small_chart(chart: &Chart, cx: &App) -> impl IntoElement {
     let metric = chart.metric;
@@ -319,22 +319,20 @@ fn small_chart(chart: &Chart, cx: &App) -> impl IntoElement {
         let Some(value) = value else {
             return bar;
         };
-        let color = metric
+        let fill = metric
             .level(&Value::Available(value))
-            .map_or(cx.theme().muted_foreground, level_color);
+            .map_or_else(|| div().bg(cx.theme().muted_foreground), level_area);
         let height = if metric.unit == Unit::Level {
             1.0
         } else {
             (value / top).clamp(0.0, 1.0)
         };
         bar.child(
-            div()
-                .absolute()
+            fill.absolute()
                 .bottom_0()
                 .left_0()
                 .right_0()
-                .h(relative(height as f32))
-                .bg(color),
+                .h(relative(height as f32)),
         )
     });
 
