@@ -723,6 +723,116 @@ fn slow_since_reaches_back_at_most_10_minutes() {
     assert_eq!(monitor.diagnosis_covers(), Duration::from_secs(10 * 60));
 }
 
+/// A Sample `spacing` milliseconds after the one before for each of `loads`,
+/// total CPU load in percent.
+fn loads_apart(spacing: u64, loads: &[f64]) -> Vec<Sample> {
+    let recorded = cpu_at_limit().remove(30);
+    let start = UNIX_EPOCH + Duration::from_secs(1_798_125_000);
+    (0..)
+        .zip(loads)
+        .map(|(index, &load)| {
+            let mut sample = recorded.clone();
+            sample.timestamp = Timestamp::from(start + Duration::from_millis(index * spacing));
+            sample.cpu.total_load_percent = Value::Available(load);
+            sample
+        })
+        .collect()
+}
+
+/// Whether the Diagnosis has a Finding after each of `samples`.
+fn shown_after_each(samples: &[Sample]) -> Vec<bool> {
+    let mut monitor = Monitor::new(FakePlatform::new(samples.to_vec()));
+    samples
+        .iter()
+        .map(|_| {
+            monitor.take_sample();
+            !monitor.diagnosis().is_empty()
+        })
+        .collect()
+}
+
+#[test]
+fn with_samples_5_seconds_apart_a_cause_must_last_30_seconds_and_ends_after_15() {
+    // At the limit from 0 to 40 s, then at rest.
+    let mut loads = vec![100.0; 9];
+    loads.extend([5.0; 6]);
+    let samples = loads_apart(5_000, &loads);
+
+    let shown: Vec<usize> = shown_after_each(&samples)
+        .iter()
+        .enumerate()
+        .filter_map(|(index, &shown)| shown.then_some(index * 5))
+        .collect();
+
+    assert_eq!(shown, [30, 35, 40, 45, 50, 55]);
+}
+
+#[test]
+fn with_samples_5_seconds_apart_only_a_dip_of_more_than_15_seconds_moves_slow_since() {
+    // On a Mac the Samples come up to 5.4 seconds apart: 2 Samples of rest are
+    // then more than 15 seconds between two at the limit.
+    for (spacing, low, moves) in [
+        (5_000, 1, false),
+        (5_000, 2, false),
+        (5_000, 3, true),
+        (5_350, 1, false),
+        (5_350, 2, true),
+    ] {
+        let mut loads = vec![100.0; 8];
+        loads.extend(vec![20.0; low]);
+        loads.extend([100.0; 8]);
+        let samples = loads_apart(spacing, &loads);
+        let since = if moves { 8 + low } else { 0 };
+        let monitor = monitor_with(samples.clone());
+
+        assert_eq!(
+            only_finding(&monitor).since,
+            samples[since].timestamp,
+            "{low} Samples of rest, {spacing} ms apart"
+        );
+    }
+}
+
+#[test]
+fn a_cause_that_lasts_while_the_window_closes_and_opens_counts_its_whole_time() {
+    // At the limit all the time: 10 s with the window open, 15 s closed, then
+    // open again.
+    let mut samples = loads_apart(1_000, &[100.0; 36]);
+    let mut second = 0;
+    samples.retain(|_| {
+        let taken = !(10..25).contains(&second) || second % 5 == 0;
+        second += 1;
+        taken
+    });
+    let first = samples[0].timestamp;
+
+    let shown = shown_after_each(&samples);
+
+    let first_shown = shown.iter().position(|&shown| shown).unwrap();
+    assert_eq!(
+        samples[first_shown].timestamp.duration_since(first),
+        Duration::from_secs(30)
+    );
+    assert!(shown[first_shown..].iter().all(|&shown| shown));
+    assert_eq!(only_finding(&monitor_with(samples)).since, first);
+}
+
+#[test]
+fn swap_that_grows_is_found_with_samples_5_seconds_apart() {
+    let mut samples = loads_apart(5_000, &[5.0; 14]);
+    // 25 MB more each second, as in the test with a Sample each second.
+    for (index, sample) in samples.iter_mut().enumerate() {
+        sample.memory.swap_used_bytes = Value::Available(index as f64 * 5.0 * 25.0 * MB);
+    }
+    let monitor = monitor_with(samples.clone());
+
+    let finding = only_finding(&monitor);
+
+    assert_eq!(finding.title, "Swap keeps growing");
+    // The first Sample 100 MB or more above the first.
+    assert_eq!(finding.since, samples[1].timestamp);
+}
+
 // Ranking.
 
 #[test]

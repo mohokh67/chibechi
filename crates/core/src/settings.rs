@@ -16,7 +16,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// How often ChiBeChi takes a Sample and redraws its window.
+    /// How often ChiBeChi takes a Sample and redraws its window. While the
+    /// main window is closed, it takes them less often
+    /// ([`CLOSED_INTERVAL`](crate::CLOSED_INTERVAL)).
     pub update_rate: UpdateRate,
     /// Whether ChiBeChi asks GitHub Releases once a day for a newer version.
     pub check_for_new_versions: bool,

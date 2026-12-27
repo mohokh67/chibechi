@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::gpu::GPU_POWER;
 use crate::{
-    Levels, Metric, Monitor, Platform, Point, QueryError, TimeRange, Timestamp, Unavailable, Unit,
-    Value,
+    Levels, Metric, Monitor, Platform, Point, QueryError, SampleReader, TimeRange, Timestamp,
+    Unavailable, Unit, Value,
 };
 
 /// Temperatures, fan speeds and power draw at one moment.
@@ -195,7 +195,7 @@ impl<P: Platform> Monitor<P> {
     /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL)
     /// ([`Sensors::slow_read_at`]).
     pub fn watch_sensors(&mut self, watch: bool) {
-        self.platform.watch_sensors(watch);
+        self.change_readers(move |readers| readers.sample_reader.watch_sensors(watch));
     }
 
     /// The readings of `sensor` over `range`, oldest point first. A Sample

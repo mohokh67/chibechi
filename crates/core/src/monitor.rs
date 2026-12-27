@@ -2,19 +2,23 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::mem;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, targets};
 use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
-use crate::ports::{add_helper_sockets, launchd_listening_sockets, remote_addresses};
+use crate::ports::{launchd_listening_sockets, remote_addresses};
 use crate::protected_traffic::ProtectedTraffic;
+use crate::sample_times::STEP_SLACK;
+use crate::sampling::{ReadSample, Readers, StartedSample, lock};
 use crate::wifi::WiFiState;
 use crate::{
-    ActionError, DataMode, HelperSockets, History, HistoryError, LaunchdDefinitions, Platform,
-    Ports, Process, ProcessAction, ProcessDetail, Protocol, Sample, Socket, SocketId, Subject,
-    Timestamp, Unavailable, Value,
+    ActionError, DataMode, Finding, History, HistoryError, HistoryReader, LaunchdDefinitions,
+    Platform, Ports, Process, ProcessAction, ProcessDetail, Protocol, Sample, SampleReader, Socket,
+    SocketId, Subject, Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -111,11 +115,20 @@ pub struct Point {
 }
 
 /// Takes Samples from the Platform, records them to History, and answers
-/// chart and Process queries.
-pub struct Monitor<P> {
-    pub(crate) platform: P,
-    /// Where each Sample is recorded, if anywhere.
-    history: Option<History>,
+/// chart and Process queries. [`SharedMonitor`](crate::SharedMonitor) lets
+/// one thread take the Samples while another asks.
+pub struct Monitor<P: Platform> {
+    platform: P,
+    /// What reads the Samples, or `None` while it reads one.
+    readers: Option<Readers<P::Reader>>,
+    /// The changes for `readers` that came while they read a Sample, oldest
+    /// first.
+    changes: Vec<Change<P::Reader>>,
+    /// What the user did since the newest Sample was started.
+    pub(crate) while_reading: WhileReading,
+    /// Where each Sample is recorded, if anywhere. Behind a lock of its own,
+    /// because recording is slow (`sampling.rs` has the lock order).
+    history: Option<Arc<Mutex<History>>>,
     /// Why the newest Sample could not be recorded to History, if it could not.
     history_error: Option<HistoryError>,
     /// Samples within [`LIVE_SPAN`] of the newest one, oldest first, without
@@ -140,8 +153,6 @@ pub struct Monitor<P> {
     protected_ports_hidden: Option<Unavailable>,
     /// Whether the Helper cut its list of the newest Sample short.
     ports_cut_short: bool,
-    /// The network use of Protected Processes, from the Helper.
-    protected_traffic: ProtectedTraffic,
     /// launchd's service definitions, as the newest read that ended found
     /// them.
     launchd_definitions: LaunchdDefinitions,
@@ -164,10 +175,32 @@ pub struct Monitor<P> {
     pub(crate) wifi: WiFiState,
 }
 
+/// A change of what the next Samples read.
+type Change<R> = Box<dyn FnOnce(&mut Readers<R>) + Send>;
+
+/// What the user did since a Sample was started. The Sample must not undo it
+/// when it comes in.
+#[derive(Default)]
+pub(crate) struct WhileReading {
+    /// The page with Wi-Fi details closed, so they are forgotten.
+    pub(crate) wifi_closed: bool,
+    /// The page with ports closed, so the socket list is forgotten.
+    ports_closed: bool,
+    /// A Process Action was sent. The Sample may have read its Process
+    /// before, so it does not tell the result.
+    acted: bool,
+}
+
 impl<P: Platform> Monitor<P> {
     /// A Monitor that keeps Samples in memory only.
-    pub fn new(platform: P) -> Self {
+    pub fn new(mut platform: P) -> Self {
         Self {
+            readers: Some(Readers {
+                sample_reader: platform.reader(),
+                protected_traffic: ProtectedTraffic::default(),
+            }),
+            changes: Vec::new(),
+            while_reading: WhileReading::default(),
             platform,
             history: None,
             history_error: None,
@@ -179,7 +212,6 @@ impl<P: Platform> Monitor<P> {
             watching_protected_ports: false,
             protected_ports_hidden: Some(Unavailable::NeedsEarlierSample),
             ports_cut_short: false,
-            protected_traffic: ProtectedTraffic::default(),
             launchd_definitions: LaunchdDefinitions::default(),
             reading_launchd_definitions: false,
             launchd_sockets: HashSet::new(),
@@ -194,7 +226,7 @@ impl<P: Platform> Monitor<P> {
     /// A Monitor that also records every Sample it takes to `history`.
     pub fn with_history(platform: P, history: History) -> Self {
         Self {
-            history: Some(history),
+            history: Some(Arc::new(Mutex::new(history))),
             ..Self::new(platform)
         }
     }
@@ -202,64 +234,104 @@ impl<P: Platform> Monitor<P> {
     /// Takes a new Sample from the Platform, and records it to History. The
     /// first Sample of a minute also saves the top Finding at the end of the
     /// minute before, so the Diagnosis runs about once a minute here.
+    ///
+    /// Call it only on a Monitor nobody waits for. The app uses
+    /// [`SharedMonitor::take_sample`](crate::SharedMonitor::take_sample).
     pub fn take_sample(&mut self) {
-        let mut newest = self.platform.sample();
-        // First, so History and every query see the same values.
-        self.protected_traffic
-            .fill(&mut newest.processes, &mut self.platform);
-        // Taken out while it records, so it can ask this Monitor, which
-        // still holds the previous Sample, for the Diagnosis.
-        if let Some(mut history) = self.history.take() {
-            let recorded = history.record(&newest, || self.diagnosis().into_iter().next());
-            self.history_error = recorded.err();
-            self.history = Some(history);
+        let started = self.start_sample();
+        let read = started.read(|| self.top_finding());
+        self.finish_sample(read);
+    }
+
+    /// Lends what reads a Sample, until [`Monitor::finish_sample`].
+    ///
+    /// # Panics
+    ///
+    /// Panics while another Sample is read.
+    pub(crate) fn start_sample(&mut self) -> StartedSample<P::Reader> {
+        self.while_reading = WhileReading::default();
+        StartedSample {
+            readers: self
+                .readers
+                .take()
+                .expect("one Sample is read at a time, and its reader comes back"),
+            asks_helper_sockets: self.watching_ports && self.watching_protected_ports,
+            history: self.history.clone(),
         }
+    }
+
+    /// Takes in a whole Sample at once, and gives the readers the changes
+    /// that came while they read it. A page that closed meanwhile stays
+    /// closed: the Sample's values for it are dropped.
+    pub(crate) fn finish_sample(&mut self, read: ReadSample<P::Reader>) {
+        let ReadSample {
+            mut readers,
+            sample: mut newest,
+            protected_ports_hidden,
+            ports_cut_short,
+            history_error,
+        } = read;
+        let meanwhile = mem::take(&mut self.while_reading);
+        self.history_error = history_error;
         self.recent.record(&newest);
-        let earlier = std::mem::replace(&mut self.processes, std::mem::take(&mut newest.processes));
+        let earlier = mem::replace(&mut self.processes, mem::take(&mut newest.processes));
         if let Value::Available(earlier) = earlier {
-            self.platform.reuse_processes(earlier);
+            readers.sample_reader.reuse_processes(earlier);
         }
         self.network_totals.add(&newest.network);
-        self.wifi.take(&mut newest.network, &mut self.platform);
-        self.sockets = std::mem::take(&mut newest.sockets);
-        let helper_sockets = if self.watching_ports && self.watching_protected_ports {
-            self.platform.helper_sockets()
-        } else {
-            Value::Unavailable(Unavailable::NeedsEarlierSample)
-        };
-        self.add_helper_sockets(helper_sockets);
+        if meanwhile.wifi_closed {
+            newest.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        self.wifi.take(&mut newest.network);
+        if self.wifi.must_ask() {
+            readers.sample_reader.request_location_permission();
+        }
+        self.sockets = mem::take(&mut newest.sockets);
+        if meanwhile.ports_closed {
+            self.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        self.protected_ports_hidden = protected_ports_hidden;
+        self.ports_cut_short = ports_cut_short;
         if self.watching_ports {
             self.follow_launchd_ports();
             self.find_host_names();
         }
         let now = newest.timestamp;
         // Also drops Samples newer than `now`, in case the system clock moved back.
-        self.live
-            .retain(|s| s.timestamp <= now && now.duration_since(s.timestamp) <= LIVE_SPAN);
+        // The slack keeps the Sample a whole LIVE_SPAN back when it came a
+        // little early, so the chart has as many points at every Sample.
+        self.live.retain(|s| {
+            s.timestamp <= now && now.duration_since(s.timestamp) <= LIVE_SPAN + STEP_SLACK
+        });
         self.live.push_back(newest);
-        if let (Some(report), Value::Available(processes)) =
-            (&mut self.last_action, &self.processes)
-        {
-            report.follow(processes, now);
+        if let Some(report) = &mut self.last_action {
+            if meanwhile.acted {
+                report.sent_after(now);
+            } else if let Value::Available(processes) = &self.processes {
+                report.follow(processes, now);
+            }
+        }
+        for change in self.changes.drain(..) {
+            change(&mut readers);
+        }
+        self.readers = Some(readers);
+    }
+
+    /// Changes what the next Samples read: at once, or when the Sample being
+    /// read is done.
+    pub(crate) fn change_readers(
+        &mut self,
+        change: impl FnOnce(&mut Readers<P::Reader>) + Send + 'static,
+    ) {
+        match &mut self.readers {
+            Some(readers) => change(readers),
+            None => self.changes.push(Box::new(change)),
         }
     }
 
-    /// Adds the sockets of Protected Processes from the Helper's list to the
-    /// socket list of the newest Sample, or keeps why there are none.
-    fn add_helper_sockets(&mut self, helper_sockets: Value<HelperSockets>) {
-        (self.protected_ports_hidden, self.ports_cut_short) = match helper_sockets {
-            Value::Available(helper) => {
-                if let Value::Available(sockets) = &mut self.sockets {
-                    let processes = match &self.processes {
-                        Value::Available(processes) => processes.as_slice(),
-                        Value::Unavailable(_) => &[],
-                    };
-                    add_helper_sockets(sockets, helper.sockets, processes);
-                }
-                (None, helper.cut_short)
-            }
-            Value::Unavailable(reason) => (Some(reason), false),
-        };
+    /// The top Finding of the Diagnosis, if there is one.
+    pub(crate) fn top_finding(&self) -> Option<Finding> {
+        self.diagnosis().into_iter().next()
     }
 
     /// Asks the Platform to read launchd's service definitions again when
@@ -299,10 +371,16 @@ impl<P: Platform> Monitor<P> {
     /// gives every Sample of the last minute. Another range gives
     /// [`RANGE_POINTS`] points from History, each the average of an equal
     /// stretch of the range; a stretch with no Sample is unavailable, never 0.
+    ///
+    /// Reading History takes many milliseconds, so ask for a past range here
+    /// only on a Monitor nobody waits for. The app uses
+    /// [`SharedMonitor::history_reader`](crate::SharedMonitor::history_reader).
+    /// The same holds for [`Monitor::processes_at`] and
+    /// [`Monitor::saved_overview`].
     pub fn total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, QueryError> {
         match range {
             TimeRange::Live => self.series(range, |sample| sample.cpu.total_load_percent.clone()),
-            _ => self.saved_series(range, History::total_cpu_averages),
+            _ => Ok(self.history_reader()?.range_total_cpu(range)?),
         }
     }
 
@@ -310,8 +388,7 @@ impl<P: Platform> Monitor<P> {
     /// top Processes for each resource, averaged over that minute, in PID
     /// order. Empty when History has nothing for that minute.
     pub fn processes_at(&self, moment: Timestamp) -> Result<Vec<Process>, QueryError> {
-        let history = self.history.as_ref().ok_or(QueryError::NoHistory)?;
-        Ok(history.processes_at(moment)?)
+        Ok(self.history_reader()?.processes_at(moment)?)
     }
 
     /// Every Process that was running at the newest Sample, in no set order,
@@ -338,7 +415,7 @@ impl<P: Platform> Monitor<P> {
     /// another program, shows at the next Sample all the same, and so does
     /// what a Process Action did.
     pub fn watch_processes(&mut self, watch: bool) {
-        self.platform.watch_processes(watch);
+        self.change_readers(move |readers| readers.sample_reader.watch_processes(watch));
     }
 
     /// Whether the next Samples read each Process's download and upload
@@ -347,7 +424,7 @@ impl<P: Platform> Monitor<P> {
     /// [`Unavailable::NotWatched`], never 0, so a query or History that
     /// ranks or averages them leaves those Samples out.
     pub fn watch_process_traffic(&mut self, watch: bool) {
-        self.platform.watch_process_traffic(watch);
+        self.change_readers(move |readers| readers.sample_reader.watch_process_traffic(watch));
     }
 
     /// Whether Samples that read each Process's download and upload speed
@@ -357,17 +434,23 @@ impl<P: Platform> Monitor<P> {
     /// to the Helper. Without the Helper they stay
     /// [`Unavailable::NeedsHelper`].
     pub fn watch_protected_traffic(&mut self, watch: bool) {
-        self.protected_traffic.watch(watch);
+        self.change_readers(move |readers| readers.protected_traffic.watch(watch));
     }
 
-    /// The History this Monitor records to, if any.
-    pub fn history(&self) -> Option<&History> {
-        self.history.as_ref()
+    /// The History this Monitor records to, if any. Waits while a Sample is
+    /// recorded to it.
+    pub fn history(&self) -> Option<MutexGuard<'_, History>> {
+        self.history.as_deref().map(lock)
     }
 
-    /// The History this Monitor records to, if any, to change it.
-    pub fn history_mut(&mut self) -> Option<&mut History> {
-        self.history.as_mut()
+    /// The History this Monitor records to, to lock with the Monitor free.
+    pub(crate) fn shared_history(&self) -> Option<Arc<Mutex<History>>> {
+        self.history.clone()
+    }
+
+    /// What History holds now.
+    pub(crate) fn history_reader(&self) -> Result<HistoryReader, QueryError> {
+        Ok(self.history().ok_or(QueryError::NoHistory)?.reader()?)
     }
 
     /// Why the newest Sample could not be recorded to History, if it could not.
@@ -409,9 +492,10 @@ impl<P: Platform> Monitor<P> {
     /// at once, so Ports never shows anything from before the user came
     /// back.
     pub fn watch_ports(&mut self, watch: bool) {
-        self.platform.watch_sockets(watch);
+        self.change_readers(move |readers| readers.sample_reader.watch_sockets(watch));
         self.watching_ports = watch;
         if !watch {
+            self.while_reading.ports_closed = true;
             self.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
             self.launchd_sockets.clear();
             self.launchd_definitions = LaunchdDefinitions::default();
@@ -479,6 +563,8 @@ impl<P: Platform> Monitor<P> {
         let action = request.action();
         let quit_app =
             action == ProcessAction::Quit && matches!(request.subject(), Subject::App(_));
+        self.change_readers(|readers| readers.sample_reader.expect_changes());
+        self.while_reading.acted = true;
         let outcomes: Vec<Result<(), ActionError>> = targets(request.subject(), action)
             .into_iter()
             .map(|process| {
@@ -550,22 +636,5 @@ impl<P: Platform> Monitor<P> {
                 .collect()),
             other => Err(QueryError::NotAvailableYet(other)),
         }
-    }
-
-    /// One metric over a range from History, as [`RANGE_POINTS`] averages
-    /// that end at the newest Sample. `read` is the metric's History query
-    /// (to, every, count). Empty before the first Sample.
-    fn saved_series(
-        &self,
-        range: TimeRange,
-        read: impl FnOnce(&History, Timestamp, Duration, usize) -> Result<Vec<Point>, HistoryError>,
-    ) -> Result<Vec<Point>, QueryError> {
-        let history = self.history.as_ref().ok_or(QueryError::NoHistory)?;
-        // "Now" is the newest Sample's time, never the clock.
-        let Some(newest) = self.live.back() else {
-            return Ok(Vec::new());
-        };
-        let every = range.span() / RANGE_POINTS as u32;
-        Ok(read(history, newest.timestamp, every, RANGE_POINTS)?)
     }
 }

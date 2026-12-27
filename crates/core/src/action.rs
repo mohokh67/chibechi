@@ -669,6 +669,12 @@ impl ActionReport {
         }
     }
 
+    /// Takes the time of the Sample that was read while ChiBeChi sent the
+    /// action, which counts as the newest one before it.
+    pub(crate) fn sent_after(&mut self, sample: Timestamp) {
+        self.sent_at = Some(sample);
+    }
+
     /// Follows a Quit with the Processes of a newer Sample taken at `now`: it
     /// is done once every Process it asked is gone, and refused while one
     /// still runs [`QUIT_WAIT`] after ChiBeChi sent it.

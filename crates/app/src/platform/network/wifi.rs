@@ -10,7 +10,7 @@
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
-use chibechi_core::{Band, Channel, LocationPermission, Unavailable, Value, WiFi};
+use chibechi_core::{Band, Channel, LocationPermission, Unavailable, Value, WiFi, read_is_due};
 use objc2::rc::{Retained, autoreleasepool};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};
@@ -63,7 +63,7 @@ impl WiFiReader {
             return Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
         if let Some((read_at, wifi)) = &self.newest
-            && read_at.elapsed() < REFRESH
+            && !read_is_due(read_at.elapsed(), REFRESH)
         {
             return wifi.clone();
         }

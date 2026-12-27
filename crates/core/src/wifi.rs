@@ -8,7 +8,10 @@
 
 use std::net::IpAddr;
 
-use crate::{Levels, Metric, Monitor, Network, Platform, SettingsPane, Unavailable, Unit, Value};
+use crate::{
+    Levels, Metric, Monitor, Network, Platform, SampleReader, SettingsPane, Unavailable, Unit,
+    Value,
+};
 
 /// The Wi-Fi network the Mac is connected to.
 #[derive(Debug, Clone, PartialEq)]
@@ -246,9 +249,10 @@ impl<P: Platform> Monitor<P> {
     /// The UI turns it on only while it shows the Network page, because
     /// reading them costs CPU time. Turning it off forgets them at once.
     pub fn watch_wifi(&mut self, watch: bool) {
-        self.platform.watch_wifi(watch);
+        self.change_readers(move |readers| readers.sample_reader.watch_wifi(watch));
         if !watch {
             self.wifi.reading = Value::Unavailable(Unavailable::NeedsEarlierSample);
+            self.while_reading.wifi_closed = true;
         }
     }
 
@@ -267,7 +271,9 @@ impl<P: Platform> Monitor<P> {
     /// asks macOS for Location permission, once.
     pub fn show_network_name(&mut self, show: bool) {
         self.wifi.name_shown = show;
-        self.wifi.ask_if_needed(&mut self.platform);
+        if self.wifi.must_ask() {
+            self.change_readers(|readers| readers.sample_reader.request_location_permission());
+        }
     }
 
     /// What the network-name section shows, or `None` when there is no
@@ -322,22 +328,20 @@ impl Default for WiFiState {
 impl WiFiState {
     /// Takes the Wi-Fi details out of the newest Sample's `network`: no
     /// older Sample keeps them.
-    pub(crate) fn take(&mut self, network: &mut Network, platform: &mut impl Platform) {
+    pub(crate) fn take(&mut self, network: &mut Network) {
         self.reading = std::mem::take(&mut network.wifi);
-        self.ask_if_needed(platform);
     }
 
-    /// Asks for Location permission when the network-name section is open,
-    /// the user was never asked, and ChiBeChi did not ask yet.
-    fn ask_if_needed(&mut self, platform: &mut impl Platform) {
+    /// Whether to ask for Location permission now: the network-name section
+    /// is open, the user was never asked, and this did not say so before.
+    pub(crate) fn must_ask(&mut self) -> bool {
         let never_asked = matches!(
             &self.reading,
             Value::Available(Some(wifi)) if wifi.location_permission == LocationPermission::NotAsked
         );
-        if self.name_shown && never_asked && !self.asked {
-            platform.request_location_permission();
-            self.asked = true;
-        }
+        let must_ask = self.name_shown && never_asked && !self.asked;
+        self.asked |= must_ask;
+        must_ask
     }
 }
 

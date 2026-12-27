@@ -16,7 +16,7 @@ use std::ffi::{c_char, c_void};
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
-use chibechi_core::{Gpu, IDLE_READ_INTERVAL, Unavailable, Value};
+use chibechi_core::{Gpu, IDLE_READ_INTERVAL, Unavailable, Value, read_is_due};
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::data::CFData;
@@ -375,7 +375,7 @@ impl Client {
     /// Whether to read the client at `now`: on every Sample while it is
     /// busy, and once in [`IDLE_READ_INTERVAL`] while it is idle.
     fn due(&self, now: Instant) -> bool {
-        !self.idle(now) || now.duration_since(self.read_at) >= IDLE_READ_INTERVAL
+        !self.idle(now) || read_is_due(now.duration_since(self.read_at), IDLE_READ_INTERVAL)
     }
 
     /// Takes the client's GPU time `gpu_nanos`, read at `now`, and gives its
@@ -474,9 +474,9 @@ impl GpuTimeReader {
     pub(super) fn read(&mut self, read: u64) -> &GpuTimes {
         let now = Instant::now();
         let stands = self.newest.uses.is_ok()
-            && self
-                .previous
-                .is_some_and(|previous| now.duration_since(previous) < IDLE_READ_INTERVAL);
+            && self.previous.is_some_and(|previous| {
+                !read_is_due(now.duration_since(previous), IDLE_READ_INTERVAL)
+            });
         if self.watched || !stands {
             self.newest.uses = self.measure(now);
             self.newest.read_in = read;

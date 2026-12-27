@@ -18,10 +18,10 @@ use crate::time_range::TimeRangeView;
 /// the other charts say so for a past range.
 pub fn render(
     monitor: &Monitor<impl Platform>,
-    time: &mut TimeRangeView,
+    time: &TimeRangeView,
     cx: &App,
 ) -> impl IntoElement {
-    let detail = |time: &mut TimeRangeView, detail: CpuDetail| {
+    let detail = |time: &TimeRangeView, detail: CpuDetail| {
         time.chart(detail.metric(), |range| monitor.cpu(detail, range), cx)
     };
 
@@ -57,7 +57,7 @@ pub fn render(
 
 /// Each cluster under its own heading: the load of each of its cores, and
 /// its clock speed over time.
-fn clusters(monitor: &Monitor<impl Platform>, time: &mut TimeRangeView, cx: &App) -> AnyElement {
+fn clusters(monitor: &Monitor<impl Platform>, time: &TimeRangeView, cx: &App) -> AnyElement {
     let clusters = match monitor.cpu_clusters() {
         Ok(clusters) => clusters,
         Err(reason) => {

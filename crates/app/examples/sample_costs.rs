@@ -15,44 +15,49 @@
 //! which CI runs the CPU budget test in. With `traffic` it also reads each
 //! Process's network use, as the Network and Processes pages do. With
 //! `processes` it makes every read of the Processes page, and with `closed`
-//! it makes them for the first Sample only, as after the main window closes on
-//! that page.
+//! it makes them for the first Sample only, and takes the others 5 seconds
+//! apart, as after the main window closes on that page. Compare that one by
+//! the cycles per second.
 
 use std::fs;
 use std::iter::Sum;
 use std::mem;
 use std::ops::Sub;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chibechi::platform::MacPlatform;
+use chibechi::platform::{MacPlatform, MacReader};
 use chibechi_core::{
     ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, OnShow, Platform,
-    Process, ProcessAction, Resource, Sample, Tile, TimeRange, UpdateRate, Watches, top_processes,
+    Process, ProcessAction, Resource, Sample, SampleReader, Tile, TimeRange, UpdateRate, Watches,
+    top_processes,
 };
 
 const USAGE: &str = "usage: sample_costs [count] [traffic|processes|closed]";
 
-/// The real Platform, keeping what each part of the newest Sample cost.
+/// What each part of a Sample cost.
+type Parts = Vec<(&'static str, Work)>;
+
+/// The real Platform, whose reader sends what each part of a Sample cost.
 struct MeasuredPlatform {
     platform: MacPlatform,
-    newest: Vec<(&'static str, Work)>,
+    parts: Sender<Parts>,
+}
+
+struct MeasuredReader {
+    reader: MacReader,
+    parts: Sender<Parts>,
 }
 
 impl Platform for MeasuredPlatform {
-    fn sample(&mut self) -> Sample {
-        self.newest.clear();
-        let newest = &mut self.newest;
-        let mut before = Work::so_far();
-        self.platform.sample_in_parts(&mut |part| {
-            let after = Work::so_far();
-            newest.push((part, after - before));
-            before = after;
-        })
-    }
+    type Reader = MeasuredReader;
 
-    fn reuse_processes(&mut self, processes: Vec<Process>) {
-        self.platform.reuse_processes(processes);
+    fn reader(&mut self) -> MeasuredReader {
+        MeasuredReader {
+            reader: self.platform.reader(),
+            parts: self.parts.clone(),
+        }
     }
 
     fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
@@ -78,17 +83,35 @@ impl Platform for MeasuredPlatform {
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
         self.platform.quit_app(target)
     }
+}
+
+impl SampleReader for MeasuredReader {
+    fn sample(&mut self) -> Sample {
+        let mut parts = Parts::new();
+        let mut before = Work::so_far();
+        let sample = self.reader.sample_in_parts(&mut |part| {
+            let after = Work::so_far();
+            parts.push((part, after - before));
+            before = after;
+        });
+        self.parts.send(parts).expect("main hears of every Sample");
+        sample
+    }
+
+    fn reuse_processes(&mut self, processes: Vec<Process>) {
+        self.reader.reuse_processes(processes);
+    }
 
     fn watch_process_traffic(&mut self, watch: bool) {
-        self.platform.watch_process_traffic(watch);
+        self.reader.watch_process_traffic(watch);
     }
 
     fn watch_sensors(&mut self, watch: bool) {
-        self.platform.watch_sensors(watch);
+        self.reader.watch_sensors(watch);
     }
 
     fn watch_processes(&mut self, watch: bool) {
-        self.platform.watch_processes(watch);
+        self.reader.watch_processes(watch);
     }
 
     fn request_location_permission(&mut self) {
@@ -114,34 +137,43 @@ fn main() {
     let count: usize = std::env::args()
         .nth(1)
         .map_or(30, |count| count.parse().expect(USAGE));
-    let nothing = OnShow::Nothing.watches();
+    let nothing = OnShow::Overview.watches();
     let processes = OnShow::Processes.watches();
     let traffic = Watches {
         process_traffic: true,
         ..nothing
     };
+    let reads = std::env::args().nth(2);
+    let closed = reads.as_deref() == Some("closed");
     // What the first Sample reads, and what the counted ones do.
-    let (first, counted) = match std::env::args().nth(2).as_deref() {
+    let (first, counted) = match reads.as_deref() {
         None => (nothing, nothing),
         Some("traffic") => (traffic, traffic),
         Some("processes") => (processes, processes),
         Some("closed") => (processes, nothing),
         Some(_) => panic!("{USAGE}"),
     };
-    let interval = UpdateRate::OneSecond.interval();
+    let on_show = if closed {
+        OnShow::Closed
+    } else {
+        OnShow::Overview
+    };
+    let interval = on_show.sample_interval(UpdateRate::OneSecond);
     // Like the app, record every Sample to History.
     let folder = std::env::temp_dir().join(format!("chibechi-sample-costs-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let history = History::open(&folder.join("history.sqlite"), HISTORY_SIZE_CAP).unwrap();
+    let (parts, new_parts) = mpsc::channel();
     let platform = MeasuredPlatform {
         platform: MacPlatform::new(),
-        newest: Vec::new(),
+        parts,
     };
     let mut monitor = Monitor::with_history(platform, history);
     monitor.watch(first);
     // The first Sample looks up every Process's program, so it costs more
     // than the rest and is not counted.
     monitor.take_sample();
+    new_parts.recv().unwrap();
     monitor.watch(counted);
 
     let mut costs = Costs::default();
@@ -152,8 +184,8 @@ fn main() {
         let sample_before = Work::so_far();
         monitor.take_sample();
         let sampled = Work::so_far();
-        let parts = &monitor.platform().newest;
-        for &(part, work) in parts {
+        let parts = new_parts.recv().unwrap();
+        for &(part, work) in &parts {
             costs.add(part, work);
         }
         let platform_work: Work = parts.iter().map(|(_, work)| *work).sum();
@@ -212,9 +244,10 @@ fn main() {
         all.cycles as f64 / all.cpu_time().as_secs_f64() / 1e6,
     );
     println!(
-        "Process: {:?} of CPU time in {elapsed:.1?}: {:.3}% CPU",
+        "Process: {:?} of CPU time in {elapsed:.1?}: {:.3}% CPU, {:.0} kcycles per second",
         all.cpu_time(),
-        all.cpu_time().as_secs_f64() / elapsed.as_secs_f64() * 100.0
+        all.cpu_time().as_secs_f64() / elapsed.as_secs_f64() * 100.0,
+        all.cycles as f64 / 1000.0 / elapsed.as_secs_f64(),
     );
 }
 

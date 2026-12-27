@@ -1,9 +1,10 @@
 //! Record mode, a developer setting: saves every live Sample, with its
 //! Processes, to a new Sample file in
 //! `~/Library/Application Support/ChiBeChi/Recordings/`, so a real slowdown
-//! can become Diagnosis test data. The files hold the name, path and user of
-//! every Process: remove what is private before a file becomes a test
-//! fixture.
+//! can become Diagnosis test data. While the main window is closed, a file
+//! gets a Sample only every 5 seconds, as ChiBeChi takes no others. The files
+//! hold the name, path and user of every Process: remove what is private
+//! before a file becomes a test fixture.
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufWriter, Write};
