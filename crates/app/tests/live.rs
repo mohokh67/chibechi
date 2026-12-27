@@ -13,12 +13,12 @@ use std::time::{Duration, Instant, SystemTime};
 use chibechi::platform::MacPlatform;
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, BatteryDetail, ClusterKind,
-    CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, IDLE_READ_INTERVAL,
-    InterfaceKind, LaunchdService, ListeningPort, LocationPermission, MemoryMetric, Monitor,
-    NetworkName, NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point, Ports, Process,
-    ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume, Protocol, Sensor,
-    Signal, SortOrder, Subject, TableRow, TcpState, Tile, TimeRange, Unavailable, Value, apps,
-    check_action, check_app_action, process_table,
+    CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, IDLE_AFTER,
+    IDLE_READ_INTERVAL, InterfaceKind, LaunchdService, ListeningPort, LocationPermission,
+    MemoryMetric, Monitor, NetworkName, NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point,
+    Ports, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume,
+    Protocol, Sample, Sensor, Signal, SortOrder, Subject, TableRow, TcpState, Tile, TimeRange,
+    Unavailable, Value, apps, check_action, check_app_action, process_table,
 };
 
 #[test]
@@ -222,6 +222,67 @@ fn every_sensor_is_measured_without_root_or_says_why() {
         Value::Available(percent) => assert!((0.0..=100.0).contains(&percent), "{percent}%"),
         Value::Unavailable(reason) => assert_eq!(reason, Unavailable::NoBattery),
     }
+}
+
+#[test]
+fn the_sensors_are_read_less_often_and_say_so_until_their_page_shows() {
+    let mut platform = MacPlatform::new();
+    let first = platform.sample();
+    assert_eq!(first.sensors.slow_read_at, Some(first.timestamp));
+    // Memory power needs two reads, so on a Mac that reports it the second
+    // Sample reads the Sensors too.
+    thread::sleep(Duration::from_millis(100));
+    let read = platform.sample();
+
+    thread::sleep(Duration::from_millis(100));
+    let kept = platform.sample();
+    assert_eq!(kept.sensors.slow_read_at, read.sensors.slow_read_at);
+    assert!(kept.sensors.slow_read_at < Some(kept.timestamp));
+    assert_eq!(kept.sensors.chip_temperature, read.sensors.chip_temperature);
+    assert_eq!(kept.sensors.memory_power, read.sensors.memory_power);
+    // The CPU and GPU readers measure these for every Sample.
+    assert_eq!(kept.sensors.cpu_power, kept.cpu.power_watts);
+    assert_eq!(kept.sensors.gpu_power, kept.gpu.power_watts);
+
+    platform.watch_sensors(true);
+    assert_eq!(platform.sample().sensors.slow_read_at, None);
+    platform.watch_sensors(false);
+    thread::sleep(IDLE_READ_INTERVAL);
+    let again = platform.sample();
+    assert_eq!(again.sensors.slow_read_at, Some(again.timestamp));
+}
+
+#[test]
+fn gpu_use_by_process_is_read_less_often_and_says_so_until_its_page_shows() {
+    let own = |sample: Sample| {
+        let Value::Available(processes) = sample.processes else {
+            panic!("the Process list is available");
+        };
+        processes
+            .into_iter()
+            .find(|process| process.pid == std::process::id())
+            .unwrap()
+    };
+    let mut platform = MacPlatform::new();
+    let first = own(platform.sample());
+    if first.gpu_percent == Value::Unavailable(Unavailable::NotReported) {
+        return; // This Mac reports no GPU.
+    }
+    assert_eq!(
+        first.gpu_percent,
+        Value::Unavailable(Unavailable::NeedsEarlierSample)
+    );
+    // The second Sample has a value; it does not wait for 5 seconds.
+    thread::sleep(Duration::from_millis(100));
+    let second = own(platform.sample());
+    assert!(second.gpu_percent.available().is_some());
+    assert!(second.gpu_read_less_often);
+    assert!(ProcessColumn::Gpu.idle_note(&[second]).is_some());
+
+    // This test does not use the GPU, so once every Sample reads its GPU
+    // use, nothing of it is old.
+    platform.watch_processes(true);
+    assert!(!own(platform.sample()).gpu_read_less_often);
 }
 
 #[test]
@@ -594,8 +655,8 @@ fn an_idle_process_is_read_less_often_and_says_so_while_actions_still_reach_it()
         "a new Process is read every Sample"
     );
 
-    // sleep uses no CPU, so it is idle once IDLE_READ_INTERVAL has passed.
-    thread::sleep(IDLE_READ_INTERVAL);
+    // sleep uses no CPU, so it is idle once IDLE_AFTER has passed.
+    thread::sleep(IDLE_AFTER);
     let idle = wait_for(&mut monitor, pid, |process| process.idle_read_at.is_some());
     // Until its next read, a Sample keeps that read's values and says so.
     let resting = wait_for(&mut monitor, pid, |_| true);
@@ -624,6 +685,20 @@ fn an_idle_process_is_read_less_often_and_says_so_while_actions_still_reach_it()
     );
     let resumed = wait_for(&mut monitor, pid, |_| true);
     assert_eq!(resumed.suspended, Value::Available(false));
+}
+
+#[test]
+fn a_process_that_uses_the_cpu_is_read_on_every_sample() {
+    let busy = Child::start(Command::new("/bin/sh").args(["-c", "while :; do :; done"]));
+    let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.take_sample();
+    for _ in 0..3 {
+        thread::sleep(IDLE_AFTER);
+        let process = wait_for(&mut monitor, busy.pid(), |_| true);
+        assert_eq!(process.idle_read_at, None);
+        let cpu = *process.cpu_percent.available().unwrap();
+        assert!(cpu > 1.0, "{cpu}% CPU");
+    }
 }
 
 #[test]
@@ -984,7 +1059,7 @@ fn an_idle_process_that_runs_another_program_shows_it_in_the_next_sample() {
     // Wait until bash itself has started and waits for the line.
     thread::sleep(Duration::from_millis(500));
     wait_for(&mut monitor, pid, |process| process.name == "bash");
-    thread::sleep(IDLE_READ_INTERVAL);
+    thread::sleep(IDLE_AFTER);
     let idle = wait_for(&mut monitor, pid, |process| process.idle_read_at.is_some());
 
     child.0.stdin.take().unwrap().write_all(b"go\n").unwrap();
@@ -999,9 +1074,36 @@ fn an_idle_process_that_runs_another_program_shows_it_in_the_next_sample() {
 }
 
 #[test]
+fn a_new_process_can_show_late_but_an_ended_one_never_stays() {
+    let sleep = || Child::start(Command::new("/bin/sleep").arg("60"));
+    let mut platform = MacPlatform::new();
+    let mut listed = move |pid: u32, watch: bool| {
+        platform.watch_processes(watch);
+        let Value::Available(processes) = platform.sample().processes else {
+            panic!("the Process list is available");
+        };
+        processes.iter().any(|process| process.pid == pid)
+    };
+    let mut early = sleep();
+    assert!(listed(early.pid(), false));
+
+    let late = sleep();
+    assert!(!listed(late.pid(), false), "the list stands for 5 seconds");
+    assert!(listed(late.pid(), true), "a page that needs it reads it");
+
+    // No one has waited for it yet, so macOS still keeps its PID.
+    early.0.kill().unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert!(!listed(early.pid(), false));
+    assert_eq!(early.ending_signal(), Some(libc::SIGKILL));
+    assert!(!listed(early.pid(), false));
+}
+
+#[test]
 fn each_process_keeps_its_own_details_while_others_start_and_end() {
     let sleep = || Child::start(Command::new("/bin/sleep").arg("60"));
     let mut monitor = Monitor::new(MacPlatform::new());
+    monitor.watch_processes(true);
     let (ends, stays) = (sleep(), sleep());
     let first = wait_for(&mut monitor, stays.pid(), |process| process.name == "sleep");
     let ended = ends.pid();

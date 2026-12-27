@@ -371,10 +371,15 @@ impl MainWindow {
             .update(cx, |detail, cx| detail.close(cx));
         // Wi-Fi details, the socket list and each Process's network use
         // cost CPU time to read, so only the pages that show them read them.
+        // The Sensors are read less often while their page is closed. The
+        // Process list and GPU use by Process are read less often while the
+        // Overview is open: people leave ChiBeChi on that page.
         {
             let monitor = sampler::monitor(cx);
             let mut monitor = monitor.lock();
             monitor.watch_wifi(page == Page::Network);
+            monitor.watch_sensors(page == Page::Sensors);
+            monitor.watch_processes(page != Page::Overview);
             monitor.watch_ports(page == Page::Ports);
             monitor.watch_protected_ports(page == Page::Ports);
             monitor.watch_process_traffic(page.shows_process_traffic());
@@ -510,6 +515,8 @@ impl MainWindow {
             let monitor = sampler::monitor(cx);
             let mut monitor = monitor.lock();
             monitor.watch_wifi(false);
+            monitor.watch_sensors(false);
+            monitor.watch_processes(true);
             monitor.watch_ports(false);
             monitor.watch_protected_ports(false);
             monitor.watch_process_traffic(false);

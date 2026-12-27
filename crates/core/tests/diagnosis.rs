@@ -156,7 +156,7 @@ fn process(pid: u32, path: &str, cpu: f64, memory: f64) -> Process {
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
-        gpu_idle: false,
+        gpu_read_less_often: false,
     }
 }
 
@@ -845,7 +845,7 @@ fn the_gpu_check_fires_when_the_gpu_stays_at_its_limit_and_names_an_app_to_quit(
 fn the_gpu_check_says_when_a_process_is_read_less_often() {
     let mut samples = heavy();
     let idle = Process {
-        gpu_idle: true,
+        gpu_read_less_often: true,
         ..process(900, "/Applications/Notes.app/Contents/MacOS/Notes", 0.0, GB)
     };
     run(&mut samples, 0, &[idle]);

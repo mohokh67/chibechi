@@ -70,6 +70,22 @@ pub trait Platform {
     /// that time ignores this.
     fn watch_process_traffic(&mut self, _watch: bool) {}
 
+    /// Whether each of the next Samples reads the Sensors. Reading them
+    /// costs CPU time, so while the UI does not show the Sensors page, a
+    /// Platform may read them only once in
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), and then says so
+    /// ([`Sensors::slow_read_at`](crate::Sensors::slow_read_at)).
+    fn watch_sensors(&mut self, _watch: bool) {}
+
+    /// Whether each of the next Samples reads the Process list and every
+    /// Process's GPU use anew. Reading them costs CPU time, so while the UI
+    /// does not need the newest, a Platform may keep them for up to
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL). GPU use then says so
+    /// ([`Process::gpu_read_less_often`]), and a new Process shows that late.
+    /// But a Process that ended, or that runs another program, must show at
+    /// the next Sample, and so must what a Process Action did.
+    fn watch_processes(&mut self, _watch: bool) {}
+
     /// Asks macOS for Location permission, which the Wi-Fi network name
     /// needs. macOS shows its dialog if the user was never asked. The core
     /// calls it only after the user opens the network-name section.

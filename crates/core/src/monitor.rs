@@ -329,6 +329,18 @@ impl<P: Platform> Monitor<P> {
         DataMode::of(&self.processes)
     }
 
+    /// Whether each of the next Samples reads the Process list and every
+    /// Process's GPU use anew. The UI turns it off while it shows the
+    /// Overview, because reading them costs CPU time. They are then read once
+    /// in [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so a new Process
+    /// can show that late, and GPU use says how old it can be
+    /// ([`Process::gpu_read_less_often`]). A Process that ended, or that runs
+    /// another program, shows at the next Sample all the same, and so does
+    /// what a Process Action did.
+    pub fn watch_processes(&mut self, watch: bool) {
+        self.platform.watch_processes(watch);
+    }
+
     /// Whether the next Samples read each Process's download and upload
     /// speed. The UI turns it on only while it shows a page with them,
     /// because reading them costs CPU time. While it is off they are

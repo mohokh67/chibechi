@@ -22,11 +22,12 @@
 //! request for every other Process. A Process that is new or changed has its
 //! PID version read before and after its other details.
 //!
-//! An own Process whose CPU time has not grown for [`IDLE_READ_INTERVAL`] is
-//! idle: its task info is read only once in that time. The Samples in between
-//! keep the values of its newest read and say so (`Process::idle_read_at`).
-//! Its name, user, parent and Suspended state, and the PID version a Process
-//! Action names it by, are up to date on every Sample.
+//! An own Process whose CPU time has not grown for [`IDLE_AFTER`] is idle: its
+//! task info is read only once in [`IDLE_READ_INTERVAL`]. The Samples in
+//! between keep the values of its newest read and say so
+//! (`Process::idle_read_at`). The PID version a Process Action names it by is
+//! up to date on every Sample. Its parent, user and Suspended state are as
+//! new as the list ([`ProcessList`]).
 
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
@@ -38,7 +39,8 @@ use std::ptr;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{
-    IDLE_READ_INTERVAL, Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable, Value,
+    IDLE_AFTER, IDLE_READ_INTERVAL, Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable,
+    Value,
 };
 use chibechi_helper::Client;
 use chibechi_helper::libproc::{Usage, os_error, pid_info, pid_info_at_version, short_info};
@@ -57,7 +59,9 @@ use super::process_list::{Brief, ProcessList, micros, short_name};
 /// cannot have changed.
 pub(super) struct ProcessReader {
     list: ProcessList,
-    /// Each Process's GPU time, to measure GPU use since the previous Sample.
+    /// Whether every Sample lists the Processes anew ([`ProcessReader::watch`]).
+    watched: bool,
+    /// Each Process's GPU time, to measure GPU use since its previous read.
     gpu_times: GpuTimeReader,
     clock: CpuClock,
     /// What the newest Sample learned about each Process, by PID. Each Sample
@@ -169,7 +173,7 @@ impl Known {
             download_bytes_per_second: Value::default(),
             upload_bytes_per_second: Value::default(),
             idle_read_at: None,
-            gpu_idle: false,
+            gpu_read_less_often: false,
         }
     }
 
@@ -195,7 +199,7 @@ impl Known {
     fn resting(&self, now: Instant) -> bool {
         self.usage
             .as_ref()
-            .is_ok_and(|used| used.read_less_often(now) && !used.due(now))
+            .is_ok_and(|used| used.read_less_often() && !used.due(now))
     }
 }
 
@@ -228,18 +232,19 @@ impl Used {
         }
     }
 
-    /// Whether the Process is idle at `now`: its CPU time has not grown for
-    /// [`IDLE_READ_INTERVAL`].
-    fn idle(&self, now: Instant) -> bool {
-        now.duration_since(self.grew_at) >= IDLE_READ_INTERVAL
+    /// Whether the Process is idle: this read found that its CPU time had not
+    /// grown for [`IDLE_AFTER`]. Time that passed since this read does not
+    /// count, because the Process may have worked in it.
+    fn idle(&self) -> bool {
+        self.read_at.duration_since(self.grew_at) >= IDLE_AFTER
     }
 
-    /// Whether the Process is read only once in [`IDLE_READ_INTERVAL`] at
-    /// `now`: it is idle, and this read has all a Sample keeps from it. The
+    /// Whether the Process is read only once in [`IDLE_READ_INTERVAL`]: it
+    /// is idle, and this read has all a Sample keeps from it. The
     /// Helper's reads have no resource usage: it reads its Processes on
     /// every Sample.
-    fn read_less_often(&self, now: Instant) -> bool {
-        self.rusage.is_some() && self.idle(now)
+    fn read_less_often(&self) -> bool {
+        self.rusage.is_some() && self.idle()
     }
 
     /// What the Process uses at `now` while this read still stands: its CPU
@@ -261,7 +266,7 @@ impl Used {
     /// Whether to read the Process at `now`: on every Sample while it is
     /// busy, and once in [`IDLE_READ_INTERVAL`] while it is idle.
     fn due(&self, now: Instant) -> bool {
-        !self.idle(now) || now.duration_since(self.read_at) >= IDLE_READ_INTERVAL
+        !self.idle() || now.duration_since(self.read_at) >= IDLE_READ_INTERVAL
     }
 }
 
@@ -332,6 +337,7 @@ impl ProcessReader {
     pub(super) fn new() -> Self {
         Self {
             list: ProcessList::new(),
+            watched: false,
             gpu_times: GpuTimeReader::new(),
             clock: CpuClock {
                 nanos_per_tick: nanos_per_tick(),
@@ -350,13 +356,13 @@ impl ProcessReader {
     /// Every running Process, or why macOS gave no list, for the Sample at
     /// `timestamp`.
     pub(super) fn read(&mut self, timestamp: Timestamp) -> Value<Vec<Process>> {
-        if let Err(reason) = self.list.read() {
+        if let Err(reason) = self.list.read(self.watched) {
             return Value::Unavailable(reason);
         }
-        let now = Instant::now();
-        let gpu_times = self.gpu_times.read();
-        let traffic = self.traffic.read();
         self.reads += 1;
+        let now = Instant::now();
+        let gpu_times = self.gpu_times.read(self.reads);
+        let traffic = self.traffic.read();
         let (spare, spare_read) = mem::take(&mut self.spare);
         let mut spare = spare.into_iter();
         let mut processes = Vec::with_capacity(self.known.len());
@@ -431,7 +437,7 @@ impl ProcessReader {
                 }
             };
             let idle_read_at = match &known.usage {
-                Ok(used) if used.read_less_often(now) => Some(used.read_in),
+                Ok(used) if used.read_less_often() => Some(used.read_in),
                 _ => None,
             };
             let (download, upload) = traffic.speeds(pid, brief.uid);
@@ -439,14 +445,14 @@ impl ProcessReader {
             row.parent_pid = Value::Available(brief.parent_pid);
             row.cpu_percent = values.cpu_percent;
             row.memory_bytes = values.memory_bytes;
-            row.gpu_percent = gpu_times.percent(pid);
+            row.gpu_percent = gpu_times.percent(pid, known.looked_up_in);
             row.disk_read_bytes_per_second = values.disk_read;
             row.disk_write_bytes_per_second = values.disk_write;
             row.threads = values.threads;
             row.download_bytes_per_second = download;
             row.upload_bytes_per_second = upload;
             row.idle_read_at = idle_read_at;
-            row.gpu_idle = gpu_times.idle(pid);
+            row.gpu_read_less_often = gpu_times.read_less_often(pid);
             processes.push(row);
         }
         if self.known.len() != processes.len() {
@@ -459,6 +465,19 @@ impl ProcessReader {
     /// Takes back the list of the read before the newest one, for its rows.
     pub(super) fn reuse(&mut self, processes: Vec<Process>) {
         self.spare = (processes, self.reads.saturating_sub(1));
+    }
+
+    /// Whether every [`ProcessReader::read`] lists the Processes and reads
+    /// their GPU use anew.
+    pub(super) fn watch(&mut self, watch: bool) {
+        self.watched = watch;
+        self.gpu_times.watch(watch);
+    }
+
+    /// Has the next reads show what a Process Action that was just sent does
+    /// ([`ProcessList::expect_changes`]).
+    pub(super) fn expect_changes(&mut self) {
+        self.list.expect_changes();
     }
 
     /// Whether [`ProcessReader::read`] reads each Process's network use.

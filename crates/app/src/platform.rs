@@ -120,7 +120,7 @@ impl MacPlatform {
         let disk = part("Disk", &mut heard, || self.disk.read());
         let sensors = part("Sensors", &mut heard, || {
             self.sensors
-                .read(cpu.power_watts.clone(), gpu.power_watts.clone())
+                .read(timestamp, cpu.power_watts.clone(), gpu.power_watts.clone())
         });
         Sample {
             timestamp,
@@ -176,6 +176,7 @@ impl Platform for MacPlatform {
         target: ActionTarget,
         action: ProcessAction,
     ) -> Result<(), ActionError> {
+        self.processes.expect_changes();
         actions::run(target, action)
     }
 
@@ -184,10 +185,12 @@ impl Platform for MacPlatform {
         target: ActionTarget,
         action: ProcessAction,
     ) -> Result<(), ActionError> {
+        self.processes.expect_changes();
         self.helper.run_action(target, action)
     }
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
+        self.processes.expect_changes();
         actions::quit_app(target)
     }
 
@@ -197,6 +200,14 @@ impl Platform for MacPlatform {
 
     fn watch_process_traffic(&mut self, watch: bool) {
         self.processes.watch_traffic(watch);
+    }
+
+    fn watch_sensors(&mut self, watch: bool) {
+        self.sensors.watch(watch);
+    }
+
+    fn watch_processes(&mut self, watch: bool) {
+        self.processes.watch(watch);
     }
 
     fn helper_sockets(&mut self) -> Value<HelperSockets> {

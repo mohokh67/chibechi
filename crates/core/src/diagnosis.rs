@@ -133,7 +133,7 @@ pub struct Finding {
     /// Why its App and Process numbers can be up to
     /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) old, when they count
     /// a Process read less often ([`Process::idle_read_at`],
-    /// [`Process::gpu_idle`]).
+    /// [`Process::gpu_read_less_often`]).
     pub idle_note: Option<String>,
     /// A chart of the metric behind it over the last 10 minutes.
     pub chart: Chart,
