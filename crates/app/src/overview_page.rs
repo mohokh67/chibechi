@@ -26,7 +26,7 @@ use crate::time_range::{TimeRangeView, moment_text};
 /// The parts of the Overview that take work to find: the summary, the tiles
 /// and the top Finding. `MainWindow` reads them again after each Sample
 /// while the Overview is on show, Live, or about once a minute for a past
-/// range, as it reads History again. Never for each frame.
+/// range, when History was read again. Never for each frame.
 #[derive(Default)]
 pub struct Overview {
     summary: String,
@@ -51,21 +51,21 @@ enum TopFinding {
 }
 
 impl Overview {
-    pub fn read(monitor: &Monitor<impl Platform>, range: TimeRange) -> Self {
-        if range == TimeRange::Live {
-            return Self {
+    /// The newest Sample's while `time` shows Live, else what was read from
+    /// History.
+    pub fn read(monitor: &Monitor<impl Platform>, time: &TimeRangeView) -> Self {
+        match time.overview() {
+            None => Self {
                 summary: monitor.summary(),
                 tiles: Tile::ALL.map(|tile| monitor.tile(tile)).into(),
                 finding: Some(TopFinding::Live(monitor.diagnosis().into_iter().next())),
-            };
-        }
-        match monitor.saved_overview(range) {
-            Ok(saved) => Self {
-                summary: saved.summary,
-                tiles: saved.tiles,
-                finding: Some(TopFinding::Saved(range, saved.finding)),
             },
-            Err(error) => Self {
+            Some(Ok(saved)) => Self {
+                summary: saved.summary.clone(),
+                tiles: saved.tiles.clone(),
+                finding: Some(TopFinding::Saved(time.range(), saved.finding.clone())),
+            },
+            Some(Err(error)) => Self {
                 summary: error.to_string(),
                 ..Self::default()
             },
@@ -78,7 +78,7 @@ impl Overview {
 pub fn render(
     overview: &Overview,
     monitor: &Monitor<impl Platform>,
-    time: &mut TimeRangeView,
+    time: &TimeRangeView,
     open: &OpenPage,
     cx: &App,
 ) -> impl IntoElement {

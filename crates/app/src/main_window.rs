@@ -333,7 +333,7 @@ impl MainWindow {
         let toolbar = {
             let content = ToolbarContent {
                 title: page.name(),
-                range: time.range(),
+                range: time.picked(),
                 live_only: page.live_only(),
             };
             let this = cx.weak_entity();
@@ -393,7 +393,7 @@ impl MainWindow {
             } else {
                 self.page.name()
             },
-            range: self.time.range(),
+            range: self.time.picked(),
             // Process Detail shows only what is happening now.
             live_only: detail_open || self.page.live_only(),
         };
@@ -465,9 +465,9 @@ impl MainWindow {
         }
     }
 
-    /// Shows the newest Sample. A range from History is read again only about
-    /// once a minute. gpui draws the window for each Sample even then,
-    /// because `render` reads the sampler.
+    /// Shows the newest Sample. A page that shows a range from History stays
+    /// as it is until that is read again, about once a minute. gpui draws the
+    /// window for each Sample even then, because `render` reads the sampler.
     fn show_newest(&mut self, cx: &mut Context<Self>) {
         // Process Detail covers the page while it is open, so only it reads.
         if self.detail_open(cx) {
@@ -475,10 +475,8 @@ impl MainWindow {
             cx.notify();
             return;
         }
-        // Ask the range first: a page that redraws anyway still needs it to
-        // read History again once a minute.
-        let range_changed = self.time.needs_redraw();
-        if range_changed || self.page.live_only() {
+        self.read_history(cx);
+        if self.time.range() == TimeRange::Live || self.page.live_only() {
             self.show_page(cx);
             cx.notify();
         } else {
@@ -509,6 +507,7 @@ impl MainWindow {
         self.process_detail
             .update(cx, |detail, cx| detail.close(cx));
         self.update_reads(cx);
+        self.read_history(cx);
         // Fill the page now, as after a Sample.
         self.show_page(cx);
         cx.notify();
@@ -516,6 +515,7 @@ impl MainWindow {
 
     fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
         self.time.set_range(range);
+        self.read_history(cx);
         if !self.detail_open(cx) {
             self.show_page(cx);
         }
@@ -524,7 +524,36 @@ impl MainWindow {
 
     fn pick_moment(&mut self, moment: Timestamp, cx: &mut Context<Self>) {
         self.time.pick(moment);
+        self.read_history(cx);
         cx.notify();
+    }
+
+    /// Reads what the picked range and moment need from History, if anything,
+    /// in the background and with the Monitor free. The page shows it when the
+    /// read ends, unless the user picked something else by then. A page that
+    /// shows only live data waits for the next one that does not.
+    fn read_history(&mut self, cx: &mut Context<Self>) {
+        if self.page.live_only() {
+            return;
+        }
+        let executor = cx.background_executor().clone();
+        let Some(question) = self.time.question(executor.now()) else {
+            return;
+        };
+        let monitor = sampler::monitor(cx);
+        let answer = executor.spawn(async move { question.read(&monitor) });
+        let task = cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            this.update(cx, |this, cx| {
+                this.time.show(answer);
+                if !this.detail_open(cx) {
+                    this.show_page(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        });
+        self.time.wait_for(question, task);
     }
 
     /// Fills the page on show, for the pages that keep their own copy of
@@ -532,7 +561,7 @@ impl MainWindow {
     fn show_page(&mut self, cx: &mut Context<Self>) {
         match self.page {
             Page::Overview => {
-                self.overview = Overview::read(&sampler::monitor(cx).lock(), self.time.range());
+                self.overview = Overview::read(&sampler::monitor(cx).lock(), &self.time);
             }
             Page::Diagnosis => self.show_diagnosis(cx),
             Page::Ports => self.show_ports(cx),
@@ -596,7 +625,7 @@ impl MainWindow {
             self.processes_page
                 .update(cx, |page, cx| page.show(monitor.processes(), mode, cx));
         } else {
-            let saved = self.time.saved_processes(&monitor);
+            let saved = self.time.saved_processes();
             self.processes_page
                 .update(cx, |page, cx| page.show_saved(saved, mode, cx));
         }
@@ -687,13 +716,13 @@ impl Render for MainWindow {
                 Page::Overview => overview_page::render(
                     &self.overview,
                     &sampler::monitor(cx).lock(),
-                    &mut self.time,
+                    &self.time,
                     &self.open_page,
                     cx,
                 )
                 .into_any_element(),
                 Page::Diagnosis => self.diagnosis_page.clone().into_any_element(),
-                Page::Cpu => cpu_page::render(&sampler::monitor(cx).lock(), &mut self.time, cx)
+                Page::Cpu => cpu_page::render(&sampler::monitor(cx).lock(), &self.time, cx)
                     .into_any_element(),
                 Page::Memory => memory_page::render(&sampler::monitor(cx).lock(), interval, cx)
                     .into_any_element(),
@@ -770,14 +799,23 @@ impl Render for MainWindow {
 
 #[cfg(test)]
 mod tests {
-    use chibechi_core::{CLOSED_INTERVAL, Unavailable, UpdateRate};
+    use std::cell::RefCell;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+    use chibechi_core::{CLOSED_INTERVAL, Unavailable, UpdateRate, read_sample_file};
     use gpui::{Entity, TestAppContext, WindowHandle, WindowVisibility};
 
     use super::*;
+    use crate::sampler::HistoryFolder;
 
     /// Starts what the main window needs. It samples this Mac, as the app
     /// does, and saves nothing and asks nobody.
     fn start(cx: &mut TestAppContext) {
+        start_with(sampler::init_unsaved, cx);
+    }
+
+    /// The same, with what starts the sampler.
+    fn start_with(start_sampler: impl FnOnce(&mut App), cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_component::init(cx);
             settings::init_unsaved(cx);
@@ -786,7 +824,7 @@ mod tests {
                 settings.onboarding_seen = true;
             });
             version_check::init_off(cx);
-            sampler::init_unsaved(cx);
+            start_sampler(cx);
         });
     }
 
@@ -886,6 +924,138 @@ mod tests {
             samples_each_second(11, &count, cx),
             [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
         );
+    }
+
+    /// What the window shows of a past range: the range, and the minute of
+    /// the moment whose Processes it shows, or why it shows none.
+    fn past(this: &MainWindow) -> (TimeRange, String) {
+        let minute = match this.time.saved_processes() {
+            Ok((minute, _)) => minute,
+            Err(why) => why,
+        };
+        (this.time.range(), minute)
+    }
+
+    #[gpui::test]
+    fn a_read_of_history_that_ends_after_another_pick_never_shows(cx: &mut TestAppContext) {
+        let folder = HistoryFolder::new("late-read");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        let samples: Vec<String> = [2, 1]
+            .map(|hours| now - Duration::from_secs(hours * 60 * 60))
+            .map(|time| format!("{{\"timestamp\":{}}}", time.as_millis()))
+            .into();
+        let samples = read_sample_file(samples.join("\n").as_bytes()).unwrap();
+        let moments = [0, 1].map(|index| samples[index].timestamp);
+        let mut history = folder.open();
+        for sample in &samples {
+            history.record(sample, || None).unwrap();
+        }
+        start_with(|cx| sampler::init_with_history(history, cx), cx);
+        show(Page::Cpu, cx);
+        let (_, window) = cx.update(|cx| windows::find::<MainWindow>(cx).unwrap());
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let _observed = cx.update(|cx| {
+            let seen = seen.clone();
+            cx.observe(&window, move |window, cx| {
+                seen.borrow_mut().push(past(window.read(cx)));
+            })
+        });
+
+        type Pick = fn(&mut MainWindow, [Timestamp; 2], &mut Context<MainWindow>);
+        // What is on show first, the pick whose read comes late, and the pick
+        // after it.
+        let cases: [(Pick, Pick, Pick); 5] = [
+            (
+                |this, _, cx| this.set_range(TimeRange::Live, cx),
+                |this, _, cx| this.set_range(TimeRange::TwentyFourHours, cx),
+                |this, _, cx| this.set_range(TimeRange::ThirtyDays, cx),
+            ),
+            (
+                |this, _, cx| this.set_range(TimeRange::Live, cx),
+                |this, _, cx| this.set_range(TimeRange::TwentyFourHours, cx),
+                |this, _, cx| this.set_range(TimeRange::Live, cx),
+            ),
+            (
+                |this, _, cx| this.set_range(TimeRange::OneHour, cx),
+                |this, _, cx| this.set_range(TimeRange::TwentyFourHours, cx),
+                |this, _, cx| this.set_range(TimeRange::OneHour, cx),
+            ),
+            (
+                |this, _, cx| this.set_range(TimeRange::TwentyFourHours, cx),
+                |this, moments, cx| this.pick_moment(moments[0], cx),
+                |this, moments, cx| this.pick_moment(moments[1], cx),
+            ),
+            (
+                |this, _, cx| this.set_range(TimeRange::TwentyFourHours, cx),
+                |this, moments, cx| this.pick_moment(moments[0], cx),
+                |this, _, cx| this.set_range(TimeRange::ThirtyDays, cx),
+            ),
+        ];
+        for (case, (first, late, then)) in cases.into_iter().enumerate() {
+            let pick = |pick: Pick, cx: &mut TestAppContext| {
+                window.update(cx, |this, cx| pick(this, moments, cx));
+            };
+            let on_show = |cx: &mut TestAppContext| window.update(cx, |this, _| past(this));
+            // What the last pick shows with no other pick before it.
+            pick(first, cx);
+            cx.run_until_parked();
+            pick(then, cx);
+            cx.run_until_parked();
+            let expected = on_show(cx);
+
+            // How far the late read gets before the next pick.
+            for steps in 0..8 {
+                pick(|this, _, cx| this.set_range(TimeRange::Live, cx), cx);
+                pick(first, cx);
+                cx.run_until_parked();
+                let before = on_show(cx);
+                pick(late, cx);
+                assert_eq!(on_show(cx), before, "case {case}: before the read ends");
+                for _ in 0..steps {
+                    cx.executor().tick();
+                }
+                pick(then, cx);
+                let at_pick = on_show(cx);
+                seen.borrow_mut().clear();
+                cx.run_until_parked();
+
+                assert_eq!(on_show(cx), expected, "case {case}, {steps} steps");
+                for shown in seen.borrow().iter() {
+                    assert!(
+                        [&at_pick, &expected].contains(&shown),
+                        "case {case}, {steps} steps: {shown:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn a_range_that_is_read_shows_on_every_page_that_has_past_ranges(cx: &mut TestAppContext) {
+        let folder = HistoryFolder::new("read-on-pages");
+        let history = folder.open();
+        start_with(|cx| sampler::init_with_history(history, cx), cx);
+        show(Page::Overview, cx);
+        let (_, window) = cx.update(|cx| windows::find::<MainWindow>(cx).unwrap());
+        let range = TimeRange::TwentyFourHours;
+
+        // The user goes to another page before the read ends.
+        window.update(cx, |this, cx| {
+            this.set_range(range, cx);
+            this.open_page(Page::Ports, cx);
+        });
+        for page in [Page::Overview, Page::Cpu, Page::Processes] {
+            show(page, cx);
+            window.update(cx, |this, _| assert_eq!(this.time.range(), range));
+        }
+        // Until then the toolbar alone shows the pick.
+        window.update(cx, |this, cx| {
+            this.set_range(TimeRange::OneHour, cx);
+            assert_eq!(
+                (this.time.picked(), this.time.range()),
+                (TimeRange::OneHour, range)
+            );
+        });
     }
 
     #[gpui::test]

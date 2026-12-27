@@ -2,15 +2,15 @@
 //! summary of what the Mac is doing in plain sentences, such as "Google
 //! Chrome uses the most CPU. The disk is idle." Live, both come from the
 //! newest Sample; for a past range, from the averages History saved
-//! ([`Monitor::saved_overview`]). The summary's rules are here, so tests can
+//! ([`HistoryReader::overview`]). The summary's rules are here, so tests can
 //! check them.
 
 use crate::app::{app_bundles, app_bundles_of};
 use crate::diagnosis::{User, rank, users};
 use crate::history::SavedMetric;
 use crate::{
-    IDLE_READ_INTERVAL, Level, Metric, Monitor, Platform, Process, QueryError, Resource,
-    SavedFinding, TimeRange, Unavailable, Unit, Value,
+    HistoryError, HistoryReader, IDLE_READ_INTERVAL, Level, Metric, Monitor, Platform, Process,
+    QueryError, Resource, SavedFinding, TimeRange, Unavailable, Unit, Value,
 };
 
 /// Under this total CPU load, in percent, the CPU is idle.
@@ -157,28 +157,36 @@ impl<P: Platform> Monitor<P> {
         )
     }
 
-    /// The Overview of a past `range`, from History: each tile's values
-    /// averaged over the range, the summary of those averages, and the
-    /// Finding that slowed the Mac the most in it. That summary names no App
-    /// or Process: History keeps only each minute's top Processes, and adding
-    /// them up over 30 days would read too much on each refresh.
+    /// The Overview of a past `range`, from History
+    /// ([`HistoryReader::overview`]). It takes as long as
+    /// [`Monitor::total_cpu`] says.
     pub fn saved_overview(&self, range: TimeRange) -> Result<SavedOverview, QueryError> {
-        let history = self.history().ok_or(QueryError::NoHistory)?;
-        // "Now" is the newest Sample's time, never the clock.
-        let Some(now) = self.newest().map(|sample| sample.timestamp) else {
+        Ok(self.history_reader()?.overview(range)?)
+    }
+}
+
+impl HistoryReader {
+    /// The Overview of a past `range`: each tile's values averaged over the
+    /// range, the summary of those averages, and the Finding that slowed the
+    /// Mac the most in it. That summary names no App or Process: History
+    /// keeps only each minute's top Processes, and adding them up over 30
+    /// days would read too much on each refresh.
+    pub fn overview(&self, range: TimeRange) -> Result<SavedOverview, HistoryError> {
+        let Some(now) = self.newest else {
+            let nothing = |_| Value::Unavailable(Unavailable::NeedsEarlierSample);
             return Ok(SavedOverview {
                 summary: String::from(NO_SAMPLE_YET),
-                tiles: Tile::ALL.map(|tile| self.tile(tile)).into(),
+                tiles: Tile::ALL.map(|tile| tile.values(nothing)).into(),
                 finding: None,
             });
         };
         let span = range.span();
-        let averages = history.averages(now, span)?;
+        let averages = self.averages(now, span)?;
         let value = |metric| averages.get(metric).clone();
         Ok(SavedOverview {
             summary: summarize(value, Period::Past(range)),
             tiles: Tile::ALL.map(|tile| tile.values(value)).into(),
-            finding: history.top_finding(now, span)?,
+            finding: self.top_finding(now, span)?,
         })
     }
 }

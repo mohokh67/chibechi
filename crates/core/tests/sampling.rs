@@ -143,7 +143,9 @@ fn a_query_during_a_read_sees_the_whole_sample_before() {
         if started == 2 {
             assert_eq!(seen(monitor), (vec![1.0], "cargo-1".into()));
             // Also from History, which is free too.
-            assert!(monitor.lock().total_cpu(TimeRange::OneHour).is_ok());
+            let history = monitor.history_reader().unwrap();
+            let points = history.range_total_cpu(TimeRange::OneHour).unwrap();
+            assert_eq!(points.last().unwrap().value, Value::Available(1.0));
         }
     });
     monitor.take_sample();

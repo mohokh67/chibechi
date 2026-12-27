@@ -24,7 +24,7 @@
 
 ## App tests
 
-- A test of the main window (`main_window.rs`) starts with `settings::init_unsaved`, `version_check::init_off` and `sampler::init_unsaved`, which save nothing and make no network request. The sampler then takes real Samples of this Mac: `advance_clock` by the update rate (5 s with the main window closed) and `run_until_parked` give the next one. Count them with an entity that calls `sampler::observe`. `simulate_window_visibility_change` stands in for a minimized or hidden window.
+- A test of the main window (`main_window.rs`) starts with `settings::init_unsaved`, `version_check::init_off` and `sampler::init_unsaved`, which save nothing and make no network request. The sampler then takes real Samples of this Mac: `advance_clock` by the update rate (5 s with the main window closed) and `run_until_parked` give the next one. Count them with an entity that calls `sampler::observe`. `simulate_window_visibility_change` stands in for a minimized or hidden window. For past ranges, start the sampler with `sampler::init_with_history` and a file in a `HistoryFolder`. `cx.executor().tick()` runs one step of what is waiting, so a test can stop a background read halfway and pick something else, with no real waiting.
 
 ## Helper tests
 
