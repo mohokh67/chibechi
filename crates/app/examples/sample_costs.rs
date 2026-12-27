@@ -18,37 +18,40 @@ use std::fs;
 use std::iter::Sum;
 use std::mem;
 use std::ops::Sub;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chibechi::platform::MacPlatform;
+use chibechi::platform::{MacPlatform, MacReader};
 use chibechi_core::{
     ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, Platform, Process,
-    ProcessAction, Resource, Sample, Tile, TimeRange, UpdateRate, top_processes,
+    ProcessAction, Resource, Sample, SampleReader, Tile, TimeRange, UpdateRate, top_processes,
 };
 
 const USAGE: &str = "usage: sample_costs [count] [traffic]";
 
-/// The real Platform, keeping what each part of the newest Sample cost.
+/// What each part of a Sample cost.
+type Parts = Vec<(&'static str, Work)>;
+
+/// The real Platform, whose reader sends what each part of a Sample cost.
 struct MeasuredPlatform {
     platform: MacPlatform,
-    newest: Vec<(&'static str, Work)>,
+    parts: Sender<Parts>,
+}
+
+struct MeasuredReader {
+    reader: MacReader,
+    parts: Sender<Parts>,
 }
 
 impl Platform for MeasuredPlatform {
-    fn sample(&mut self) -> Sample {
-        self.newest.clear();
-        let newest = &mut self.newest;
-        let mut before = Work::so_far();
-        self.platform.sample_in_parts(&mut |part| {
-            let after = Work::so_far();
-            newest.push((part, after - before));
-            before = after;
-        })
-    }
+    type Reader = MeasuredReader;
 
-    fn reuse_processes(&mut self, processes: Vec<Process>) {
-        self.platform.reuse_processes(processes);
+    fn reader(&mut self) -> MeasuredReader {
+        MeasuredReader {
+            reader: self.platform.reader(),
+            parts: self.parts.clone(),
+        }
     }
 
     fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
@@ -74,17 +77,35 @@ impl Platform for MeasuredPlatform {
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
         self.platform.quit_app(target)
     }
+}
+
+impl SampleReader for MeasuredReader {
+    fn sample(&mut self) -> Sample {
+        let mut parts = Parts::new();
+        let mut before = Work::so_far();
+        let sample = self.reader.sample_in_parts(&mut |part| {
+            let after = Work::so_far();
+            parts.push((part, after - before));
+            before = after;
+        });
+        self.parts.send(parts).expect("main hears of every Sample");
+        sample
+    }
+
+    fn reuse_processes(&mut self, processes: Vec<Process>) {
+        self.reader.reuse_processes(processes);
+    }
 
     fn watch_process_traffic(&mut self, watch: bool) {
-        self.platform.watch_process_traffic(watch);
+        self.reader.watch_process_traffic(watch);
     }
 
     fn watch_sensors(&mut self, watch: bool) {
-        self.platform.watch_sensors(watch);
+        self.reader.watch_sensors(watch);
     }
 
     fn watch_processes(&mut self, watch: bool) {
-        self.platform.watch_processes(watch);
+        self.reader.watch_processes(watch);
     }
 
     fn request_location_permission(&mut self) {
@@ -120,15 +141,17 @@ fn main() {
     let folder = std::env::temp_dir().join(format!("chibechi-sample-costs-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let history = History::open(&folder.join("history.sqlite"), HISTORY_SIZE_CAP).unwrap();
+    let (parts, new_parts) = mpsc::channel();
     let platform = MeasuredPlatform {
         platform: MacPlatform::new(),
-        newest: Vec::new(),
+        parts,
     };
     let mut monitor = Monitor::with_history(platform, history);
     monitor.watch_process_traffic(traffic);
     // The first Sample looks up every Process's program, so it costs more
     // than the rest and is not counted.
     monitor.take_sample();
+    new_parts.recv().unwrap();
 
     let mut costs = Costs::default();
     let before = Work::so_far();
@@ -138,8 +161,8 @@ fn main() {
         let sample_before = Work::so_far();
         monitor.take_sample();
         let sampled = Work::so_far();
-        let parts = &monitor.platform().newest;
-        for &(part, work) in parts {
+        let parts = new_parts.recv().unwrap();
+        for &(part, work) in &parts {
             costs.add(part, work);
         }
         let platform_work: Work = parts.iter().map(|(_, work)| *work).sum();

@@ -24,6 +24,7 @@ mod process_detail;
 mod process_view;
 mod protected_traffic;
 mod sample;
+mod sampling;
 mod sensor;
 mod settings;
 mod system_settings;
@@ -59,7 +60,7 @@ pub use network::{
     InterfaceKind, InterfaceTraffic, Network, NetworkInterface, NetworkSpeed, NetworkTotal,
 };
 pub use overview::{SavedOverview, Tile, TileValue};
-pub use platform::{FakePlatform, Platform};
+pub use platform::{FakePlatform, FakeReader, Platform, SampleReader};
 pub use ports::{
     Connection, Exposure, HelperSockets, HiddenPorts, ListeningPort, Owner, PortList, PortRows,
     Ports, Protocol, Socket, SocketId, TcpState, port_list,
@@ -76,6 +77,7 @@ pub use protected_traffic::{HelperTraffic, SocketTraffic};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };
+pub use sampling::SharedMonitor;
 pub use sensor::{Battery, BatteryDetail, Sensor, Sensors};
 pub use settings::{Appearance, Settings, UpdateRate, read_settings_file, write_settings_file};
 pub use system_settings::SettingsPane;

@@ -26,7 +26,7 @@ use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
     ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
-    Platform, Process, ProcessAction, Sample, Timestamp, Value,
+    Platform, Process, ProcessAction, Sample, SampleReader, Timestamp, Value,
 };
 use chibechi_helper::Client;
 use mach2::mach_init::mach_host_self;
@@ -47,18 +47,9 @@ use self::protected_traffic::ProtectedTrafficReader;
 use self::sensors::SensorReader;
 use self::sockets::SocketReader;
 
-/// The Platform that reads this Mac.
+/// The Platform that reads this Mac. What it keeps here never takes part in
+/// a Sample, so it answers while [`MacReader`] reads one.
 pub struct MacPlatform {
-    host: mach_port_t,
-    cpu: CpuReader,
-    gpu: GpuReader,
-    disk: DiskReader,
-    sensors: SensorReader,
-    processes: ProcessReader,
-    memory: MemoryReader,
-    network: NetworkReader,
-    sockets: SocketReader,
-    protected_traffic: ProtectedTrafficReader,
     detail: DetailReader,
     launchd_definitions: DefinitionReads,
     host_names: HostNames,
@@ -70,17 +61,6 @@ pub struct MacPlatform {
 impl MacPlatform {
     pub fn new() -> Self {
         Self {
-            // SAFETY: no preconditions. The send right is released in `drop`.
-            host: unsafe { mach_host_self() },
-            cpu: CpuReader::new(),
-            gpu: GpuReader::new(),
-            disk: DiskReader::new(),
-            sensors: SensorReader::new(),
-            processes: ProcessReader::new(),
-            memory: MemoryReader::new(),
-            network: NetworkReader::new(),
-            sockets: SocketReader::new(),
-            protected_traffic: ProtectedTrafficReader::new(),
             detail: DetailReader::new(),
             launchd_definitions: DefinitionReads::default(),
             host_names: HostNames::new(),
@@ -95,7 +75,21 @@ impl Default for MacPlatform {
     }
 }
 
-impl Drop for MacPlatform {
+/// Takes the Samples of this Mac.
+pub struct MacReader {
+    host: mach_port_t,
+    cpu: CpuReader,
+    gpu: GpuReader,
+    disk: DiskReader,
+    sensors: SensorReader,
+    processes: ProcessReader,
+    memory: MemoryReader,
+    network: NetworkReader,
+    sockets: SocketReader,
+    protected_traffic: ProtectedTrafficReader,
+}
+
+impl Drop for MacReader {
     fn drop(&mut self) {
         // SAFETY: `host` is the send right taken in `new`, released once here.
         unsafe { mach_port_deallocate(mach_task_self(), self.host) };
@@ -105,8 +99,24 @@ impl Drop for MacPlatform {
 /// Hears of each part of a Sample as soon as it is read.
 type Heard<'a> = Option<&'a mut dyn FnMut(&'static str)>;
 
-impl MacPlatform {
-    /// Takes a Sample like [`Platform::sample`], and calls `part_read` with
+impl MacReader {
+    fn new() -> Self {
+        Self {
+            // SAFETY: no preconditions. The send right is released in `drop`.
+            host: unsafe { mach_host_self() },
+            cpu: CpuReader::new(),
+            gpu: GpuReader::new(),
+            disk: DiskReader::new(),
+            sensors: SensorReader::new(),
+            processes: ProcessReader::new(),
+            memory: MemoryReader::new(),
+            network: NetworkReader::new(),
+            sockets: SocketReader::new(),
+            protected_traffic: ProtectedTrafficReader::new(),
+        }
+    }
+
+    /// Takes a Sample like [`SampleReader::sample`], and calls `part_read` with
     /// the name of each part right after reading it. For measuring what each
     /// part costs (`examples/sample_costs.rs`).
     pub fn sample_in_parts(&mut self, part_read: &mut dyn FnMut(&'static str)) -> Sample {
@@ -159,12 +169,10 @@ pub fn thread_cpu_time() -> Duration {
 }
 
 impl Platform for MacPlatform {
-    fn sample(&mut self) -> Sample {
-        self.read(None)
-    }
+    type Reader = MacReader;
 
-    fn reuse_processes(&mut self, processes: Vec<Process>) {
-        self.processes.reuse(processes);
+    fn reader(&mut self) -> MacReader {
+        MacReader::new()
     }
 
     fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
@@ -176,7 +184,6 @@ impl Platform for MacPlatform {
         target: ActionTarget,
         action: ProcessAction,
     ) -> Result<(), ActionError> {
-        self.processes.expect_changes();
         actions::run(target, action)
     }
 
@@ -185,13 +192,41 @@ impl Platform for MacPlatform {
         target: ActionTarget,
         action: ProcessAction,
     ) -> Result<(), ActionError> {
-        self.processes.expect_changes();
         self.helper.run_action(target, action)
     }
 
     fn quit_app(&mut self, target: ActionTarget) -> Result<(), ActionError> {
-        self.processes.expect_changes();
         actions::quit_app(target)
+    }
+
+    fn read_launchd_definitions(&mut self) {
+        self.launchd_definitions.start();
+    }
+
+    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
+        self.launchd_definitions.take_finished()
+    }
+
+    fn look_up_host_names(&mut self, on: bool) {
+        self.host_names.look_up(on);
+    }
+
+    fn host_name(&mut self, address: IpAddr) -> Option<String> {
+        self.host_names.name(address)
+    }
+}
+
+impl SampleReader for MacReader {
+    fn sample(&mut self) -> Sample {
+        self.read(None)
+    }
+
+    fn reuse_processes(&mut self, processes: Vec<Process>) {
+        self.processes.reuse(processes);
+    }
+
+    fn expect_changes(&mut self) {
+        self.processes.expect_changes();
     }
 
     fn watch_wifi(&mut self, watch: bool) {
@@ -210,35 +245,19 @@ impl Platform for MacPlatform {
         self.processes.watch(watch);
     }
 
-    fn helper_sockets(&mut self) -> Value<HelperSockets> {
-        self.sockets.read_through_helper()
-    }
-
-    fn helper_traffic(&mut self) -> Value<HelperTraffic> {
-        self.protected_traffic.read()
-    }
-
-    fn read_launchd_definitions(&mut self) {
-        self.launchd_definitions.start();
-    }
-
-    fn new_launchd_definitions(&mut self) -> Option<LaunchdDefinitions> {
-        self.launchd_definitions.take_finished()
-    }
-
-    fn look_up_host_names(&mut self, on: bool) {
-        self.host_names.look_up(on);
-    }
-
-    fn host_name(&mut self, address: IpAddr) -> Option<String> {
-        self.host_names.name(address)
+    fn watch_sockets(&mut self, watch: bool) {
+        self.sockets.watch(watch);
     }
 
     fn request_location_permission(&mut self) {
         self.network.request_location_permission();
     }
 
-    fn watch_sockets(&mut self, watch: bool) {
-        self.sockets.watch(watch);
+    fn helper_sockets(&mut self) -> Value<HelperSockets> {
+        self.sockets.read_through_helper()
+    }
+
+    fn helper_traffic(&mut self) -> Value<HelperTraffic> {
+        self.protected_traffic.read()
     }
 }

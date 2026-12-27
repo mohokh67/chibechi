@@ -3,6 +3,7 @@
 //! from the Sample timestamps.
 
 use std::fs;
+use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -152,12 +153,12 @@ fn record(history: History, samples: Vec<Sample>) -> Monitor<FakePlatform> {
     monitor
 }
 
-fn history(monitor: &Monitor<FakePlatform>) -> &History {
+fn history(monitor: &Monitor<FakePlatform>) -> impl Deref<Target = History> {
     monitor.history().unwrap()
 }
 
 /// Total CPU over all the time the tests use.
-fn all_total_cpu(history: &History) -> Vec<Point> {
+fn all_total_cpu(history: impl Deref<Target = History>) -> Vec<Point> {
     history.total_cpu(at(0), at(40 * DAY)).unwrap()
 }
 
@@ -243,7 +244,7 @@ fn every_sample_is_kept_for_24_hours_then_only_its_1_minute_average() {
 #[test]
 fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
     let folder = TempFolder::new("quit");
-    let mut monitor = record(
+    let monitor = record(
         folder.open(HISTORY_SIZE_CAP),
         vec![
             sample(0, cpu(10.0), vec![own_process(100, 40.0, 1e9)]),
@@ -252,7 +253,7 @@ fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
     );
     // Quit before the minute ends.
     monitor
-        .history_mut()
+        .history()
         .unwrap()
         .save_minute_in_progress()
         .unwrap();
@@ -270,7 +271,7 @@ fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
     let history = history(&monitor);
 
     assert_eq!(
-        all_total_cpu(history),
+        all_total_cpu(&*history),
         vec![
             point(0, cpu(20.0)),
             point(later, cpu(5.0)),
@@ -355,7 +356,7 @@ fn one_minute_averages_are_deleted_after_30_days() {
     let history = history(&monitor);
 
     assert_eq!(
-        all_total_cpu(history),
+        all_total_cpu(&*history),
         vec![point(29 * DAY, cpu(30.0)), point(later, cpu(40.0))]
     );
     assert_eq!(history.processes_at(at(0)).unwrap(), vec![]);
