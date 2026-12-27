@@ -131,6 +131,7 @@ fn monitor_with(processes: Vec<Process>, sockets: Vec<Socket>) -> Monitor<FakePl
         processes,
         Value::Available(sockets),
     )]));
+    monitor.watch_ports(true);
     monitor.take_sample();
     monitor
 }
@@ -459,6 +460,7 @@ fn ports_are_unavailable_until_the_first_sample_and_show_why_macos_gave_no_list(
         vec![node()],
         Value::Unavailable(Unavailable::MacOsError("connect: Permission denied".into())),
     )]));
+    monitor.watch_ports(true);
     assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
     monitor.take_sample();
     assert_eq!(
@@ -481,6 +483,7 @@ fn ports_show_only_the_newest_sample() {
             Value::Available(vec![listening(2, LISTEN, "0.0.0.0:4000", 700)]),
         ),
     ]));
+    monitor.watch_ports(true);
     monitor.take_sample();
     monitor.take_sample();
     let ports = monitor.ports().unwrap();

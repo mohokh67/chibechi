@@ -5,7 +5,7 @@ use std::net::IpAddr;
 
 use crate::{
     ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
-    Process, ProcessAction, Sample, Unavailable, Value,
+    Process, ProcessAction, Sample, Unavailable, Value, Watches,
 };
 
 /// The only way the core reaches macOS. It takes Samples (and reads the
@@ -156,13 +156,11 @@ pub struct FakePlatform {
     ran: Vec<(ActionTarget, ProcessAction)>,
     ran_through_helper: Vec<(ActionTarget, ProcessAction)>,
     quit_apps: Vec<ActionTarget>,
-    /// Whether replayed Samples keep their Wi-Fi details: only while they
-    /// are watched, as the real Platform reads them only then.
-    watching_wifi: bool,
-    /// Whether replayed Processes keep their download and upload speeds:
-    /// only while they are watched, as the real Platform reads them only
-    /// then.
-    watching_traffic: bool,
+    /// What the Monitor asked this Platform to read. Replayed Samples keep
+    /// their Wi-Fi details, their sockets and their Processes' download and
+    /// upload speeds only while they are watched, as the real Platform reads
+    /// them only then.
+    watching: Watches,
     location_requests: usize,
     /// The Process Detail fields to give for each Process. Sample files
     /// never hold them, because the environment can hold passwords and keys.
@@ -196,8 +194,7 @@ impl FakePlatform {
             ran: Vec::new(),
             ran_through_helper: Vec::new(),
             quit_apps: Vec::new(),
-            watching_wifi: false,
-            watching_traffic: false,
+            watching: Watches::default(),
             location_requests: 0,
             details: Vec::new(),
             detail_reads: Vec::new(),
@@ -315,6 +312,14 @@ impl FakePlatform {
         &self.quit_apps
     }
 
+    /// The reads the Monitor asked this Platform to make on every Sample. Those
+    /// that go to the Helper are never in it, because the Monitor asks for
+    /// each one: [`FakePlatform::helper_socket_reads`] and
+    /// [`FakePlatform::helper_traffic_reads`] count them.
+    pub fn watching(&self) -> Watches {
+        self.watching
+    }
+
     /// How many times this Platform was asked for Location permission.
     pub fn location_requests(&self) -> usize {
         self.location_requests
@@ -322,8 +327,9 @@ impl FakePlatform {
 }
 
 impl Platform for FakePlatform {
-    /// Returns the next recorded Sample, without its Wi-Fi details and its
-    /// Processes' download and upload speeds while they are not watched.
+    /// Returns the next recorded Sample, without its Wi-Fi details, its sockets
+    /// and its Processes' download and upload speeds while they are not
+    /// watched.
     ///
     /// # Panics
     ///
@@ -333,10 +339,13 @@ impl Platform for FakePlatform {
             .samples
             .next()
             .expect("the FakePlatform has replayed every recorded Sample");
-        if !self.watching_wifi {
+        if !self.watching.wifi {
             sample.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
-        if !self.watching_traffic
+        if !self.watching.ports {
+            sample.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        if !self.watching.process_traffic
             && let Value::Available(processes) = &mut sample.processes
         {
             for process in processes {
@@ -413,11 +422,23 @@ impl Platform for FakePlatform {
     }
 
     fn watch_wifi(&mut self, watch: bool) {
-        self.watching_wifi = watch;
+        self.watching.wifi = watch;
     }
 
     fn watch_process_traffic(&mut self, watch: bool) {
-        self.watching_traffic = watch;
+        self.watching.process_traffic = watch;
+    }
+
+    fn watch_sensors(&mut self, watch: bool) {
+        self.watching.sensors = watch;
+    }
+
+    fn watch_processes(&mut self, watch: bool) {
+        self.watching.processes = watch;
+    }
+
+    fn watch_sockets(&mut self, watch: bool) {
+        self.watching.ports = watch;
     }
 
     fn request_location_permission(&mut self) {
