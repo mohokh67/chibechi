@@ -23,6 +23,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::app_icon;
 use crate::keyboard;
 use crate::limited_mode;
 use crate::main_window::MainWindow;
@@ -247,6 +248,10 @@ impl Render for ProcessDetailPage {
             .detail
             .as_ref()
             .map_or(picked, |detail| &detail.process);
+        let app_bundle = self
+            .detail
+            .as_ref()
+            .and_then(|detail| detail.app_bundle.as_deref());
         // Nothing to act on once it no longer runs.
         let subject = self
             .detail
@@ -266,7 +271,7 @@ impl Render for ProcessDetailPage {
                             .tooltip("Closes Process Detail and shows the page again.")
                             .on_click(|_, window, cx| close(window, cx)),
                     )
-                    .child(section_title(title(process)).min_w_0().truncate()),
+                    .child(app_icon::named(app_bundle, section_title(title(process)))),
             )
             .child(process_actions::action_bar(
                 subject.as_ref(),
@@ -902,20 +907,23 @@ fn tree(detail: &ProcessDetail, cx: &App) -> impl IntoElement {
                 .ancestors
                 .iter()
                 .enumerate()
-                .map(|(depth, ancestor)| tree_row(ancestor, depth)),
+                .filter_map(|(depth, ancestor)| tree_row(ancestor, depth)),
         )
         .child(
             div()
                 .pl(px(INDENT * depth as f32))
                 .py_1()
                 .font_semibold()
-                .child(title(&detail.process)),
+                .child(app_icon::named(
+                    detail.app_bundle.as_deref(),
+                    title(&detail.process),
+                )),
         )
         .children(
             under
                 .into_iter()
                 .take(TREE_ROWS)
-                .map(|(depth, process)| tree_row(process, depth)),
+                .filter_map(|(depth, row)| tree_row(row, depth)),
         )
         .when(hidden > 0, |tree| {
             tree.child(
@@ -930,25 +938,30 @@ fn tree(detail: &ProcessDetail, cx: &App) -> impl IntoElement {
         })
 }
 
-/// Each Process of `rows` and the rows under it, in order, with how deep it
-/// is.
-fn flatten<'a>(rows: &'a [TableRow], depth: usize, flat: &mut Vec<(usize, &'a Process)>) {
+/// Each of `rows` and the rows under it, in order, with how deep it is.
+fn flatten<'a>(rows: &'a [TableRow], depth: usize, flat: &mut Vec<(usize, &'a TableRow)>) {
     for row in rows {
-        if let Subject::Process(process) = &row.subject {
-            flat.push((depth, process));
-        }
+        flat.push((depth, row));
         flatten(&row.children, depth + 1, flat);
     }
 }
 
 /// A Process in the tree, which opens its own detail on a click.
-fn tree_row(process: &Process, depth: usize) -> impl IntoElement {
+fn tree_row(row: &TableRow, depth: usize) -> Option<impl IntoElement> {
+    // Every row of the tree is a Process.
+    let Subject::Process(process) = &row.subject else {
+        return None;
+    };
     let open_process = process.clone();
-    Button::new(("tree", process.pid))
-        .ghost()
-        .xsmall()
-        .ml(px(INDENT * depth as f32))
-        .label(title(process))
-        .tooltip("Opens the Process Detail of this Process.")
-        .on_click(move |_, window, cx| open(&open_process, window, cx))
+    let title = title(process);
+    Some(
+        Button::new(("tree", process.pid))
+            .ghost()
+            .xsmall()
+            .ml(px(INDENT * depth as f32))
+            .accessibility_label(title.clone())
+            .child(app_icon::named(row.app_bundle.as_deref(), title))
+            .tooltip("Opens the Process Detail of this Process.")
+            .on_click(move |_, window, cx| open(&open_process, window, cx)),
+    )
 }

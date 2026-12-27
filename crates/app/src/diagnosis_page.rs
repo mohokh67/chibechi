@@ -7,7 +7,7 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionReport, Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, Level, NextStep,
-    ProcessAction, Subject, Timestamp, Unit, Value,
+    ProcessAction, Subject, Timestamp, TopUser, Unit, Value,
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -17,6 +17,7 @@ use gpui_component::{
     ActiveTheme, Disableable, Sizable, button::Button, h_flex, scroll::ScrollableElement, v_flex,
 };
 
+use crate::app_icon;
 use crate::metric_view::{level_chip, plain_words_tooltip};
 use crate::palette::level_area;
 use crate::process_actions::{self, RunAction};
@@ -155,7 +156,7 @@ fn finding_card(
             .min_w_0()
             .gap_1()
             .child(card_title(title))
-            .children(finding.top_users.iter().map(evidence_row))
+            .children(finding.top_users.iter().map(top_user_row))
     });
 
     card(("finding", index), cx)
@@ -170,6 +171,7 @@ fn finding_card(
                         .min_w_0()
                         .gap_2()
                         .child(impact(finding.level))
+                        .children(title_icon(finding))
                         .child(section_title(finding.title.clone()).min_w_0()),
                 )
                 .child(muted(slow_since(finding), cx)),
@@ -206,6 +208,24 @@ pub fn impact(level: Level) -> impl IntoElement {
         Level::Green => "Normal",
     };
     level_chip(text, level)
+}
+
+/// The icon of the App that the title of `finding` names, or whose Process it
+/// names. No blank stands in for it: titles are not in one line.
+pub fn title_icon(finding: &Finding) -> Option<AnyElement> {
+    let app_bundle = finding.app_bundle.as_deref()?;
+    Some(app_icon::icon(Some(app_bundle)).into_any_element())
+}
+
+fn top_user_row(user: &TopUser) -> impl IntoElement {
+    h_flex()
+        .justify_between()
+        .gap_4()
+        .child(app_icon::named(
+            user.app_bundle.as_deref(),
+            user.name.clone(),
+        ))
+        .child(user.value.clone())
 }
 
 fn evidence_row(evidence: &Evidence) -> impl IntoElement {

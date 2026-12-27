@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 
 use crate::app::app_bundles;
-use crate::process::Search;
-use crate::{App, Process, ProcessSort, Subject, apps, process_rows};
+use crate::process::{Search, rows_with_apps};
+use crate::{App, Process, ProcessSort, Subject, apps};
 
 /// How the Process table arranges its rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -51,15 +51,19 @@ impl ProcessView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableRow {
     pub subject: Subject,
+    /// The bundle path of the App the row is for or its Process belongs to,
+    /// or `None` when it belongs to no App.
+    pub app_bundle: Option<String>,
     /// The rows under this one, in order. An App row has its Processes; in
     /// the tree, a Process has the Processes it started.
     pub children: Vec<TableRow>,
 }
 
 impl TableRow {
-    fn leaf(process: &Process) -> Self {
+    fn leaf(process: &Process, app_bundle: Option<&str>) -> Self {
         Self {
             subject: Subject::Process(process.clone()),
+            app_bundle: app_bundle.map(str::to_owned),
             children: Vec::new(),
         }
     }
@@ -82,9 +86,9 @@ pub fn process_table(
     match view {
         ProcessView::ByApp => by_app(processes, search, sort),
         ProcessView::Tree => tree(processes, search, sort),
-        ProcessView::Flat => process_rows(processes, search, sort)
+        ProcessView::Flat => rows_with_apps(processes, search, sort)
             .into_iter()
-            .map(TableRow::leaf)
+            .map(|(process, app_bundle)| TableRow::leaf(process, app_bundle))
             .collect(),
     }
 }
@@ -101,8 +105,12 @@ fn by_app(processes: &[Process], search: &str, sort: ProcessSort) -> Vec<TableRo
             return None;
         }
         children.sort_by(|a, b| sort.cmp(a, b));
-        let children = children.into_iter().map(TableRow::leaf).collect();
+        let children = children
+            .into_iter()
+            .map(|process| TableRow::leaf(process, Some(&app.bundle_path)))
+            .collect();
         Some(TableRow {
+            app_bundle: Some(app.bundle_path.clone()),
             subject: Subject::App(app),
             children,
         })
@@ -111,7 +119,7 @@ fn by_app(processes: &[Process], search: &str, sort: ProcessSort) -> Vec<TableRo
         .iter()
         .zip(app_bundles(processes))
         .filter(|(process, bundle_path)| bundle_path.is_none() && search.matches(process, None))
-        .map(|(process, _)| TableRow::leaf(process));
+        .map(|(process, _)| TableRow::leaf(process, None));
     let mut rows: Vec<TableRow> = app_rows.chain(alone).collect();
     rows.sort_by(|a, b| sort.cmp_subjects(&a.subject, &b.subject));
     rows
@@ -119,10 +127,11 @@ fn by_app(processes: &[Process], search: &str, sort: ProcessSort) -> Vec<TableRo
 
 fn tree(processes: &[Process], search: &str, sort: ProcessSort) -> Vec<TableRow> {
     let search = Search::new(search);
+    let app_bundles = app_bundles(processes);
     let matches: Vec<bool> = processes
         .iter()
-        .zip(app_bundles(processes))
-        .map(|(process, bundle_path)| search.matches(process, bundle_path))
+        .zip(&app_bundles)
+        .map(|(process, bundle_path)| search.matches(process, *bundle_path))
         .collect();
 
     // macOS names a parent by PID, and PIDs are unique within one Sample.
@@ -147,6 +156,7 @@ fn tree(processes: &[Process], search: &str, sort: ProcessSort) -> Vec<TableRow>
 
     let mut tree = Tree {
         processes,
+        app_bundles,
         children,
         matches,
         sort,
@@ -171,6 +181,8 @@ fn tree(processes: &[Process], search: &str, sort: ProcessSort) -> Vec<TableRow>
 /// The parent/child links of one Sample, for building the tree rows.
 struct Tree<'a> {
     processes: &'a [Process],
+    /// The bundle path of the App of each Process.
+    app_bundles: Vec<Option<&'a str>>,
     /// The children of each Process, by index into `processes`.
     children: Vec<Vec<usize>>,
     /// Whether each Process matches the search.
@@ -197,8 +209,8 @@ impl Tree<'_> {
         }
         children.sort_by(|a, b| self.sort.cmp_subjects(&a.subject, &b.subject));
         Some(TableRow {
-            subject: Subject::Process(self.processes[index].clone()),
             children,
+            ..TableRow::leaf(&self.processes[index], self.app_bundles[index])
         })
     }
 }

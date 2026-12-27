@@ -1,3 +1,4 @@
+mod app_icon;
 mod assets;
 mod cpu_page;
 mod diagnosis_page;
@@ -61,6 +62,7 @@ fn main() {
         assets::load_fonts(cx);
         settings::init(cx);
         palette::init(cx);
+        app_icon::init(cx);
         version_check::init(cx);
         sampler::init(cx);
         open_at_login::init(cx);

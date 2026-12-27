@@ -1,7 +1,9 @@
 //! The top Processes by one resource, as a card that any resource page shows
 //! the same way. A click on a Process opens its Process Detail.
 
-use chibechi_core::{DataMode, Monitor, Platform, Process, Resource, Value, top_processes};
+use chibechi_core::{
+    DataMode, Monitor, Platform, Process, Resource, Value, app_bundles_of, top_processes,
+};
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
@@ -12,6 +14,7 @@ use gpui_component::{
     h_flex, v_flex,
 };
 
+use crate::app_icon;
 use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 use crate::process_detail_page;
@@ -128,30 +131,27 @@ fn ranked(
         });
     v_flex()
         .gap_1()
-        .children(
-            top.processes
-                .into_iter()
-                .enumerate()
-                .map(|(index, process)| {
-                    let open_process = process.clone();
-                    Button::new(("top-process", process.pid))
-                        .ghost()
-                        .small()
-                        .w_full()
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .justify_between()
-                                .gap_4()
-                                .child(div().min_w_0().truncate().child(process.name.clone()))
-                                .child(value(resource, process, index, cx)),
-                        )
-                        .tooltip("Opens the Process Detail of this Process.")
-                        .on_click(move |_, window, cx| {
-                            process_detail_page::open(&open_process, window, cx);
-                        })
-                }),
-        )
+        .children(app_bundles_of(top.processes, processes).enumerate().map(
+            |(index, (process, app_bundle))| {
+                let open_process = process.clone();
+                Button::new(("top-process", process.pid))
+                    .ghost()
+                    .small()
+                    .w_full()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .justify_between()
+                            .gap_4()
+                            .child(app_icon::named(app_bundle, process.name.clone()))
+                            .child(value(resource, process, index, cx)),
+                    )
+                    .tooltip("Opens the Process Detail of this Process.")
+                    .on_click(move |_, window, cx| {
+                        process_detail_page::open(&open_process, window, cx);
+                    })
+            },
+        ))
         .children(idle_note)
         .children(not_ranked)
         .into_any_element()

@@ -436,14 +436,26 @@ pub fn process_rows<'a>(
     search: &str,
     sort: ProcessSort,
 ) -> Vec<&'a Process> {
+    rows_with_apps(processes, search, sort)
+        .into_iter()
+        .map(|(process, _)| process)
+        .collect()
+}
+
+/// The rows of [`process_rows`], each with the bundle path of the App its
+/// Process belongs to, if any.
+pub(crate) fn rows_with_apps<'a>(
+    processes: &'a [Process],
+    search: &str,
+    sort: ProcessSort,
+) -> Vec<(&'a Process, Option<&'a str>)> {
     let search = Search::new(search);
-    let mut rows: Vec<&Process> = processes
+    let mut rows: Vec<(&Process, Option<&str>)> = processes
         .iter()
         .zip(app_bundles(processes))
         .filter(|(process, bundle_path)| search.matches(process, *bundle_path))
-        .map(|(process, _)| process)
         .collect();
-    rows.sort_by(|a, b| sort.cmp(a, b));
+    rows.sort_by(|(a, _), (b, _)| sort.cmp(a, b));
     rows
 }
 

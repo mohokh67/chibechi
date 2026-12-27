@@ -120,6 +120,9 @@ pub struct Finding {
     /// What is wrong, in a few words, such as "Google Chrome uses most of the
     /// CPU".
     pub title: String,
+    /// The bundle path of the App its title names, or whose Process its title
+    /// names. `None` when the title names neither.
+    pub app_bundle: Option<String>,
     /// Why it makes the Mac slow and what to do, in plain words.
     pub explanation: String,
     /// When the slowness started: the first Sample of the last 10 minutes
@@ -129,7 +132,7 @@ pub struct Finding {
     pub evidence: Vec<Evidence>,
     /// The Apps and Processes that use the most of the resource behind it,
     /// largest first.
-    pub top_users: Vec<Evidence>,
+    pub top_users: Vec<TopUser>,
     /// Why its App and Process numbers can be up to
     /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) old, when they count
     /// a Process read less often ([`Process::idle_read_at`],
@@ -142,10 +145,21 @@ pub struct Finding {
     pub next_step: Option<NextStep>,
 }
 
+/// An App or Process that uses a lot of the resource behind a Finding.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TopUser {
+    pub name: String,
+    /// The bundle path of the App, or of the App the Process belongs to, if
+    /// any.
+    pub app_bundle: Option<String>,
+    /// How much it uses, such as "2.4 GB".
+    pub value: String,
+}
+
 /// One number behind a Finding, as the user reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Evidence {
-    /// What the number is, such as "Total CPU load" or an App's name.
+    /// What the number is, such as "Total CPU load".
     pub label: String,
     /// The number, such as "97.3% (At its limit)".
     pub value: String,
@@ -406,6 +420,14 @@ impl UserRef<'_> {
         }
     }
 
+    /// The bundle path of the App, if it is one.
+    fn app_bundle(&self) -> Option<String> {
+        match self {
+            UserRef::App(bundle_path) => Some((*bundle_path).to_owned()),
+            UserRef::Process(_) => None,
+        }
+    }
+
     /// Whether this is a Process outside any App whose program is part of
     /// macOS, such as WindowServer. Quitting one can log the user out, so a
     /// next step never names it. An App, even one of Apple's, quits cleanly.
@@ -493,14 +515,14 @@ fn ranked_users<'a>(
     users
 }
 
-/// The [`TOP_USERS`] first of `ranked` as evidence, such as "Google Chrome:
-/// 2.4 GB".
-fn top_users_evidence(ranked: &[User], resource: Resource) -> Vec<Evidence> {
+/// The [`TOP_USERS`] first of `ranked`, such as "Google Chrome: 2.4 GB".
+fn top_users(ranked: &[User], resource: Resource) -> Vec<TopUser> {
     ranked
         .iter()
         .take(TOP_USERS)
-        .map(|user| Evidence {
-            label: user.who.name().to_owned(),
+        .map(|user| TopUser {
+            name: user.who.name().to_owned(),
+            app_bundle: user.who.app_bundle(),
             value: resource.metric().format(&Value::Available(user.amount)),
         })
         .collect()
@@ -621,12 +643,13 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         value: reading(&TOTAL_CPU, &newest.cpu_load),
     });
 
-    let (level, title, explanation, evidence) = match (hog, named) {
+    let (level, title, app_bundle, explanation, evidence) = match (hog, named) {
         (Some(_), Some(named)) => {
             let name = named.who.name();
             (
                 Level::Yellow,
                 format!("{name} uses most of the CPU"),
+                named.who.app_bundle(),
                 format!(
                     "{name} keeps at least one core of the processor busy, and uses more of \
                      the CPU than everything else together. That is normal while it does \
@@ -647,6 +670,7 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
             (
                 Level::Red,
                 String::from("The CPU is at its limit"),
+                None,
                 format!(
                     "Every core of the processor is busy, so Apps must wait for their turn \
                      and the Mac feels slow. {next}"
@@ -659,10 +683,11 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         check: Check::Cpu,
         level,
         title,
+        app_bundle,
         explanation,
         since,
         evidence: evidence.into_iter().flatten().collect(),
-        top_users: top_users_evidence(&ranked, Resource::Cpu),
+        top_users: top_users(&ranked, Resource::Cpu),
         idle_note: Resource::Cpu.column().idle_note(processes),
         chart: chart(&TOTAL_CPU, moments, |moment| moment.cpu_load.clone()),
         next_step: named.map(|user| quit(user, processes, &bundles)),
@@ -739,10 +764,11 @@ fn memory_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Fin
         check: Check::Memory,
         level,
         title: String::from(title),
+        app_bundle: None,
         explanation,
         since,
         evidence,
-        top_users: top_users_evidence(&ranked, Resource::Memory),
+        top_users: top_users(&ranked, Resource::Memory),
         idle_note: Resource::Memory.column().idle_note(processes),
         chart,
         next_step: ranked
@@ -809,6 +835,7 @@ fn gpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         check: Check::Gpu,
         level: Level::Red,
         title: String::from("The GPU is at its limit"),
+        app_bundle: None,
         explanation: format!(
             "The GPU (graphics processor) is busy all the time, so drawing the screen, video \
              and games must wait for their turn, and windows and animations can stutter. That \
@@ -816,7 +843,7 @@ fn gpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         ),
         since,
         evidence,
-        top_users: top_users_evidence(&ranked, Resource::Gpu),
+        top_users: top_users(&ranked, Resource::Gpu),
         idle_note: Resource::Gpu.column().idle_note(processes),
         chart: chart(gpu_load, moments, |moment| moment.gpu_load.clone()),
         next_step: named.map(|user| quit(user, processes, &bundles)),
@@ -881,6 +908,11 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
         .filter(|&(_, rate)| rate > 0.0)
         .collect();
     ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ranked.truncate(TOP_USERS);
+    let app_bundle = |process| {
+        app_bundles_of(vec![process], processes)
+            .find_map(|(_, bundle_path)| bundle_path.map(str::to_owned))
+    };
     // The chart shows the whole Mac's speed in the direction the Process
     // uses most.
     let writes_most = write.value(process).available() >= read.value(process).available();
@@ -893,6 +925,7 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
         check: Check::Disk,
         level,
         title: format!("{name} uses the disk heavily"),
+        app_bundle: app_bundle(process),
         explanation: format!(
             "{name} reads and writes so much data that other Apps must wait for the disk, so \
              opening files and Apps feels slow. That is normal while it copies, exports or \
@@ -919,11 +952,11 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
             },
         ],
         top_users: ranked
-            .iter()
-            .take(TOP_USERS)
-            .map(|(process, rate)| Evidence {
-                label: process.name.clone(),
-                value: Unit::FileSizePerSecond.format(*rate),
+            .into_iter()
+            .map(|(process, rate)| TopUser {
+                name: process.name.clone(),
+                app_bundle: app_bundle(process),
+                value: Unit::FileSizePerSecond.format(rate),
             })
             .collect(),
         // It counts only Processes that used the disk, and those were read
@@ -952,6 +985,7 @@ fn disk_space_check(moments: &VecDeque<Moment>, volumes: &[Volume]) -> Option<Fi
         check: Check::Disk,
         level: Level::Red,
         title: format!("{name} is almost full"),
+        app_bundle: None,
         explanation: format!(
             "Less than 10% of {name}, the volume macOS starts from, is free. macOS needs free \
              space there for caches, updates and the memory it moves out of the way (swap), so \
@@ -1062,6 +1096,7 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
         check: Check::Heat,
         level,
         title: String::from(title),
+        app_bundle: None,
         explanation,
         since,
         evidence: vec![
@@ -1078,7 +1113,7 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
                 value: reading(&TOTAL_CPU, &newest.cpu_load),
             },
         ],
-        top_users: top_users_evidence(&ranked, Resource::Cpu),
+        top_users: top_users(&ranked, Resource::Cpu),
         idle_note: Resource::Cpu.column().idle_note(processes),
         chart: chart(&THERMAL_STATE, moments, |moment| moment.heat.clone()),
         next_step: busiest.map(|user| quit(user, processes, &bundles)),
@@ -1230,6 +1265,7 @@ fn background_job_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Ve
                 check: Check::BackgroundJob,
                 level: Level::Yellow,
                 title: String::from(job.title),
+                app_bundle: None,
                 explanation: format!("{} {TEMPORARY}", job.explanation),
                 since,
                 evidence,

@@ -30,7 +30,8 @@ use chibechi_core::{
     ActionCheck, ActionTarget, Check, DiskMetric, Evidence, FakePlatform, Finding, GpuMetric,
     Level, MemoryMetric, MemoryPressure, Monitor, NextStep, Process, ProcessAction, ProgramVolume,
     SPACE_USED, Sample, SettingsPane, Subject, THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp,
-    Unavailable, Value, check_action, check_app_action, read_sample_file, write_sample_line,
+    TopUser, Unavailable, Value, check_action, check_app_action, read_sample_file,
+    write_sample_line,
 };
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -231,6 +232,23 @@ fn evidence(label: &str, value: &str) -> Evidence {
     }
 }
 
+/// The App in /Applications named `name`, as a top user.
+fn top_app(name: &str, value: &str) -> TopUser {
+    TopUser {
+        app_bundle: Some(format!("/Applications/{name}.app")),
+        ..top_process(name, value)
+    }
+}
+
+/// A Process of no App, as a top user.
+fn top_process(name: &str, value: &str) -> TopUser {
+    TopUser {
+        name: name.into(),
+        app_bundle: None,
+        value: value.into(),
+    }
+}
+
 /// The App or Process the next step acts on, and the action.
 fn next_step(finding: &Finding) -> (&Subject, ProcessAction) {
     match finding
@@ -264,6 +282,7 @@ fn the_cpu_check_fires_when_the_cpu_stays_at_its_limit_and_names_the_busiest() {
     assert_eq!(finding.check, Check::Cpu);
     assert_eq!(finding.level, Level::Red);
     assert_eq!(finding.title, "The CPU is at its limit");
+    assert_eq!(finding.app_bundle, None);
     assert_eq!(finding.since, samples[FIRST_AT_LIMIT].timestamp);
     assert!(
         finding.explanation.contains("ffmpeg uses the most CPU now"),
@@ -280,9 +299,9 @@ fn the_cpu_check_fires_when_the_cpu_stays_at_its_limit_and_names_the_busiest() {
     assert_eq!(
         finding.top_users,
         [
-            evidence("ffmpeg", "1000.0%"),
-            evidence("Google Chrome", "80.0%"),
-            evidence("mds", "5.0%"),
+            top_process("ffmpeg", "1000.0%"),
+            top_app("Google Chrome", "80.0%"),
+            top_process("mds", "5.0%"),
         ]
     );
     assert_eq!(finding.chart.metric, &TOTAL_CPU);
@@ -338,6 +357,10 @@ fn the_cpu_check_names_an_app_that_uses_most_of_the_cpu() {
     assert_eq!(finding.check, Check::Cpu);
     assert_eq!(finding.level, Level::Yellow);
     assert_eq!(finding.title, "Google Chrome uses most of the CPU");
+    assert_eq!(
+        finding.app_bundle.as_deref(),
+        Some("/Applications/Google Chrome.app")
+    );
     assert_eq!(finding.since, samples[20].timestamp);
     assert_eq!(
         finding.evidence[0],
@@ -381,7 +404,7 @@ fn an_app_counts_the_cpu_of_the_services_it_uses_even_while_it_rests() {
     let finding = only_finding(&monitor);
 
     assert_eq!(finding.title, "Safari uses most of the CPU");
-    assert_eq!(finding.top_users[0], evidence("Safari", "160.0%"));
+    assert_eq!(finding.top_users[0], top_app("Safari", "160.0%"));
 }
 
 #[test]
@@ -504,9 +527,9 @@ fn the_memory_check_fires_on_high_memory_pressure_and_lists_the_top_memory_users
     assert_eq!(
         finding.top_users,
         [
-            evidence("Google Chrome", "3.5 GB"),
-            evidence("Xcode", "2 GB"),
-            evidence("java", "1.25 GB"),
+            top_app("Google Chrome", "3.5 GB"),
+            top_app("Xcode", "2 GB"),
+            top_process("java", "1.25 GB"),
         ]
     );
     assert_eq!(
@@ -553,7 +576,7 @@ fn a_finding_that_counts_a_process_read_less_often_says_so() {
         finding.idle_note
     );
     // The numbers stay the same: only the note tells their age.
-    assert_eq!(finding.top_users[1], evidence("Xcode", "2 GB"));
+    assert_eq!(finding.top_users[1], top_app("Xcode", "2 GB"));
 }
 
 #[test]
@@ -832,7 +855,10 @@ fn the_gpu_check_fires_when_the_gpu_stays_at_its_limit_and_names_an_app_to_quit(
     );
     assert_eq!(
         finding.top_users,
-        [evidence("WindowServer", "70.0%"), evidence("Game", "25.0%"),]
+        [
+            top_process("WindowServer", "70.0%"),
+            top_app("Game", "25.0%"),
+        ]
     );
     assert_eq!(finding.chart.metric, GpuMetric::Load.metric());
     // WindowServer draws the screen for every App: quitting it would log
@@ -932,13 +958,37 @@ fn the_disk_check_fires_when_one_process_keeps_the_disk_busy() {
     assert_eq!(finding.evidence[3].label, "Disk write speed");
     assert_eq!(
         finding.top_users,
-        [evidence("rsync", "159.4 MB/s"), evidence("tar", "3.1 MB/s"),]
+        [
+            top_process("rsync", "159.4 MB/s"),
+            top_process("tar", "3.1 MB/s"),
+        ]
     );
     assert_eq!(finding.chart.metric, DiskMetric::WriteSpeed.metric());
     assert_eq!(
         next_step(&finding),
         (&Subject::Process(rsync(150.0 * MB)), ProcessAction::Quit)
     );
+}
+
+#[test]
+fn a_disk_finding_gives_the_app_of_the_process_it_names() {
+    let mut samples = rest();
+    let writer = Process {
+        responsible_pid: Value::Available(500),
+        ..disk_user(501, WEB_CONTENT, 0.0, 150.0 * MB)
+    };
+    run(&mut samples, 0, &[process(500, SAFARI, 0.0, GB), writer]);
+    let monitor = monitor_with(samples);
+
+    let finding = only_finding(&monitor);
+
+    let safari = Some(String::from("/Applications/Safari.app"));
+    assert_eq!(
+        finding.title,
+        "com.apple.WebKit.WebContent uses the disk heavily"
+    );
+    assert_eq!(finding.app_bundle, safari);
+    assert_eq!(finding.top_users[0].app_bundle, safari);
 }
 
 #[test]
@@ -1020,7 +1070,7 @@ fn the_heat_check_fires_when_macos_says_the_mac_is_hot_and_holds_the_clock_back(
         "{}",
         finding.explanation
     );
-    assert_eq!(finding.top_users, [evidence("ffmpeg", "1000.0%")]);
+    assert_eq!(finding.top_users, [top_process("ffmpeg", "1000.0%")]);
     assert_eq!(finding.chart.metric, &THERMAL_STATE);
     assert_eq!(finding.next_step.as_ref().unwrap().label(), "Quit ffmpeg");
 }

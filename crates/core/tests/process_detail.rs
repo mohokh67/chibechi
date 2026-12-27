@@ -292,13 +292,6 @@ fn outline(rows: &[TableRow]) -> Vec<String> {
         .collect()
 }
 
-fn names(processes: &[Process]) -> Vec<&str> {
-    processes
-        .iter()
-        .map(|process| process.name.as_str())
-        .collect()
-}
-
 #[test]
 fn process_detail_shows_the_process_its_tree_and_what_the_platform_read() {
     let cargo = find(&a_mac(), 720);
@@ -310,7 +303,7 @@ fn process_detail_shows_the_process_its_tree_and_what_the_platform_read() {
 
     assert_eq!(detail.process, cargo);
     assert_eq!(
-        names(&detail.ancestors),
+        outline(&detail.ancestors),
         ["kernel_task", "launchd", "Terminal", "zsh"]
     );
     assert_eq!(outline(&detail.children), ["rustc [ld]", "build-script"]);
@@ -405,7 +398,7 @@ fn a_protected_process_shows_what_macos_gives_and_marks_the_rest_needs_the_helpe
 
     // The Sample knows its name, user, path and tree without the Helper.
     assert_eq!(detail.process, launchd);
-    assert_eq!(names(&detail.ancestors), ["kernel_task"]);
+    assert_eq!(outline(&detail.ancestors), ["kernel_task"]);
     assert_eq!(
         outline(&detail.children),
         ["Terminal [zsh [cargo [rustc [ld], build-script]]]"]
@@ -536,6 +529,37 @@ fn process_detail_needs_the_pid_version_to_be_sure_of_the_process() {
 }
 
 #[test]
+fn process_detail_gives_the_app_of_each_process_in_the_tree() {
+    let terminal_app = "/System/Applications/Utilities/Terminal.app";
+    let processes: Vec<Process> = a_mac()
+        .into_iter()
+        .map(|process| match process.pid {
+            700 => Process {
+                path: Value::Available(format!("{terminal_app}/Contents/MacOS/Terminal")),
+                ..process
+            },
+            710..=740 => Process {
+                responsible_pid: Value::Available(700),
+                ..process
+            },
+            _ => process,
+        })
+        .collect();
+    let zsh = find(&processes, 710);
+    let mut monitor = monitor_with(FakePlatform::new(vec![sample_at(0, processes)]));
+
+    let detail = monitor.process_detail(&zsh).unwrap();
+
+    let bundles = |rows: &[TableRow]| -> Vec<Option<String>> {
+        rows.iter().map(|row| row.app_bundle.clone()).collect()
+    };
+    let terminal = Some(String::from(terminal_app));
+    assert_eq!(detail.app_bundle, terminal);
+    assert_eq!(bundles(&detail.ancestors), [None, None, terminal.clone()]);
+    assert_eq!(bundles(&detail.children), [terminal]);
+}
+
+#[test]
 fn the_tree_of_a_process_that_started_nothing_has_no_children() {
     let ld = find(&a_mac(), 740);
     let mut monitor = monitor_with(FakePlatform::new(vec![sample_at(0, a_mac())]));
@@ -547,7 +571,7 @@ fn the_tree_of_a_process_that_started_nothing_has_no_children() {
     } = monitor.process_detail(&ld).unwrap();
 
     assert_eq!(
-        names(&ancestors),
+        outline(&ancestors),
         [
             "kernel_task",
             "launchd",

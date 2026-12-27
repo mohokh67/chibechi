@@ -16,7 +16,7 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
-use crate::diagnosis_page::{duration_text, impact, muted, slow_since};
+use crate::diagnosis_page::{duration_text, impact, muted, slow_since, title_icon};
 use crate::keyboard;
 use crate::main_window::{OpenPage, Page};
 use crate::metric_view;
@@ -151,6 +151,7 @@ fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
             finding_card(
                 clickable("top-finding", Page::Diagnosis, open, cx),
                 finding.level,
+                title_icon(finding),
                 &finding.title,
                 slow_since(finding),
                 cx,
@@ -167,6 +168,8 @@ fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
         TopFinding::Saved(range, Some(finding)) => finding_card(
             card("top-finding", cx),
             finding.level,
+            // History saves the title only, not the App it names.
+            None,
             &finding.title,
             format!(
                 "For about {} of the last {range}, last at {}",
@@ -179,10 +182,12 @@ fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
     }
 }
 
-/// `card` with a Finding's Level, title and when it slowed the Mac.
+/// `card` with a Finding's Level, the icon of the App its title names, if
+/// any, its title and when it slowed the Mac.
 fn finding_card(
     card: Stateful<Div>,
     level: Level,
+    icon: Option<AnyElement>,
     title: &str,
     when: String,
     cx: &App,
@@ -198,6 +203,7 @@ fn finding_card(
                     .min_w_0()
                     .gap_2()
                     .child(impact(level))
+                    .children(icon)
                     .child(section_title(title.to_owned()).min_w_0()),
             )
             .child(muted(when, cx)),

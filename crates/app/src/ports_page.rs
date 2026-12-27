@@ -30,6 +30,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::app_icon;
 use crate::keyboard;
 use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
@@ -630,10 +631,11 @@ impl Row {
                     .into_any_element(),
                 _ => div().truncate().child(text).into_any_element(),
             },
-            Cell::Muted(text) => div()
-                .truncate()
+            Cell::Named { app_bundle, name } => {
+                app_icon::named(app_bundle.as_deref(), name).into_any_element()
+            }
+            Cell::Muted(text) => app_icon::named(None, text)
                 .text_color(cx.theme().muted_foreground)
-                .child(text)
                 .into_any_element(),
             Cell::Remote {
                 address,
@@ -670,6 +672,10 @@ impl Row {
     /// What `column` shows for the row.
     fn cell(&self, column: PortColumn) -> Cell {
         let owner = self.owner();
+        let named = |name| Cell::Named {
+            app_bundle: owner.app.as_ref().map(|app| app.bundle_path.clone()),
+            name,
+        };
         match (column, self) {
             (PortColumn::Port, Row::Listening(port)) => Cell::Text(port.port.to_string()),
             (PortColumn::LocalPort, Row::Connection(connection)) => {
@@ -707,7 +713,7 @@ impl Row {
                 Value::Unavailable(reason) => Cell::Unavailable(reason.clone()),
             },
             (PortColumn::App, _) => match &owner.app {
-                Some(app) => Cell::Text(app.name.clone()),
+                Some(app) => named(app.name.clone()),
                 None => Cell::Muted(String::from("No App")),
             },
             (PortColumn::Process, _) => {
@@ -716,8 +722,8 @@ impl Row {
                     .listening_port()
                     .and_then(ListeningPort::launchd_owner_text);
                 match (launchd, &owner.process) {
-                    (Some(text), _) => Cell::Text(text),
-                    (None, Some(process)) => Cell::Text(process.name.clone()),
+                    (Some(text), _) => named(text),
+                    (None, Some(process)) => named(process.name.clone()),
                     (None, None) => Cell::Muted(String::from("Ended")),
                 }
             }
@@ -731,6 +737,12 @@ impl Row {
 /// What one cell shows.
 enum Cell {
     Text(String),
+    /// The name of an App, or of a Process and the App it belongs to, if
+    /// any.
+    Named {
+        app_bundle: Option<String>,
+        name: String,
+    },
     /// Text in a softer color, for an owner the row does not have.
     Muted(String),
     /// The remote address, which is never cut, then the host name its owner
@@ -749,7 +761,10 @@ impl Cell {
     /// The cell as a screen reader reads it.
     fn label(&self) -> String {
         match self {
-            Cell::Text(text) | Cell::Muted(text) | Cell::Remote { full: text, .. } => text.clone(),
+            Cell::Text(text)
+            | Cell::Named { name: text, .. }
+            | Cell::Muted(text)
+            | Cell::Remote { full: text, .. } => text.clone(),
             Cell::Unavailable(reason) => reason.text(),
             Cell::Exposure(exposure) => exposure.name().into(),
         }

@@ -23,6 +23,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::app_icon;
 use crate::keyboard::{self, CloseRow, OpenRow};
 use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
@@ -403,6 +404,7 @@ impl ProcessTable {
             let open = opens && self.is_open(&row.subject);
             shown.push(Row {
                 subject: row.subject,
+                app_bundle: row.app_bundle,
                 depth,
                 opens,
                 open,
@@ -417,6 +419,9 @@ impl ProcessTable {
 /// One row the table shows: an App or a Process.
 struct Row {
     subject: Subject,
+    /// The bundle path of the App the row is for or its Process belongs to,
+    /// for its icon.
+    app_bundle: Option<String>,
     /// How many levels deep the row is in the tree or under its App.
     depth: usize,
     /// Whether the row has rows under it.
@@ -508,7 +513,7 @@ impl TableDelegate for ProcessTable {
     fn column(&self, col_ix: usize, _: &App) -> Column {
         let column = ProcessColumn::ALL[col_ix];
         let width = match column {
-            ProcessColumn::Name => 220.,
+            ProcessColumn::Name => 240.,
             ProcessColumn::Cpu
             | ProcessColumn::Gpu
             | ProcessColumn::Threads
@@ -627,7 +632,7 @@ impl TableDelegate for ProcessTable {
                     .gap_1()
                     .pl(px(INDENT * row.depth as f32))
                     .children(arrow)
-                    .child(div().min_w_0().truncate().child(text))
+                    .child(app_icon::named(row.app_bundle.as_deref(), text))
                     .when(is_suspended(&row.subject), |cell| {
                         cell.child(Tag::warning().xsmall().child("Suspended"))
                     })
