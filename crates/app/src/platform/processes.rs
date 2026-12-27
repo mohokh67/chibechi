@@ -409,6 +409,7 @@ impl ProcessReader {
             let mut row = (known.looked_up_in <= spare_read)
                 .then(|| spare.find(|row| row.pid == pid))
                 .flatten()
+                .filter(|row| row.pid_version == known.program.pid_version)
                 .unwrap_or_else(|| known.row(pid, self.own_uid));
             let values = match (task, &known.usage) {
                 (TaskInfo::Read(task), _) => {

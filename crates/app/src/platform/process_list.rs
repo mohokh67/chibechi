@@ -118,10 +118,10 @@ impl ProcessList {
     /// Fills `entries` with every Process and gives how many there are.
     fn fill(&mut self) -> Result<usize, Unavailable> {
         loop {
-            match list_processes(self.entries.as_mut_ptr(), self.entries.len()) {
+            match list_processes(Some(&mut self.entries)) {
                 Ok(count) => return Ok(count),
                 Err(error) if error.raw_os_error() == Some(libc::ENOMEM) => {
-                    let needed = list_processes(ptr::null_mut(), 0).map_err(list_error)?;
+                    let needed = list_processes(None).map_err(list_error)?;
                     if needed <= self.entries.len() {
                         // The buffer was big enough, so the kernel itself has
                         // no memory to spare.
@@ -252,13 +252,14 @@ impl KinfoProc {
     const EMPTY: Self = unsafe { mem::zeroed() };
 }
 
-/// Fills `count` entries at `entries` with every Process and gives how many it
-/// filled, or with a null `entries` how many it needs room for. ENOMEM when
-/// `count` is too few.
-fn list_processes(entries: *mut KinfoProc, count: usize) -> io::Result<usize> {
+/// Fills `entries` with every Process and gives how many it filled, or with no
+/// `entries` how many it needs room for. ENOMEM when `entries` is too short.
+fn list_processes(entries: Option<&mut [KinfoProc]>) -> io::Result<usize> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROC, libc::KERN_PROC_ALL];
-    let mut size = count * size_of::<KinfoProc>();
-    // SAFETY: `entries` is null or has `size` writable bytes.
+    let mut size = entries.as_deref().map_or(0, size_of_val);
+    let entries = entries.map_or(ptr::null_mut(), <[KinfoProc]>::as_mut_ptr);
+    // SAFETY: `entries` is null or has `size` writable bytes, and any bytes
+    // the kernel writes make a valid `KinfoProc`.
     let result = unsafe {
         libc::sysctl(
             mib.as_mut_ptr(),
