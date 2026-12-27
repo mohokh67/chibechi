@@ -286,8 +286,7 @@ fn top_cpu_user(processes: &[Process]) -> Option<String> {
     let some_hidden = counted
         .iter()
         .any(|process| process.cpu_percent.available().is_none());
-    let bundles = app_bundles_of(&counted, processes);
-    let top = top_user(users(counted.into_iter().zip(bundles), Resource::Cpu))?;
+    let top = top_user(users(app_bundles_of(counted, processes), Resource::Cpu))?;
     let name = top.who.name();
     Some(if some_hidden {
         format!("Of the Processes ChiBeChi can read, {name} uses the most CPU.")
