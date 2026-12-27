@@ -168,7 +168,7 @@ fn a_page_closed_during_a_read_stays_forgotten() {
             if started == 2 {
                 let mut monitor = monitor.lock();
                 assert!(monitor.ports().is_ok() && monitor.wifi().is_ok());
-                monitor.watch(OnShow::Nothing.watches());
+                monitor.watch(OnShow::Closed.watches());
                 if comes_back {
                     monitor.watch(page);
                 }

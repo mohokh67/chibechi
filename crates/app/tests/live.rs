@@ -713,7 +713,7 @@ fn with_the_window_closed_only_the_reads_of_a_page_stop() {
     ] {
         monitor.watch(page.watches());
         monitor.take_sample();
-        monitor.watch(OnShow::Nothing.watches());
+        monitor.watch(OnShow::Closed.watches());
         // macOS adds CPU ticks in bursts up to about a second apart.
         thread::sleep(Duration::from_secs(1));
         monitor.take_sample();

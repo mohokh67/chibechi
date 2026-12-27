@@ -15,8 +15,9 @@
 //! which CI runs the CPU budget test in. With `traffic` it also reads each
 //! Process's network use, as the Network and Processes pages do. With
 //! `processes` it makes every read of the Processes page, and with `closed`
-//! it makes them for the first Sample only, as after the main window closes on
-//! that page.
+//! it makes them for the first Sample only, and takes the others 5 seconds
+//! apart, as after the main window closes on that page. Compare that one by
+//! the cycles per second.
 
 use std::fs;
 use std::iter::Sum;
@@ -136,21 +137,28 @@ fn main() {
     let count: usize = std::env::args()
         .nth(1)
         .map_or(30, |count| count.parse().expect(USAGE));
-    let nothing = OnShow::Nothing.watches();
+    let nothing = OnShow::Overview.watches();
     let processes = OnShow::Processes.watches();
     let traffic = Watches {
         process_traffic: true,
         ..nothing
     };
+    let reads = std::env::args().nth(2);
+    let closed = reads.as_deref() == Some("closed");
     // What the first Sample reads, and what the counted ones do.
-    let (first, counted) = match std::env::args().nth(2).as_deref() {
+    let (first, counted) = match reads.as_deref() {
         None => (nothing, nothing),
         Some("traffic") => (traffic, traffic),
         Some("processes") => (processes, processes),
         Some("closed") => (processes, nothing),
         Some(_) => panic!("{USAGE}"),
     };
-    let interval = UpdateRate::OneSecond.interval();
+    let on_show = if closed {
+        OnShow::Closed
+    } else {
+        OnShow::Overview
+    };
+    let interval = on_show.sample_interval(UpdateRate::OneSecond);
     // Like the app, record every Sample to History.
     let folder = std::env::temp_dir().join(format!("chibechi-sample-costs-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
@@ -236,9 +244,10 @@ fn main() {
         all.cycles as f64 / all.cpu_time().as_secs_f64() / 1e6,
     );
     println!(
-        "Process: {:?} of CPU time in {elapsed:.1?}: {:.3}% CPU",
+        "Process: {:?} of CPU time in {elapsed:.1?}: {:.3}% CPU, {:.0} kcycles per second",
         all.cpu_time(),
-        all.cpu_time().as_secs_f64() / elapsed.as_secs_f64() * 100.0
+        all.cpu_time().as_secs_f64() / elapsed.as_secs_f64() * 100.0,
+        all.cycles as f64 / 1000.0 / elapsed.as_secs_f64(),
     );
 }
 

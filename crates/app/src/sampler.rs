@@ -1,11 +1,10 @@
-//! The sampler: takes a Sample at the update rate and records it to History,
-//! and in record mode to a Sample file, for as long as ChiBeChi runs, with or
-//! without a window. The Sample is taken on a background thread, so the UI
-//! never waits for macOS.
+//! The sampler: takes a Sample at the update rate, or less often while the main
+//! window is closed, and records it to History, and in record mode to a Sample
+//! file, for as long as ChiBeChi runs. The Sample is taken on a background
+//! thread, so the UI never waits for macOS.
 
 use std::error::Error;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
 use chibechi_core::{HISTORY_SIZE_CAP, History, HistoryError, Monitor, OnShow, UpdateRate};
@@ -19,16 +18,20 @@ const HISTORY_FILE: &str = "history.sqlite";
 /// The Monitor, shared by the sampling thread and the windows.
 pub type SharedMonitor = chibechi_core::SharedMonitor<MacPlatform>;
 
-/// Runs the sampling loop at the update rate in the Settings.
+/// Runs the sampling loop.
 struct Sampler {
     monitor: SharedMonitor,
     /// Record mode's Sample file, shared with the sampling thread.
     recorder: Arc<Mutex<Recorder>>,
+    /// The update rate in the Settings.
     update_rate: UpdateRate,
-    /// What the main window has on show, which decides what Samples read.
+    /// What the main window has on show, which decides what Samples read and
+    /// how often the loop takes one.
     on_show: OnShow,
     /// Whether the Monitor looks up host names, as the Settings say.
     looks_up_host_names: bool,
+    /// Whether the loop is at a Sample now, not between two of them.
+    taking_sample: bool,
     _sampling: Task<()>,
     _settings_changed: Subscription,
     _quitting: Subscription,
@@ -60,17 +63,22 @@ pub fn monitor(cx: &App) -> SharedMonitor {
     cx.global::<CurrentSampler>().0.read(cx).monitor.clone()
 }
 
-/// Has the next Samples read what `on_show` needs and no more. The main window
-/// calls it each time what it has on show changes, and nothing else sets the
-/// Monitor's watch switches.
+/// Has the next Samples read what `on_show` needs and no more, and come as
+/// often as it needs. The main window calls it each time what it has on show
+/// changes, and nothing else sets the Monitor's watch switches. When the window
+/// opens, a Sample comes at once.
 pub fn set_on_show(on_show: OnShow, cx: &mut App) {
     let sampler = cx.global::<CurrentSampler>().0.clone();
-    sampler.update(cx, |sampler, _| {
+    sampler.update(cx, |sampler, cx| {
         // While a Sample is read, the Monitor keeps the change until it is
         // done, so this never waits for one.
         if on_show != sampler.on_show {
+            let opens = sampler.on_show == OnShow::Closed;
             sampler.on_show = on_show;
             sampler.monitor.lock().watch(on_show.watches());
+            if opens {
+                sampler.sample_now(cx);
+            }
         }
     });
 }
@@ -101,12 +109,8 @@ impl Sampler {
         recorder.set(settings.record_samples);
         let recorder = Arc::new(Mutex::new(recorder));
         Self {
-            _sampling: Self::sample_every(
-                update_rate.interval(),
-                monitor.clone(),
-                recorder.clone(),
-                cx,
-            ),
+            taking_sample: true,
+            _sampling: Self::keep_sampling(monitor.clone(), recorder.clone(), cx),
             monitor,
             recorder,
             update_rate,
@@ -130,12 +134,23 @@ impl Sampler {
         }
     }
 
-    /// Takes a Sample now and then every `interval`, until the task is
-    /// dropped. This is the only place that sets how often ChiBeChi samples.
-    /// Observers hear of each Sample. While no window is visible, gpui draws
-    /// nothing, so only the sampling goes on.
-    fn sample_every(
-        interval: Duration,
+    /// Takes a Sample at once and goes on from there. A Sample that is being
+    /// taken now will do: with so little time between two of them, the second
+    /// could not measure the CPU load.
+    fn sample_now(&mut self, cx: &mut Context<Self>) {
+        if !self.taking_sample {
+            self.taking_sample = true;
+            // Dropping the old task stops its loop.
+            self._sampling = Self::keep_sampling(self.monitor.clone(), self.recorder.clone(), cx);
+        }
+    }
+
+    /// Takes a Sample now and then one after each
+    /// [`OnShow::sample_interval`], until the task is dropped. This is the only
+    /// place that sets how often ChiBeChi samples. Observers hear of each
+    /// Sample. While no window is visible, gpui draws nothing, so only the
+    /// sampling goes on.
+    fn keep_sampling(
         monitor: SharedMonitor,
         recorder: Arc<Mutex<Recorder>>,
         cx: &mut Context<Self>,
@@ -169,10 +184,21 @@ impl Sampler {
                     }
                     reported = error;
                 }
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let interval = this.update(cx, |this, cx| {
+                    this.taking_sample = false;
+                    cx.notify();
+                    this.on_show.sample_interval(this.update_rate)
+                });
+                let Ok(interval) = interval else {
+                    break;
+                };
+                cx.background_executor().timer(interval).await;
+                if this
+                    .update(cx, |this, _| this.taking_sample = true)
+                    .is_err()
+                {
                     break;
                 }
-                cx.background_executor().timer(interval).await;
             }
         })
     }
@@ -192,13 +218,7 @@ impl Sampler {
         let update_rate = settings.update_rate;
         if update_rate != self.update_rate {
             self.update_rate = update_rate;
-            // Dropping the old task stops its loop.
-            self._sampling = Self::sample_every(
-                update_rate.interval(),
-                self.monitor.clone(),
-                self.recorder.clone(),
-                cx,
-            );
+            self.sample_now(cx);
         }
     }
 }

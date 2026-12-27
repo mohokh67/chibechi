@@ -371,7 +371,7 @@ impl MainWindow {
                 this.visibility_changed(visibility.is_visible(), cx);
             }),
             // Closing the window lets go of this view.
-            _closed: cx.on_release(|_, cx| sampler::set_on_show(OnShow::Nothing, cx)),
+            _closed: cx.on_release(|_, cx| sampler::set_on_show(OnShow::Closed, cx)),
         };
         main_window.open_page(page, cx);
         main_window.onboarding_window = Some(window.window_handle());
@@ -560,7 +560,7 @@ impl MainWindow {
     fn update_reads(&self, cx: &mut Context<Self>) {
         let detail = self.process_detail.read(cx);
         let on_show = if !self.visible {
-            OnShow::Nothing
+            OnShow::OutOfView
         } else if let Some(process) = detail.process() {
             OnShow::ProcessDetail {
                 network: detail.shows_network(),
@@ -770,8 +770,8 @@ impl Render for MainWindow {
 
 #[cfg(test)]
 mod tests {
-    use chibechi_core::{Unavailable, UpdateRate};
-    use gpui::{TestAppContext, WindowHandle, WindowVisibility};
+    use chibechi_core::{CLOSED_INTERVAL, Unavailable, UpdateRate};
+    use gpui::{Entity, TestAppContext, WindowHandle, WindowVisibility};
 
     use super::*;
 
@@ -819,26 +819,121 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// Counts the Samples that the sampler takes from now on.
+    struct SampleCount {
+        taken: usize,
+        _sample_taken: Subscription,
+    }
+
+    fn count_samples(cx: &mut TestAppContext) -> Entity<SampleCount> {
+        cx.update(|cx| {
+            cx.new(|cx| SampleCount {
+                taken: 0,
+                _sample_taken: sampler::observe(cx, |count: &mut SampleCount, _| count.taken += 1),
+            })
+        })
+    }
+
+    /// How many Samples came since the last call.
+    fn new_samples(count: &Entity<SampleCount>, cx: &mut TestAppContext) -> usize {
+        cx.run_until_parked();
+        count.update(cx, |count, _| std::mem::take(&mut count.taken))
+    }
+
+    /// How many Samples come in each of the next `seconds` seconds.
+    fn samples_each_second(
+        seconds: usize,
+        count: &Entity<SampleCount>,
+        cx: &mut TestAppContext,
+    ) -> Vec<usize> {
+        (0..seconds)
+            .map(|_| {
+                next_sample(cx);
+                new_samples(count, cx)
+            })
+            .collect()
+    }
+
+    #[gpui::test]
+    fn samples_come_every_5_seconds_while_the_window_is_closed_and_at_once_when_it_opens(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(CLOSED_INTERVAL, 5 * UpdateRate::default().interval());
+        // As after a start with no window.
+        start(cx);
+        let count = count_samples(cx);
+        assert_eq!(new_samples(&count, cx), 1);
+        assert_eq!(samples_each_second(7, &count, cx), [0, 0, 0, 0, 1, 0, 0]);
+
+        let window = show(Page::Overview, cx);
+        assert_eq!(new_samples(&count, cx), 1, "at once");
+        assert_eq!(samples_each_second(3, &count, cx), [1, 1, 1]);
+        // Another page of the open window is no reason for a Sample.
+        show(Page::Cpu, cx);
+        assert_eq!(new_samples(&count, cx), 0);
+
+        // Open but out of view, it keeps the update rate, and no Sample comes
+        // at once when it is in view again.
+        cx.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
+        assert_eq!(on_show(cx), OnShow::OutOfView);
+        assert_eq!(samples_each_second(3, &count, cx), [1, 1, 1]);
+        cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
+        assert_eq!(new_samples(&count, cx), 0);
+
+        // The Sample that was due when the window closed still comes.
+        close(window, cx);
+        assert_eq!(
+            samples_each_second(11, &count, cx),
+            [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+        );
+    }
+
+    #[gpui::test]
+    fn a_window_that_opens_during_a_sample_takes_no_second_one(cx: &mut TestAppContext) {
+        // As at a start with a window, which opens before the first Sample.
+        start(cx);
+        let count = count_samples(cx);
+        show(Page::Overview, cx);
+        assert_eq!(new_samples(&count, cx), 1);
+        assert_eq!(samples_each_second(2, &count, cx), [1, 1]);
+    }
+
+    #[gpui::test]
+    fn the_settings_window_alone_leaves_the_slower_rate(cx: &mut TestAppContext) {
+        start(cx);
+        let count = count_samples(cx);
+        cx.update(crate::settings_window::open);
+        assert_eq!(new_samples(&count, cx), 1);
+        assert_eq!(samples_each_second(5, &count, cx), [0, 0, 0, 0, 1]);
+
+        // Another update rate there gives a Sample at once, as with the main
+        // window open, and then the slower rate goes on.
+        cx.update(|cx| {
+            settings::update(cx, |settings| settings.update_rate = UpdateRate::TwoSeconds);
+        });
+        assert_eq!(new_samples(&count, cx), 1);
+        assert_eq!(samples_each_second(5, &count, cx), [0, 0, 0, 0, 1]);
+    }
+
     #[gpui::test]
     fn closing_the_window_stops_the_reads_of_its_page_and_opening_it_starts_them(
         cx: &mut TestAppContext,
     ) {
         start(cx);
-        assert_eq!(on_show(cx), OnShow::Nothing);
+        assert_eq!(on_show(cx), OnShow::Closed);
         let window = show(Page::Ports, cx);
         assert_eq!(on_show(cx), OnShow::Ports);
         next_sample(cx);
         assert_eq!(ports_missing(cx), None);
 
         close(window, cx);
-        assert_eq!(on_show(cx), OnShow::Nothing);
+        assert_eq!(on_show(cx), OnShow::Closed);
         next_sample(cx);
         assert_eq!(ports_missing(cx), Some(Unavailable::NeedsEarlierSample));
 
+        // The Sample that comes at once when the window opens has them.
         let window = show(Page::Ports, cx);
         assert_eq!(on_show(cx), OnShow::Ports);
-        assert_eq!(ports_missing(cx), Some(Unavailable::NeedsEarlierSample));
-        next_sample(cx);
         assert_eq!(ports_missing(cx), None);
 
         // Closed and opened again between two Samples.
@@ -872,9 +967,9 @@ mod tests {
             assert_eq!(on_show(cx), expected);
 
             cx.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
-            assert_eq!(on_show(cx), OnShow::Nothing);
+            assert_eq!(on_show(cx), OnShow::OutOfView);
             next_sample(cx);
-            assert_eq!(on_show(cx), OnShow::Nothing);
+            assert_eq!(on_show(cx), OnShow::OutOfView);
 
             cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
             assert_eq!(on_show(cx), expected);
@@ -883,7 +978,7 @@ mod tests {
         // A page picked out of view, such as from the menu, waits as well.
         cx.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
         show(Page::Network, cx);
-        assert_eq!(on_show(cx), OnShow::Nothing);
+        assert_eq!(on_show(cx), OnShow::OutOfView);
         cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
         assert_eq!(on_show(cx), OnShow::Network);
     }

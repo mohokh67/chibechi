@@ -87,7 +87,9 @@ impl Render for SettingsWindow {
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         "How often ChiBeChi takes a Sample and redraws its window. \
-                         A faster rate shows more detail but uses more CPU.",
+                         A faster rate shows more detail but uses more CPU. While the \
+                         main window is closed, a Sample never comes more often than \
+                         every 5 seconds.",
                     ),
             )
             .child(
@@ -187,9 +189,10 @@ impl Render for SettingsWindow {
                         "For contributors: each time you turn this on, ChiBeChi saves every \
                          Sample to a new file in ~/Library/Application Support/ChiBeChi/\
                          Recordings, so a real slowdown can become a Diagnosis test. At the \
-                         1-second update rate a file grows by about 1.7 GB an hour. It holds \
-                         the name, path and user of every Process: remove what is private \
-                         before you share it.",
+                         1-second update rate a file grows by about 1.7 GB an hour. Keep \
+                         the main window open: while it is closed, a Sample comes only \
+                         every 5 seconds. The file holds the name, path and user of \
+                         every Process: remove what is private before you share it.",
                     ),
             )
             .overflow_y_scrollbar();
