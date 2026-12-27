@@ -11,8 +11,8 @@ use chibechi_core::{
     Timestamp,
 };
 use gpui::{
-    AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
-    Styled, Window, div,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
 use gpui_component::{
     ActiveTheme, Selectable, Sizable,
@@ -189,15 +189,29 @@ impl TimeRangeView {
     }
 }
 
-/// The toolbar: the time range picker, or "Live only" on a page that shows
-/// only live data, such as Ports. `on_change` gets the range the user picks.
+/// What the toolbar shows: the time range picker, or "Live only" on a page
+/// that shows only live data, such as Ports.
+#[derive(Clone, Copy, PartialEq)]
+pub struct ToolbarContent {
+    pub range: TimeRange,
+    pub live_only: bool,
+}
+
+impl ToolbarContent {
+    /// The toolbar's height: a small button or a line of small text, with the
+    /// space around it and the border.
+    pub fn height(&self) -> Pixels {
+        px(if self.live_only { 40. } else { 41. })
+    }
+}
+
+/// The toolbar. `on_change` gets the range the user picks.
 pub fn toolbar(
-    range: TimeRange,
-    live_only: bool,
+    content: &ToolbarContent,
     on_change: impl Fn(&TimeRange, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
-    let picker = if live_only {
+    let picker = if content.live_only {
         div()
             .id("live-only")
             .text_sm()
@@ -214,7 +228,7 @@ pub fn toolbar(
             .children(TimeRange::ALL.iter().enumerate().map(|(index, option)| {
                 Button::new(("time-range", index))
                     .label(option.to_string())
-                    .selected(*option == range)
+                    .selected(*option == content.range)
             }))
             .on_click(move |picked, window, cx| {
                 if let Some(&index) = picked.first() {
@@ -225,6 +239,7 @@ pub fn toolbar(
     };
 
     h_flex()
+        .size_full()
         .justify_end()
         .px_6()
         .py_2()

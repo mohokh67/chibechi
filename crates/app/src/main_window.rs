@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
-use chibechi_core::{ActionReport, ActionRequest, Process, Tile, TimeRange, Timestamp};
+use chibechi_core::{ActionReport, ActionRequest, DataMode, Process, Tile, TimeRange, Timestamp};
 use gpui::{
-    Action, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
-    IntoElement, Menu, MenuItem, ParentElement, Render, Styled, Subscription, TitlebarOptions,
-    Window, WindowBounds, WindowOptions, div, px, size,
+    Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
+    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Render,
+    StyleRefinement, Styled, Subscription, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    div, px, size,
 };
 use gpui_component::{
     ActiveTheme, Root, WindowExt, h_flex,
@@ -19,7 +20,8 @@ use crate::ports_page::PortsPage;
 use crate::process_actions::RunAction;
 use crate::process_detail_page::ProcessDetailPage;
 use crate::processes_page::ProcessesPage;
-use crate::time_range::{self, TimeRangeView};
+use crate::still::{self, Still};
+use crate::time_range::{self, TimeRangeView, ToolbarContent};
 use crate::{
     cpu_page, disk_page, gpu_page, limited_mode, memory_page, network_page, onboarding, palette,
     sampler, sensors_page, settings, version_check, windows,
@@ -105,6 +107,8 @@ impl Page {
     }
 }
 
+const SIDEBAR_WIDTH: Pixels = px(200.);
+
 // Each page needs a shortcut.
 const _: () = assert!(Page::ALL.len() <= keyboard::PAGES.len());
 
@@ -124,6 +128,8 @@ pub struct MainWindow {
     ports_page: Entity<PortsPage>,
     processes_page: Entity<ProcessesPage>,
     process_detail: Entity<ProcessDetailPage>,
+    sidebar: Entity<Still<SidebarContent>>,
+    toolbar: Entity<Still<ToolbarContent>>,
     /// The focus of the part under the toolbar as a whole, which is no Tab
     /// stop: Tab goes from here to the first control of the page.
     body_focus: FocusHandle,
@@ -135,7 +141,15 @@ pub struct MainWindow {
     _run_actions: [Subscription; 4],
     _detail_changed: Subscription,
     _version_check_changed: Subscription,
+    _changed: Subscription,
     _focus_lost: Subscription,
+}
+
+/// What the sidebar shows.
+#[derive(Clone, Copy, PartialEq)]
+struct SidebarContent {
+    page: Page,
+    mode: DataMode,
 }
 
 /// Registers what the main window does app-wide, and gives the action of each
@@ -250,29 +264,81 @@ impl MainWindow {
                 .ok();
         });
         let this = cx.weak_entity();
-        let open_page = Rc::new(move |page: Page, _: &mut Window, cx: &mut App| {
+        let open_page: OpenPage = Rc::new(move |page: Page, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.open_page(page, cx)).ok();
         });
+        let time = TimeRangeView::new(on_pick);
+        let sidebar = {
+            let content = SidebarContent {
+                page,
+                mode: sampler::monitor(cx).lock().data_mode(),
+            };
+            let open_page = open_page.clone();
+            cx.new(|_| Still::new(content, move |content, cx| sidebar(content, &open_page, cx)))
+        };
+        let toolbar = {
+            let content = ToolbarContent {
+                range: time.range(),
+                live_only: page.live_only(),
+            };
+            let this = cx.weak_entity();
+            let set_range = Rc::new(move |range: &TimeRange, _: &mut Window, cx: &mut App| {
+                this.update(cx, |this, cx| this.set_range(*range, cx)).ok();
+            });
+            cx.new(|_| {
+                Still::new(content, move |content, cx| {
+                    let set_range = set_range.clone();
+                    time_range::toolbar(
+                        content,
+                        move |range, window, cx| set_range(range, window, cx),
+                        cx,
+                    )
+                    .into_any_element()
+                })
+            })
+        };
         let mut main_window = Self {
             page,
-            time: TimeRangeView::new(on_pick),
+            time,
             open_page,
             overview: Overview::default(),
             diagnosis_page,
             ports_page,
             processes_page,
             process_detail,
+            sidebar,
+            toolbar,
             body_focus: cx.focus_handle(),
             onboarding_window: None,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
             _detail_changed: detail_changed,
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
+            _changed: cx.observe_self(Self::update_frame),
             _focus_lost: cx.on_focus_lost(window, Self::focus_lost),
         };
         main_window.open_page(page, cx);
         main_window.onboarding_window = Some(window.window_handle());
         main_window
+    }
+
+    /// Gives the sidebar and the toolbar what they show now. Runs after each
+    /// change that draws the window again and before gpui draws it, so they
+    /// never show less than the page does.
+    fn update_frame(&mut self, cx: &mut Context<Self>) {
+        let content = SidebarContent {
+            page: self.page,
+            mode: sampler::monitor(cx).lock().data_mode(),
+        };
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show(content, cx));
+        let content = ToolbarContent {
+            range: self.time.range(),
+            // Process Detail shows only what is happening now.
+            live_only: self.detail_open(cx) || self.page.live_only(),
+        };
+        self.toolbar
+            .update(cx, |toolbar, cx| toolbar.show(content, cx));
     }
 
     /// Puts the focus in the search field of the page on show, if it has one.
@@ -521,16 +587,25 @@ fn run_action(request: &ActionRequest, cx: &App) -> ActionReport {
     monitor.run_action(request.clone()).clone()
 }
 
+/// The sidebar: the pages, and whether ChiBeChi has full data.
+fn sidebar(content: &SidebarContent, open: &OpenPage, cx: &App) -> AnyElement {
+    let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
+        let open = open.clone();
+        SidebarMenuItem::new(page.name())
+            .active(page == content.page)
+            .on_click(move |_, window, cx| open(page, window, cx))
+    }));
+    Sidebar::new("sidebar")
+        .w(SIDEBAR_WIDTH)
+        .child(SidebarGroup::new("Pages").child(menu))
+        .footer(limited_mode::indicator(content.mode, cx))
+        .into_any_element()
+}
+
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
-            SidebarMenuItem::new(page.name())
-                .active(page == self.page)
-                .on_click(cx.listener(move |this, _, _, cx| this.open_page(page, cx)))
-        }));
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let interval = settings::get(cx).update_rate.interval();
-        let detail_open = self.detail_open(cx);
-        let body = if detail_open {
+        let body = if self.detail_open(cx) {
             self.process_detail.clone().into_any_element()
         } else {
             match self.page {
@@ -572,32 +647,26 @@ impl Render for MainWindow {
                 Page::Processes => self.processes_page.clone().into_any_element(),
             }
         };
-        // Process Detail shows only what is happening now.
-        let toolbar = time_range::toolbar(
-            self.time.range(),
-            detail_open || self.page.live_only(),
-            cx.listener(|this, range, _, cx| this.set_range(*range, cx)),
-            cx,
-        );
-
-        let mode = sampler::monitor(cx).lock().data_mode();
+        let sidebar = StyleRefinement::default()
+            .w(SIDEBAR_WIDTH)
+            .h_full()
+            .flex_shrink_0();
+        let toolbar = StyleRefinement::default()
+            .w_full()
+            .h(self.toolbar.read(cx).content().height())
+            .flex_shrink_0();
 
         h_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                Sidebar::new("sidebar")
-                    .w(px(200.))
-                    .child(SidebarGroup::new("Pages").child(menu))
-                    .footer(limited_mode::indicator(mode, cx)),
-            )
+            .child(still::place(&self.sidebar, sidebar, window))
             .child(
                 v_flex()
                     .flex_1()
                     .h_full()
                     .min_w_0()
-                    .child(toolbar)
+                    .child(still::place(&self.toolbar, toolbar, window))
                     .children(version_check::notice(cx))
                     .child(
                         div()
