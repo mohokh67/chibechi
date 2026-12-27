@@ -6,7 +6,8 @@
 //! each minute it also keeps the top 20 Processes for each [`Resource`], with
 //! their averages over that minute (an idle Process's over its reads,
 //! [`Process::idle_read_at`]), and the top Finding at the minute's end. The
-//! Sensors' averages too are over their reads ([`Sensors::slow_read_at`](crate::Sensors::slow_read_at)).
+//! Sensors' averages too are over their reads
+//! ([`Sensors::slow_read_at`](crate::Sensors::slow_read_at)).
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!

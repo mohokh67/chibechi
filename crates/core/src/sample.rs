@@ -162,9 +162,9 @@ pub struct Process {
     /// [`IDLE_AFTER`](crate::IDLE_AFTER), so ChiBeChi reads its CPU, memory,
     /// disk and thread values only once in
     /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) and shows that
-    /// read's values until the next one. This is the timestamp
-    /// of the Sample that read them. `None` when they are from this Sample's
-    /// own read and the Process is busy.
+    /// read's values until the next one. This is the timestamp of the Sample
+    /// that read them. `None` when they are from this Sample's own read and
+    /// the Process is busy.
     #[serde(default)]
     pub idle_read_at: Option<Timestamp>,
     /// Whether part of `gpu_percent` is read only once in
@@ -175,7 +175,7 @@ pub struct Process {
     /// that started after it. Else only for a Process that holds the GPU open
     /// but has not used it for that long, which counts as 0 until the next
     /// read.
-    #[serde(default)]
+    #[serde(default, alias = "gpu_idle")]
     pub gpu_read_less_often: bool,
 }
 

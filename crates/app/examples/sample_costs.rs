@@ -153,6 +153,7 @@ fn main() {
         monitor.diagnosis();
         for tile in Tile::ALL {
             monitor.tile(tile);
+            monitor.tile_note(tile);
         }
         monitor.total_cpu(TimeRange::Live).unwrap();
         top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);

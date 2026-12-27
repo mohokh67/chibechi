@@ -36,9 +36,9 @@ pub struct Sensors {
     pub system_power: Value<f64>,
     /// Set while the Sensors page is closed, when ChiBeChi reads the Sensors
     /// only once in [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL) and
-    /// keeps that read's values until the next one: the timestamp of the Sample that read them. CPU and GPU
-    /// power are read for every Sample all the same. `None` when this Sample
-    /// read every value.
+    /// keeps that read's values until the next one: the timestamp of the
+    /// Sample that read them. CPU and GPU power are read for every Sample all
+    /// the same. `None` when this Sample read every value.
     pub slow_read_at: Option<Timestamp>,
 }
 
