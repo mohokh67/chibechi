@@ -5,15 +5,15 @@
 use std::rc::Rc;
 
 use chibechi_core::{
-    ActionReport, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES,
-    PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, PROCESS_THREADS,
-    Ports, Process, ProcessColumn, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread,
-    Unavailable, Value,
+    ActionReport, DataMode, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY,
+    PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS,
+    PROCESS_RESIDENT_MEMORY, PROCESS_THREADS, Ports, Process, ProcessColumn, ProcessDetail,
+    Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
-    StatefulInteractiveElement, Styled, UniformList, Window, div, prelude::FluentBuilder, px,
-    uniform_list,
+    ScrollStrategy, StatefulInteractiveElement, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::{
     ActiveTheme, IconName, Root, Selectable, Sizable, StyledExt,
@@ -23,11 +23,14 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::InstallHelper;
+use crate::keyboard;
+use crate::limited_mode;
 use crate::main_window::MainWindow;
 use crate::metric_view::{plain_words_tooltip, value_row};
+use crate::palette::open_to_network_row;
 use crate::ports_page::{CUT_SHORT, LIMITED_MODE, PortColumn, Row};
 use crate::process_actions::{self, RunAction};
+use crate::row_notes::RowNotes;
 
 /// How far each level of the parent/child tree is indented.
 const INDENT: f32 = 16.;
@@ -40,28 +43,32 @@ const TREE_ROWS: usize = 200;
 /// it this way from a click, so it works the same from any of them.
 pub fn open(process: &Process, window: &mut Window, cx: &mut App) {
     let process = process.clone();
-    update_main_window(window, cx, |main_window, cx| {
+    update_main_window(window, cx, |main_window, window, cx| {
         main_window.open_detail(process, cx);
+        main_window.focus_page(window, cx);
     });
 }
 
 /// Closes Process Detail, so ChiBeChi stops reading it, and shows the page
-/// again.
+/// again, with the focus back in its table if it has one.
 fn close(window: &mut Window, cx: &mut App) {
-    update_main_window(window, cx, MainWindow::close_detail);
+    update_main_window(window, cx, |main_window, window, cx| {
+        main_window.close_detail(cx);
+        main_window.focus_page(window, cx);
+    });
 }
 
 fn update_main_window(
     window: &mut Window,
     cx: &mut App,
-    update: impl FnOnce(&mut MainWindow, &mut Context<MainWindow>),
+    update: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>),
 ) {
     let main_window = window
         .root::<Root>()
         .flatten()
         .and_then(|root| root.read(cx).view().clone().downcast::<MainWindow>().ok());
     if let Some(main_window) = main_window {
-        main_window.update(cx, update);
+        main_window.update(cx, |main_window, cx| update(main_window, window, cx));
     }
 }
 
@@ -112,6 +119,39 @@ impl Section {
     }
 }
 
+/// A list of Process Detail, by its name.
+#[derive(Debug, Clone, Copy)]
+enum List {
+    Threads,
+    OpenFiles,
+    ListeningPorts,
+    Connections,
+    Environment,
+}
+
+impl List {
+    const COUNT: usize = 5;
+
+    fn name(self) -> &'static str {
+        match self {
+            List::Threads => "Threads",
+            List::OpenFiles => "Open Files",
+            List::ListeningPorts => "Listening Ports",
+            List::Connections => "Connections",
+            List::Environment => "Environment",
+        }
+    }
+}
+
+/// Where the keyboard is in a [`List`]. The selected line is a place in the
+/// list, not one thread or port: nothing acts on it, it only shows its notes
+/// and scrolls the list.
+#[derive(Default)]
+struct Lines {
+    selected: Option<usize>,
+    scroll: UniformListScrollHandle,
+}
+
 /// Process Detail of the open Process, while one is open.
 pub struct ProcessDetailPage {
     /// The Process as the user picked it, or `None` while Process Detail is
@@ -119,10 +159,15 @@ pub struct ProcessDetailPage {
     process: Option<Process>,
     /// What ChiBeChi read for it last, or `None` once it no longer runs.
     detail: Option<ProcessDetail>,
+    /// Whether the Helper is in use now, which decides whether a value that
+    /// needs it links to the install step.
+    mode: DataMode,
     section: Section,
     /// Whether the user asked to see the environment variables, which can
     /// hold passwords and keys.
     environment_shown: bool,
+    /// The place in each list, by `List as usize`.
+    lines: [Lines; List::COUNT],
     /// The newest Process Action on this Process, and its result.
     last_action: Option<ActionReport>,
 }
@@ -134,8 +179,10 @@ impl ProcessDetailPage {
         Self {
             process: None,
             detail: None,
+            mode: DataMode::LimitedMode,
             section: Section::Overview,
             environment_shown: false,
+            lines: Default::default(),
             last_action: None,
         }
     }
@@ -167,9 +214,10 @@ impl ProcessDetailPage {
     }
 
     /// Shows what ChiBeChi read for the open Process, or that it no longer
-    /// runs.
-    pub fn show(&mut self, detail: Option<ProcessDetail>, cx: &mut Context<Self>) {
+    /// runs, and the `mode` ChiBeChi runs in.
+    pub fn show(&mut self, detail: Option<ProcessDetail>, mode: DataMode, cx: &mut Context<Self>) {
         self.detail = detail;
+        self.mode = mode;
         cx.notify();
     }
 
@@ -189,7 +237,7 @@ impl ProcessDetailPage {
 }
 
 impl Render for ProcessDetailPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(picked) = &self.process else {
             return div().into_any_element();
         };
@@ -253,17 +301,17 @@ impl Render for ProcessDetailPage {
                         }
                     }));
                 let content = match self.section {
-                    Section::Overview => overview(detail, cx),
-                    Section::Threads => threads(&detail.fields.threads, cx),
-                    Section::OpenFiles => open_files(&detail.fields.open_files, cx),
-                    Section::Network => network(&detail.network, cx),
+                    Section::Overview => overview(detail, self.mode, cx),
+                    Section::Threads => self.threads(&detail.fields.threads, cx),
+                    Section::OpenFiles => self.open_files(&detail.fields.open_files, cx),
+                    Section::Network => self.network(&detail.network, cx),
                     Section::Environment => self.environment(&detail.fields, cx),
                 };
                 v_flex()
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .children(helper_notice(&detail.fields, window, cx))
+                    .children(helper_notice(&detail.fields, self.mode, cx))
                     .child(sections)
                     .child(div().flex_1().min_h_0().child(content))
                     .into_any_element()
@@ -314,42 +362,352 @@ impl ProcessDetailPage {
         let list = self.environment_shown.then(|| {
             let variables: Rc<[String]> = variables.0.clone().into();
             let font = cx.theme().mono_font_family.clone();
-            uniform_list("environment", variables.len(), move |range, _, _| {
-                range
-                    .map(|index| {
-                        div()
-                            .h(px(24.))
-                            .truncate()
-                            .font_family(font.clone())
-                            .child(variables[index].clone())
-                    })
-                    .collect()
-            })
-            .flex_1()
+            self.list(
+                List::Environment,
+                Vec::new(),
+                variables.len(),
+                |_| RowNotes::default(),
+                move |index, _| {
+                    div()
+                        .h(px(24.))
+                        .truncate()
+                        .font_family(font.clone())
+                        .child(variables[index].clone())
+                },
+                cx,
+            )
         });
         v_flex()
             .size_full()
             .gap_3()
             .child(notice)
             .child(div().child(toggle))
-            .children(list)
+            .children(list.map(|list| div().flex_1().min_h_0().child(list)))
+            .into_any_element()
+    }
+
+    /// The list `list` of `count` lines that `line` draws, under a header
+    /// with the name, width (`None` for the rest of the line) and hover text
+    /// of each column. It is a Tab stop: the arrow keys select a line, and
+    /// the `notes` of the selected one show below.
+    fn list<L: IntoElement + Styled>(
+        &self,
+        list: List,
+        columns: Vec<(&'static str, Option<f32>, &'static str)>,
+        count: usize,
+        notes: impl Fn(usize) -> RowNotes,
+        line: impl Fn(usize, &App) -> L + 'static,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let Lines { selected, scroll } = &self.lines[list as usize];
+        // The list may be shorter by now.
+        let selected = selected.filter(|&selected| selected < count);
+        let header = (!columns.is_empty()).then(|| {
+            h_flex()
+                .gap_4()
+                .pb_1()
+                .border_b_1()
+                .border_color(cx.theme().border)
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .children(columns.into_iter().map(|(name, width, summary)| {
+                    div()
+                        .id(name)
+                        .map(|cell| match width {
+                            Some(width) => cell.flex_none().w(px(width)),
+                            None => cell.flex_1().min_w_0(),
+                        })
+                        .child(name)
+                        .tooltip(plain_words_tooltip(summary))
+                }))
+        });
+        let lines = uniform_list("lines", count, move |range, _, cx| {
+            range
+                .map(|index| {
+                    let line = line(index, cx);
+                    if selected == Some(index) {
+                        line.bg(cx.theme().table_active)
+                    } else {
+                        line
+                    }
+                })
+                .collect()
+        })
+        .track_scroll(scroll);
+        let page = cx.weak_entity();
+        let content = v_flex()
+            .id(list.name())
+            .size_full()
+            .gap_1()
+            .children(header)
+            .child(lines.flex_1())
+            .children(selected.and_then(|selected| notes(selected).render(cx)));
+        keyboard::steps(content, selected, count, move |index, _, cx| {
+            // The page is gone only when its window has closed.
+            let _ = page.update(cx, |page, cx| {
+                let lines = &mut page.lines[list as usize];
+                lines.selected = Some(index);
+                lines.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
+                cx.notify();
+            });
+        })
+        .into_any_element()
+    }
+
+    /// Every thread, the busiest first.
+    fn threads(&self, threads: &Value<Vec<Thread>>, cx: &Context<Self>) -> AnyElement {
+        let threads: Rc<[Thread]> = match threads {
+            Value::Available(threads) => threads.clone().into(),
+            Value::Unavailable(reason) => return unavailable(reason, cx),
+        };
+        let columns = vec![
+            (
+                "Thread",
+                None,
+                "The name the program gave the thread, if any.",
+            ),
+            (
+                "ID",
+                Some(120.),
+                "The number macOS gives the thread, which no other thread on this Mac has.",
+            ),
+            (THREAD_CPU.name, Some(80.), THREAD_CPU.summary),
+        ];
+        let notes = |index: usize| match &threads[index].cpu_percent {
+            Value::Available(_) => RowNotes::default(),
+            Value::Unavailable(reason) => [(THREAD_CPU.name, reason.to_string())]
+                .into_iter()
+                .collect(),
+        };
+        let lines = threads.clone();
+        let line = move |index: usize, cx: &App| {
+            let thread = &lines[index];
+            let muted = cx.theme().muted_foreground;
+            let name = if thread.name.is_empty() {
+                div().text_color(muted).child("No name")
+            } else {
+                div().child(thread.name.clone())
+            };
+            let cpu = match &thread.cpu_percent {
+                Value::Available(_) => THREAD_CPU.format(&thread.cpu_percent).into_any_element(),
+                // Too long for the column: the reason is in the tooltip.
+                Value::Unavailable(reason) => div()
+                    .id(("thread-cpu", index))
+                    .text_color(muted)
+                    .child("Unavailable")
+                    .tooltip(plain_words_tooltip(reason.text()))
+                    .into_any_element(),
+            };
+            h_flex()
+                .h(px(24.))
+                .gap_4()
+                .child(name.flex_1().min_w_0().truncate())
+                .child(div().flex_none().w(px(120.)).child(thread.id.to_string()))
+                .child(div().flex_none().w(px(80.)).child(cpu))
+        };
+        self.list(List::Threads, columns, threads.len(), notes, line, cx)
+    }
+
+    /// Every open file, folder, pipe and socket, by descriptor.
+    fn open_files(&self, files: &Value<Vec<OpenFile>>, cx: &Context<Self>) -> AnyElement {
+        let files: Rc<[OpenFile]> = match files {
+            Value::Available(files) => files.clone().into(),
+            Value::Unavailable(reason) => return unavailable(reason, cx),
+        };
+        let columns = vec![
+            (
+                "Descriptor",
+                Some(90.),
+                "The number the Process uses for it, such as 1 for its output.",
+            ),
+            (
+                "Kind",
+                Some(100.),
+                "A file, folder or device; a pipe; a socket; or an event queue.",
+            ),
+            (
+                "Path",
+                None,
+                "Where it is on disk, for a file, folder or device.",
+            ),
+        ];
+        let count = files.len();
+        let line = move |index: usize, _: &App| {
+            let file = &files[index];
+            h_flex()
+                .h(px(24.))
+                .gap_4()
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(90.))
+                        .child(file.descriptor.to_string()),
+                )
+                .child(div().flex_none().w(px(100.)).child(file.kind.name()))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(file.path.clone().unwrap_or_default()),
+                )
+        };
+        self.list(
+            List::OpenFiles,
+            columns,
+            count,
+            |_| RowNotes::default(),
+            line,
+            cx,
+        )
+    }
+
+    /// The Listening Ports and Connections of the Process, as the newest Sample
+    /// saw them.
+    fn network(&self, network: &Value<Ports>, cx: &Context<Self>) -> AnyElement {
+        let ports = match network {
+            Value::Available(ports) => ports,
+            Value::Unavailable(Unavailable::NeedsEarlierSample) => {
+                return div()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Reading the socket list.")
+                    .into_any_element();
+            }
+            Value::Unavailable(reason) => {
+                return v_flex()
+                    .gap_2()
+                    .child(unavailable(reason, cx))
+                    .when(*reason == Unavailable::NeedsHelper, |part| {
+                        part.child(
+                            div()
+                                .text_sm()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(LIMITED_MODE),
+                        )
+                    })
+                    .into_any_element();
+            }
+        };
+        v_flex()
+            .size_full()
+            .gap_4()
+            .when(ports.cut_short, |part| {
+                part.child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(CUT_SHORT),
+                )
+            })
+            .child(
+                self.port_list(
+                    List::ListeningPorts,
+                    "This Process waits for no connections.",
+                    LISTENING_COLUMNS,
+                    ports
+                        .listening_ports
+                        .iter()
+                        .cloned()
+                        .map(Row::Listening)
+                        .collect(),
+                    cx,
+                ),
+            )
+            .child(
+                self.port_list(
+                    List::Connections,
+                    "This Process has no open Connections.",
+                    CONNECTION_COLUMNS,
+                    ports
+                        .connections
+                        .iter()
+                        .cloned()
+                        .map(Row::Connection)
+                        .collect(),
+                    cx,
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// One list of the network section, under its name, or `empty` when it
+    /// has no rows. A Listening Port open to the network stands out, as on the
+    /// Ports page.
+    fn port_list(
+        &self,
+        list: List,
+        empty: &'static str,
+        columns: &'static [PortColumn],
+        rows: Vec<Row>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        if rows.is_empty() {
+            return v_flex()
+                .gap_1()
+                .child(heading(list.name()))
+                .child(div().text_color(cx.theme().muted_foreground).child(empty))
+                .into_any_element();
+        }
+        let header = columns
+            .iter()
+            .map(|column| (column.name(), Some(column.width()), column.summary()))
+            .collect();
+        let rows: Rc<[Row]> = rows.into();
+        let lines = rows.clone();
+        let line = move |index: usize, cx: &App| {
+            let row = &lines[index];
+            h_flex()
+                .h(px(24.))
+                .gap_4()
+                .when(row.is_open_to_network(), |line| {
+                    line.bg(open_to_network_row(cx.theme()))
+                })
+                .children(columns.iter().map(|&column| {
+                    div()
+                        .flex_none()
+                        .w(px(column.width()))
+                        .child(row.cell_element(column, index, cx))
+                }))
+        };
+        let notes = |index: usize| rows[index].notes(columns);
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .gap_1()
+            .child(heading(list.name()))
+            .child(self.list(list, header, rows.len(), notes, line, cx))
             .into_any_element()
     }
 }
 
+/// The columns of the Listening Ports of one Process: the Ports page's,
+/// without the owner.
+const LISTENING_COLUMNS: &[PortColumn] = &[
+    PortColumn::Port,
+    PortColumn::Protocol,
+    PortColumn::Address,
+    PortColumn::Exposure,
+    PortColumn::State,
+];
+
+/// The columns of the Connections of one Process.
+const CONNECTION_COLUMNS: &[PortColumn] = &[
+    PortColumn::LocalPort,
+    PortColumn::Protocol,
+    PortColumn::RemoteAddress,
+    PortColumn::State,
+    PortColumn::BytesIn,
+    PortColumn::BytesOut,
+    PortColumn::OpenSince,
+];
+
 /// Says that macOS hides part of the Process until the Helper is installed,
-/// with the link that installs it, once ChiBeChi offers the Helper.
-fn helper_notice(fields: &DetailFields, window: &Window, cx: &App) -> Option<AnyElement> {
-    if !fields.needs_helper() {
+/// with the link that installs it. Not with the Helper in use: installing it
+/// again would not fill what it does not give.
+fn helper_notice(fields: &DetailFields, mode: DataMode, cx: &App) -> Option<AnyElement> {
+    if mode != DataMode::LimitedMode || !fields.needs_helper() {
         return None;
     }
-    let install = window.is_action_available(&InstallHelper, cx).then(|| {
-        Button::new("install-helper")
-            .link()
-            .small()
-            .label("Install the Helper")
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(InstallHelper), cx))
-    });
     let notice = h_flex()
         .gap_3()
         .p_3()
@@ -361,7 +719,7 @@ fn helper_notice(fields: &DetailFields, window: &Window, cx: &App) -> Option<Any
             "macOS shows ChiBeChi only part of this Process. The parts marked \"needs the \
              Helper\" show once the Helper is installed.",
         )
-        .children(install);
+        .child(limited_mode::install_link("install-helper", "Install Helper").small());
     Some(notice.into_any_element())
 }
 
@@ -405,7 +763,7 @@ fn fact(label: &'static str, value: Value<String>, cx: &App) -> impl IntoElement
 
 /// The command line, the parent/child tree, the memory breakdown and the
 /// counters.
-fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
+fn overview(detail: &ProcessDetail, mode: DataMode, cx: &App) -> AnyElement {
     let process = &detail.process;
     let fields = &detail.fields;
     let command_line = match fields.command_line_text() {
@@ -445,12 +803,22 @@ fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
                 .gap_2()
                 .child(heading("Memory"))
                 .child(numbers(vec![
-                    value_row(&PROCESS_FOOTPRINT, &fields.memory.footprint_bytes)
+                    value_row(&PROCESS_FOOTPRINT, &fields.memory.footprint_bytes, mode, cx)
                         .into_any_element(),
-                    value_row(&PROCESS_RESIDENT_MEMORY, &fields.memory.resident_bytes)
-                        .into_any_element(),
-                    value_row(&PROCESS_COMPRESSED_MEMORY, &fields.memory.compressed_bytes)
-                        .into_any_element(),
+                    value_row(
+                        &PROCESS_RESIDENT_MEMORY,
+                        &fields.memory.resident_bytes,
+                        mode,
+                        cx,
+                    )
+                    .into_any_element(),
+                    value_row(
+                        &PROCESS_COMPRESSED_MEMORY,
+                        &fields.memory.compressed_bytes,
+                        mode,
+                        cx,
+                    )
+                    .into_any_element(),
                 ]))
                 .child(
                     div()
@@ -467,11 +835,17 @@ fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
                 .gap_2()
                 .child(heading("Activity"))
                 .child(numbers(vec![
-                    value_row(&PROCESS_CPU, &process.cpu_percent).into_any_element(),
-                    value_row(&PROCESS_THREADS, &process.threads).into_any_element(),
-                    value_row(&PROCESS_PAGE_FAULTS, &fields.page_faults).into_any_element(),
-                    value_row(&PROCESS_CONTEXT_SWITCHES, &fields.context_switches)
+                    value_row(&PROCESS_CPU, &process.cpu_percent, mode, cx).into_any_element(),
+                    value_row(&PROCESS_THREADS, &process.threads, mode, cx).into_any_element(),
+                    value_row(&PROCESS_PAGE_FAULTS, &fields.page_faults, mode, cx)
                         .into_any_element(),
+                    value_row(
+                        &PROCESS_CONTEXT_SWITCHES,
+                        &fields.context_switches,
+                        mode,
+                        cx,
+                    )
+                    .into_any_element(),
                 ]))
                 // CPU and threads come from the newest Sample, which keeps an
                 // idle Process's earlier read.
@@ -554,275 +928,4 @@ fn tree_row(process: &Process, depth: usize) -> impl IntoElement {
         .label(title(process))
         .tooltip("Opens the Process Detail of this Process.")
         .on_click(move |_, window, cx| open(&open_process, window, cx))
-}
-
-/// A list of `rows` under a header with the name, width (`None` for the
-/// rest of the row) and hover text of each column.
-fn list(
-    columns: Vec<(&'static str, Option<f32>, &'static str)>,
-    rows: UniformList,
-    cx: &App,
-) -> AnyElement {
-    let header = h_flex()
-        .gap_4()
-        .pb_1()
-        .border_b_1()
-        .border_color(cx.theme().border)
-        .text_sm()
-        .text_color(cx.theme().muted_foreground)
-        .children(columns.into_iter().map(|(name, width, summary)| {
-            div()
-                .id(name)
-                .map(|cell| match width {
-                    Some(width) => cell.flex_none().w(px(width)),
-                    None => cell.flex_1().min_w_0(),
-                })
-                .child(name)
-                .tooltip(plain_words_tooltip(summary))
-        }));
-    v_flex()
-        .size_full()
-        .gap_1()
-        .child(header)
-        .child(rows.flex_1())
-        .into_any_element()
-}
-
-/// Every thread, the busiest first.
-fn threads(threads: &Value<Vec<Thread>>, cx: &App) -> AnyElement {
-    let threads: Rc<[Thread]> = match threads {
-        Value::Available(threads) => threads.clone().into(),
-        Value::Unavailable(reason) => return unavailable(reason, cx),
-    };
-    let columns = vec![
-        (
-            "Thread",
-            None,
-            "The name the program gave the thread, if any.",
-        ),
-        (
-            "ID",
-            Some(120.),
-            "The number macOS gives the thread, which no other thread on this Mac has.",
-        ),
-        (THREAD_CPU.name, Some(80.), THREAD_CPU.summary),
-    ];
-    let rows = uniform_list("threads", threads.len(), move |range, _, cx| {
-        range
-            .map(|index| {
-                let thread = &threads[index];
-                let muted = cx.theme().muted_foreground;
-                let name = if thread.name.is_empty() {
-                    div().text_color(muted).child("No name")
-                } else {
-                    div().child(thread.name.clone())
-                };
-                let cpu = match &thread.cpu_percent {
-                    Value::Available(_) => {
-                        THREAD_CPU.format(&thread.cpu_percent).into_any_element()
-                    }
-                    // Too long for the column: the reason is in the tooltip.
-                    Value::Unavailable(reason) => div()
-                        .id(("thread-cpu", index))
-                        .text_color(muted)
-                        .child("Unavailable")
-                        .tooltip(plain_words_tooltip(reason.text()))
-                        .into_any_element(),
-                };
-                h_flex()
-                    .h(px(24.))
-                    .gap_4()
-                    .child(name.flex_1().min_w_0().truncate())
-                    .child(div().flex_none().w(px(120.)).child(thread.id.to_string()))
-                    .child(div().flex_none().w(px(80.)).child(cpu))
-            })
-            .collect()
-    });
-    list(columns, rows, cx)
-}
-
-/// Every open file, folder, pipe and socket, by descriptor.
-fn open_files(files: &Value<Vec<OpenFile>>, cx: &App) -> AnyElement {
-    let files: Rc<[OpenFile]> = match files {
-        Value::Available(files) => files.clone().into(),
-        Value::Unavailable(reason) => return unavailable(reason, cx),
-    };
-    let columns = vec![
-        (
-            "Descriptor",
-            Some(90.),
-            "The number the Process uses for it, such as 1 for its output.",
-        ),
-        (
-            "Kind",
-            Some(100.),
-            "A file, folder or device; a pipe; a socket; or an event queue.",
-        ),
-        (
-            "Path",
-            None,
-            "Where it is on disk, for a file, folder or device.",
-        ),
-    ];
-    let rows = uniform_list("open-files", files.len(), move |range, _, _| {
-        range
-            .map(|index| {
-                let file = &files[index];
-                h_flex()
-                    .h(px(24.))
-                    .gap_4()
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(90.))
-                            .child(file.descriptor.to_string()),
-                    )
-                    .child(div().flex_none().w(px(100.)).child(file.kind.name()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(file.path.clone().unwrap_or_default()),
-                    )
-            })
-            .collect()
-    });
-    list(columns, rows, cx)
-}
-
-/// The columns of the Listening Ports of one Process: the Ports page's,
-/// without the owner.
-const LISTENING_COLUMNS: &[PortColumn] = &[
-    PortColumn::Port,
-    PortColumn::Protocol,
-    PortColumn::Address,
-    PortColumn::Exposure,
-    PortColumn::State,
-];
-
-/// The columns of the Connections of one Process.
-const CONNECTION_COLUMNS: &[PortColumn] = &[
-    PortColumn::LocalPort,
-    PortColumn::Protocol,
-    PortColumn::RemoteAddress,
-    PortColumn::State,
-    PortColumn::BytesIn,
-    PortColumn::BytesOut,
-    PortColumn::OpenSince,
-];
-
-/// The Listening Ports and Connections of the Process, as the newest Sample
-/// saw them.
-fn network(network: &Value<Ports>, cx: &App) -> AnyElement {
-    let ports = match network {
-        Value::Available(ports) => ports,
-        Value::Unavailable(Unavailable::NeedsEarlierSample) => {
-            return div()
-                .text_color(cx.theme().muted_foreground)
-                .child("Reading the socket list.")
-                .into_any_element();
-        }
-        Value::Unavailable(reason) => {
-            return v_flex()
-                .gap_2()
-                .child(unavailable(reason, cx))
-                .when(*reason == Unavailable::NeedsHelper, |part| {
-                    part.child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(LIMITED_MODE),
-                    )
-                })
-                .into_any_element();
-        }
-    };
-    v_flex()
-        .size_full()
-        .gap_4()
-        .when(ports.cut_short, |part| {
-            part.child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(CUT_SHORT),
-            )
-        })
-        .child(port_list(
-            "Listening Ports",
-            "This Process waits for no connections.",
-            LISTENING_COLUMNS,
-            ports
-                .listening_ports
-                .iter()
-                .cloned()
-                .map(Row::Listening)
-                .collect(),
-            cx,
-        ))
-        .child(port_list(
-            "Connections",
-            "This Process has no open Connections.",
-            CONNECTION_COLUMNS,
-            ports
-                .connections
-                .iter()
-                .cloned()
-                .map(Row::Connection)
-                .collect(),
-            cx,
-        ))
-        .into_any_element()
-}
-
-/// One list of the network section, under its `title`, or `empty` when it
-/// has no rows. A Listening Port open to the network stands out, as on the
-/// Ports page.
-fn port_list(
-    title: &'static str,
-    empty: &'static str,
-    columns: &'static [PortColumn],
-    rows: Vec<Row>,
-    cx: &App,
-) -> AnyElement {
-    if rows.is_empty() {
-        return v_flex()
-            .gap_1()
-            .child(heading(title))
-            .child(div().text_color(cx.theme().muted_foreground).child(empty))
-            .into_any_element();
-    }
-    let header = columns
-        .iter()
-        .map(|column| (column.name(), Some(column.width()), column.summary()))
-        .collect();
-    let rows: Rc<[Row]> = rows.into();
-    let items = uniform_list(title, rows.len(), move |range, _, cx| {
-        range
-            .map(|index| {
-                let row = &rows[index];
-                h_flex()
-                    .id((title, index))
-                    .h(px(24.))
-                    .gap_4()
-                    .when(row.is_open_to_network(), |line| {
-                        line.bg(cx.theme().warning.opacity(0.12))
-                    })
-                    .children(columns.iter().map(|&column| {
-                        div()
-                            .flex_none()
-                            .w(px(column.width()))
-                            .child(row.cell_element(column, index, cx))
-                    }))
-            })
-            .collect()
-    });
-    v_flex()
-        .flex_1()
-        .min_h_0()
-        .gap_1()
-        .child(heading(title))
-        .child(list(header, items, cx))
-        .into_any_element()
 }

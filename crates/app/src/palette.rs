@@ -23,6 +23,9 @@ use gpui_component::{Theme, ThemeColor};
 /// How strongly a Level color covers the background.
 const TINT_OPACITY: f32 = 0.35;
 
+/// How strongly [`open_to_network_row`] covers the row.
+const ROW_TINT_OPACITY: f32 = 0.12;
+
 /// How strongly a Level's pattern covers its tint.
 const PATTERN_OPACITY: f32 = 0.6;
 
@@ -64,6 +67,12 @@ pub fn level_area(level: Level) -> Div {
         .overflow_hidden()
         .bg(level_color(level))
         .children(pattern)
+}
+
+/// The background of the row of a Listening Port open to the network. The
+/// row's Exposure says it in words; the tint only makes it stand out.
+pub fn open_to_network_row(theme: &ThemeColor) -> Hsla {
+    theme.warning.opacity(ROW_TINT_OPACITY)
 }
 
 fn base(level: Level) -> u32 {
@@ -117,17 +126,23 @@ fn use_system_appearance(window: &mut Window, cx: &mut App) {
 }
 
 /// `colors` with the ones that fail the checks in the tests replaced. The
-/// selected table row is too faint to find in both appearances. In light
-/// appearance the focus ring is too faint, and the success, warning and
-/// danger colors are too light for text (a Process Action's result) and for
-/// white text on them (the Suspended tag, the Force Kill button). In dark
-/// appearance the Suspended tag's text is too dark.
+/// selected table row and the focus ring are too faint to find in both
+/// appearances. The ring is almost as strong as text, because
+/// gpui-component draws it at half strength. Muted text is too faint on a
+/// selected row and on that of a port open to the network. In light
+/// appearance the success, warning and danger colors are too light for text
+/// (a Process Action's result) and for white text on them (the Suspended tag,
+/// the Force Kill button). In dark appearance the Suspended tag's text is too
+/// dark.
 fn readable(mut colors: ThemeColor, dark: bool) -> ThemeColor {
     if dark {
+        colors.ring = rgb(0xD4D4D4).into();
+        colors.muted_foreground = rgb(0xADADAD).into();
         colors.warning_foreground = rgb(0x0A0A0A).into();
         colors.table_active = rgb(0x1E3A8A).into();
     } else {
-        colors.ring = rgb(0x525252).into();
+        colors.ring = rgb(0x171717).into();
+        colors.muted_foreground = rgb(0x595959).into();
         colors.success = rgb(0x15803D).into();
         colors.warning = rgb(0xA16207).into();
         colors.danger = rgb(0xB91C1C).into();
@@ -192,6 +207,11 @@ mod tests {
 
     /// The smallest contrast ratio for a chart line or a focus ring.
     const LINE_CONTRAST: f32 = 3.0;
+
+    /// How strongly gpui-component draws the ring around a focused control
+    /// (its private `FOCUS_RING_OPACITY`). A control with no border, such as a
+    /// row of a top 5 list or a "?" button, shows nothing else.
+    const RING_OPACITY: f32 = 0.5;
 
     /// The gpui-component themes as ChiBeChi shows them.
     fn themes() -> [(&'static str, ThemeColor); 2] {
@@ -312,19 +332,153 @@ mod tests {
         }
     }
 
+    /// The text of the pages with a table: every kind of text on every kind
+    /// of row.
+    #[test]
+    fn table_text_is_readable_on_every_row() {
+        let mut faint = Vec::new();
+        for (appearance, theme) in themes() {
+            for (row, background) in rows(&theme) {
+                for (name, text) in [
+                    ("text", theme.foreground),
+                    // A value of an idle Process, "Unavailable", a host name.
+                    ("muted text", theme.muted_foreground),
+                    // A value that needs the Helper.
+                    ("link", theme.link),
+                ] {
+                    let ratio = contrast(text, background);
+                    if ratio < TEXT_CONTRAST {
+                        faint.push(format!("{name} on a {row} row in {appearance}: {ratio:.2}"));
+                    }
+                }
+            }
+        }
+        assert!(faint.is_empty(), "{faint:#?}");
+    }
+
+    /// The text of what the newer pages and windows draw on a color of its
+    /// own.
+    #[test]
+    fn text_of_cards_dialogs_and_controls_is_readable() {
+        for (appearance, theme) in themes() {
+            let pairs = [
+                (
+                    "Open to network tag",
+                    theme.warning_foreground,
+                    theme.warning,
+                ),
+                (
+                    "This Mac only tag",
+                    theme.secondary_foreground,
+                    theme.secondary,
+                ),
+                // An Overview tile under the pointer.
+                ("tile", theme.foreground, theme.list_hover),
+                (
+                    "muted text in a popover",
+                    theme.muted_foreground,
+                    theme.popover,
+                ),
+                (
+                    "Install Helper button",
+                    theme.button_primary_foreground,
+                    theme.button_primary,
+                ),
+                // The picked time range, view or section.
+                (
+                    "picked button",
+                    theme.button_foreground,
+                    theme.button_active,
+                ),
+                (
+                    "Limited Mode link in the sidebar",
+                    theme.link,
+                    theme.sidebar,
+                ),
+            ];
+            for (name, text, background) in pairs {
+                let ratio = contrast(text, over(background, theme.background));
+                assert!(ratio >= TEXT_CONTRAST, "{name} in {appearance}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// Shapes with a meaning and no text on them.
+    #[test]
+    fn marks_and_bars_stand_out() {
+        for (appearance, theme) in themes() {
+            let pairs = [
+                // A Finding's bars for a metric with no Levels.
+                ("Diagnosis bar", theme.muted_foreground, theme.background),
+                ("picked moment", theme.foreground, theme.background),
+                ("Limited Mode dot", theme.warning, theme.sidebar),
+                ("Full data dot", theme.success, theme.sidebar),
+                ("Helper notice border", theme.warning, theme.background),
+                ("switch that is on", theme.primary, theme.background),
+            ];
+            for (name, mark, background) in pairs {
+                let ratio = contrast(mark, over(background, theme.background));
+                assert!(ratio >= LINE_CONTRAST, "{name} in {appearance}: {ratio:.2}");
+            }
+        }
+    }
+
+    /// The colors that only help find what the words next to them say, and
+    /// so must still differ for every kind of color vision.
+    #[test]
+    fn port_and_mode_colors_stay_apart_under_color_blindness() {
+        for (appearance, theme) in themes() {
+            assert_apart(
+                over(theme.warning, theme.background),
+                over(theme.secondary, theme.background),
+                &format!("the two Exposure tags in {appearance}"),
+            );
+            assert_apart(
+                over(theme.primary, theme.background),
+                over(theme.switch, theme.background),
+                &format!("a switch on and off in {appearance}"),
+            );
+        }
+    }
+
+    /// Every background a table row can have, by name.
+    fn rows(theme: &ThemeColor) -> [(&'static str, Rgba); 5] {
+        let plain = over(theme.table, theme.background);
+        let striped = over(theme.table_even, plain);
+        let open = open_to_network_row(theme);
+        [
+            ("plain", plain),
+            ("striped", striped),
+            ("open to network", over(open, plain)),
+            ("striped open to network", over(open, striped)),
+            ("selected", over(theme.table_active, plain)),
+        ]
+    }
+
     #[test]
     fn keyboard_focus_stands_out() {
         for (appearance, theme) in themes() {
-            let ring = contrast(theme.ring, theme.background.into());
-            assert!(
-                ring >= LINE_CONTRAST,
-                "focus ring in {appearance}: {ring:.2}"
-            );
+            for (name, background) in [
+                ("a page", theme.background),
+                ("the sidebar", theme.sidebar),
+                ("a popover or dialog", theme.popover),
+                ("a table", theme.table),
+            ] {
+                let background = over(background, theme.background);
+                let ring = contrast(theme.ring.opacity(RING_OPACITY), background);
+                assert!(
+                    ring >= LINE_CONTRAST,
+                    "focus ring on {name} in {appearance}: {ring:.2}"
+                );
+            }
             let selected = over(theme.table_active, theme.table);
-            for (name, row) in [("plain", theme.table), ("striped", theme.table_even)] {
+            for (name, row) in rows(&theme)
+                .into_iter()
+                .filter(|(name, _)| *name != "selected")
+            {
                 assert_apart(
                     selected,
-                    over(row, theme.table),
+                    row,
                     &format!("selected row and {name} row in {appearance}"),
                 );
             }

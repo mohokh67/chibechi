@@ -18,6 +18,7 @@ mod process_actions;
 mod process_detail_page;
 mod processes_page;
 mod recorder;
+mod row_notes;
 mod sampler;
 mod sensors_page;
 mod settings;
@@ -61,19 +62,19 @@ fn main() {
         open_at_login::init(cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
-        cx.on_action(|_: &OpenSettings, cx| settings_window::open(cx));
-        cx.on_action(|_: &OpenMainWindow, cx| main_window::open(cx));
+        windows::on_action(cx, |_: &OpenSettings, cx| settings_window::open(cx));
+        windows::on_action(cx, |_: &OpenMainWindow, cx| main_window::open(cx));
         cx.on_action(|_: &InstallHelper, cx| helper_menu::install(cx));
         cx.on_action(|_: &UninstallHelper, cx| helper_menu::uninstall(cx));
         cx.on_action(|_: &Hide, cx| cx.hide());
-        cx.on_action(|_: &Minimize, cx| {
+        windows::on_action(cx, |_: &Minimize, cx| {
             if let Some(window) = cx.active_window() {
                 window
                     .update(cx, |_, window, _| window.minimize_window())
                     .ok();
             }
         });
-        cx.on_action(|_: &CloseWindow, cx| {
+        windows::on_action(cx, |_: &CloseWindow, cx| {
             if let Some(window) = cx.active_window() {
                 window
                     .update(cx, |_, window, _| window.remove_window())

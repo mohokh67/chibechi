@@ -4,7 +4,6 @@
 //! [`TimeRangeView`], so it follows the picked range by itself.
 
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use chibechi_core::{
@@ -22,7 +21,7 @@ use gpui_component::{
 };
 use jiff::tz::TimeZone;
 
-use crate::metric_view::{self, RangePoint, plain_words_tooltip};
+use crate::metric_view::{self, OnPick, RangePoint, plain_words_tooltip};
 use crate::{settings, top_list};
 
 /// How long a range shows what it read from History before it reads it
@@ -33,9 +32,6 @@ const REFRESH_EVERY: Duration = Duration::from_secs(60);
 
 /// How a moment from History is written, such as "Tue 23 Dec 03:04".
 const MOMENT_FORMAT: &str = "%a %-d %b %H:%M";
-
-/// What to do when the user picks a moment on a chart.
-pub type OnPick = Rc<dyn Fn(Timestamp, &mut Window, &mut App)>;
 
 /// The picked time range and moment, and what was last read from History
 /// for them.
@@ -129,18 +125,15 @@ impl TimeRangeView {
             query(range).map(|points| range_points(points, range))
         });
         match points {
-            Ok(points) => {
-                let on_pick = self.on_pick.clone();
-                metric_view::range_chart(
-                    metric,
-                    points,
-                    range,
-                    self.moment,
-                    move |moment, window, cx| on_pick(moment, window, cx),
-                    cx,
-                )
-                .into_any_element()
-            }
+            Ok(points) => metric_view::range_chart(
+                metric,
+                points,
+                range,
+                self.moment,
+                self.on_pick.clone(),
+                cx,
+            )
+            .into_any_element(),
             Err(error) => div().child(error.to_string()).into_any_element(),
         }
     }
@@ -154,7 +147,7 @@ impl TimeRangeView {
         cx: &App,
     ) -> AnyElement {
         if self.range == TimeRange::Live {
-            top_list::render(resource, monitor.processes(), cx).into_any_element()
+            top_list::render(resource, monitor, cx).into_any_element()
         } else {
             top_list::render_saved(resource, self.saved_processes(monitor), cx).into_any_element()
         }
@@ -168,8 +161,8 @@ impl TimeRangeView {
     ) -> Result<(String, &[Process]), String> {
         let Some(moment) = self.moment else {
             return Err(String::from(
-                "Click a moment on a chart, such as Total CPU load on the CPU page, to see \
-                 the Processes History saved for it.",
+                "Pick a moment on a chart, such as Total CPU load on the CPU page, with a click \
+                 or the arrow keys, to see the Processes History saved for it.",
             ));
         };
         let read_at = &mut self.read_at;

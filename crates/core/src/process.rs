@@ -116,6 +116,19 @@ impl ProcessColumn {
         }
     }
 
+    /// Whether the Helper reads this column for a Protected Process. It does
+    /// not read disk or network use, so those stay "needs the Helper" with it
+    /// in use too.
+    pub fn read_by_helper(self) -> bool {
+        matches!(
+            self,
+            ProcessColumn::Cpu
+                | ProcessColumn::Memory
+                | ProcessColumn::Threads
+                | ProcessColumn::Path
+        )
+    }
+
     /// What the column shows for `process`, as the user reads it ("12.3%",
     /// "976 KB", "root"), or why it is unavailable.
     pub fn text(self, process: &Process) -> Value<String> {

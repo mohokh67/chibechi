@@ -17,6 +17,7 @@ use gpui::{
 use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::diagnosis_page::{duration_text, impact, muted, slow_since};
+use crate::keyboard;
 use crate::main_window::{OpenPage, Page};
 use crate::metric_view;
 use crate::time_range::{TimeRangeView, moment_text};
@@ -128,15 +129,17 @@ fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
         TopFinding::Live(None) => {
             muted("The Diagnosis found nothing that slows this Mac down.", cx).into_any_element()
         }
-        TopFinding::Live(Some(finding)) => finding_card(
-            clickable("top-finding", Page::Diagnosis, open, cx),
-            finding.level,
-            &finding.title,
-            slow_since(finding),
-            cx,
+        TopFinding::Live(Some(finding)) => keyboard::tab_stop(
+            finding_card(
+                clickable("top-finding", Page::Diagnosis, open, cx),
+                finding.level,
+                &finding.title,
+                slow_since(finding),
+                cx,
+            )
+            .child(div().child(finding.explanation.clone()))
+            .children(finding.idle_note.clone().map(|note| muted(note, cx))),
         )
-        .child(div().child(finding.explanation.clone()))
-        .children(finding.idle_note.clone().map(|note| muted(note, cx)))
         .into_any_element(),
         TopFinding::Saved(range, None) => muted(
             format!("The Diagnosis found nothing that slowed this Mac down in the last {range}."),
@@ -184,14 +187,16 @@ fn finding_card(
 /// A tile with `values`, the main values of one part of the Mac, which
 /// opens its page.
 fn tile_card(tile: Tile, values: &[TileValue], open: &OpenPage, cx: &App) -> impl IntoElement {
-    clickable(tile.name(), Page::of(tile), open, cx)
-        .gap_2()
-        .child(div().text_lg().font_semibold().child(tile.name()))
-        .children(
-            values
-                .iter()
-                .map(|shown| metric_view::value_line(shown.metric, &shown.value)),
-        )
+    keyboard::tab_stop(
+        clickable(tile.name(), Page::of(tile), open, cx)
+            .gap_2()
+            .child(div().text_lg().font_semibold().child(tile.name()))
+            .children(
+                values
+                    .iter()
+                    .map(|shown| metric_view::value_line(shown.metric, &shown.value)),
+            ),
+    )
 }
 
 /// A bordered box.
@@ -204,7 +209,8 @@ fn card(id: &'static str, cx: &App) -> Stateful<Div> {
         .rounded(cx.theme().radius)
 }
 
-/// A bordered box that opens `page` when clicked.
+/// A bordered box that opens `page` when clicked. Put it in
+/// [`keyboard::tab_stop`], so the keyboard can click it.
 fn clickable(id: &'static str, page: Page, open: &OpenPage, cx: &App) -> Stateful<Div> {
     let open = open.clone();
     let hover = cx.theme().list_hover;

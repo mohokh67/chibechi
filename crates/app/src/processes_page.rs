@@ -8,9 +8,9 @@ use chibechi_core::{
     TableRow, Unavailable, Value, process_rows, process_table, without_system_processes,
 };
 use gpui::{
-    App, AppContext, Context, Entity, EventEmitter, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement, Styled, Subscription, Window, div,
-    prelude::FluentBuilder, px,
+    App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
@@ -28,6 +28,7 @@ use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 use crate::process_actions::{self, RunAction};
 use crate::process_detail_page;
+use crate::row_notes::{self, RowNotes};
 use crate::settings;
 
 /// The order of the rows while no column is sorted.
@@ -188,11 +189,15 @@ impl ProcessesPage {
     }
 
     /// Puts the focus in the search field, with its text selected.
-    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.update(cx, |search, cx| {
-            search.focus(window, cx);
-            search.select_all(window, cx);
-        });
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        keyboard::focus_search(&self.search, window, cx);
+    }
+
+    /// The focus of the table, while the page shows it.
+    pub fn table_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let table = self.table.read(cx);
+        table.delegate().processes.as_ref().ok()?;
+        Some(table.focus_handle(cx))
     }
 
     /// Shows (`open`) or hides the rows under the selected row.
@@ -276,7 +281,10 @@ impl Render for ProcessesPage {
                             .small()
                             .accessibility_label("Processes"),
                     );
-                (count, table.into_any_element())
+                let install_link =
+                    selected.is_some_and(|subject| links_to_install(subject, rows.mode));
+                let body = row_notes::below(table, selected.map(notes), install_link, cx);
+                (count, body.into_any_element())
             }
             Err(reason) => (
                 String::new(),
@@ -656,7 +664,7 @@ impl TableDelegate for ProcessTable {
                 ("unavailable", col_ix),
                 "Unavailable",
                 &reason,
-                self.mode,
+                self.mode.column_links_to_install(column, &reason),
                 cx,
             ),
         }
@@ -685,6 +693,31 @@ impl TableDelegate for ProcessTable {
         }
         Some(text.into())
     }
+}
+
+/// What the cells of the row of `subject` say only on hover: why a value is
+/// unavailable, or that it is from an earlier read of an idle Process.
+fn notes(subject: &Subject) -> RowNotes {
+    ProcessColumn::ALL
+        .into_iter()
+        .filter_map(|column| {
+            let note = match column.subject_text(subject) {
+                Value::Available(_) => column.idle_note(subject.processes())?,
+                Value::Unavailable(reason) => reason.to_string(),
+            };
+            Some((column.name(), note))
+        })
+        .collect()
+}
+
+/// Whether the row of `subject` lacks a value that the Helper would give.
+fn links_to_install(subject: &Subject, mode: DataMode) -> bool {
+    ProcessColumn::ALL.into_iter().any(|column| {
+        matches!(
+            column.subject_text(subject),
+            Value::Unavailable(reason) if mode.column_links_to_install(column, &reason)
+        )
+    })
 }
 
 /// Whether the Process, or every Process of the App, is Suspended.
