@@ -16,7 +16,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
-use crate::app::{app_bundle, app_bundles, app_name};
+use crate::app::{app_bundles, app_bundles_of, app_name};
 use crate::{
     ActionTarget, App, ClusterKind, CpuCluster, DiskMetric, GpuMetric, Level, MemoryMetric, Metric,
     Monitor, Platform, Point, Process, ProcessAction, Resource, SPACE_USED, Sample, SettingsPane,
@@ -335,30 +335,12 @@ fn cpu_hog(processes: &[Process]) -> Option<Who> {
     if all < ONE_CORE {
         return None;
     }
-    // The Processes that macOS holds responsible for the counted ones, which
-    // tell their App.
-    let mut responsible: Vec<u32> = counted
-        .iter()
-        .filter_map(|process| process.responsible_pid.available().copied())
-        .collect();
-    responsible.sort_unstable();
-    responsible.dedup();
-    let by_pid: HashMap<u32, &Process> = processes
-        .iter()
-        .filter(|process| responsible.binary_search(&process.pid).is_ok())
-        .map(|process| (process.pid, process))
-        .collect();
     // A background job of macOS is never the hog: the background-job check
     // tells about it, and it needs no quitting.
-    let top = users(
-        counted
-            .into_iter()
-            .map(|process| (process, app_bundle(process, &by_pid))),
-        Resource::Cpu,
-    )
-    .into_iter()
-    .filter(|user| !user.who.is_background_job())
-    .max_by(|a, b| a.amount.total_cmp(&b.amount))?;
+    let top = users(app_bundles_of(counted, processes), Resource::Cpu)
+        .into_iter()
+        .filter(|user| !user.who.is_background_job())
+        .max_by(|a, b| a.amount.total_cmp(&b.amount))?;
     if uses_most_cpu(top.amount, all) {
         top.who.key()
     } else {
