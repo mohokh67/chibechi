@@ -10,7 +10,8 @@ use chibechi_core::{
     CLOSED_INTERVAL, Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, HistoryReader,
     InterfaceKind, Level, Memory, MemoryPressure, Monitor, Network, NetworkInterface, Point,
     Process, QueryError, RANGE_POINTS, Resource, Sample, SavedFinding, SavedOverview, Sensor,
-    Sensors, SharedMonitor, TimeRange, Timestamp, Unavailable, Value, top_processes,
+    Sensors, SharedMonitor, TimeRange, Timestamp, Unavailable, Value, app_bundles_of,
+    top_processes,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -1159,6 +1160,34 @@ fn a_moment_picked_on_a_range_shows_the_top_processes_saved_for_its_minute() {
         Monitor::new(FakePlatform::new(vec![])).processes_at(at(three_am)),
         Err(QueryError::NoHistory)
     );
+}
+
+/// The pages show an App's icon by this bundle path, on a past range too.
+#[test]
+fn a_saved_process_belongs_to_the_app_its_own_program_is_in() {
+    let folder = TempFolder::new("saved-app");
+    let terminal = own_process(1, 30.0, 1e9);
+    // Live it belongs to Process 1's App. History does not keep that.
+    let shell = Process {
+        path: Value::Available("/bin/zsh".into()),
+        responsible_pid: Value::Available(1),
+        ..own_process(2, 20.0, 1e9)
+    };
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(0, cpu(50.0), vec![terminal, shell]),
+            sample(MINUTE, cpu(5.0), vec![]),
+        ],
+    );
+
+    let saved = history(&monitor).processes_at(at(0)).unwrap();
+
+    let top = top_processes(&saved, Resource::Cpu, 5);
+    let apps: Vec<_> = app_bundles_of(top.processes, &saved)
+        .map(|(process, app_bundle)| (process.pid, app_bundle))
+        .collect();
+    assert_eq!(apps, [(1, Some("/Applications/Process 1.app")), (2, None)]);
 }
 
 /// History must never save Ports, Connections or remote addresses. Samples

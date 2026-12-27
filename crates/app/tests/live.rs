@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use chibechi::platform::MacPlatform;
+use chibechi::platform::app_icon::{self, ICON_PIXELS, IconPixels};
 use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, BatteryDetail, ClusterKind,
     CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, IDLE_AFTER,
@@ -860,12 +861,53 @@ fn a_process_action_never_reaches_a_process_once_it_runs_another_program() {
     assert_eq!(child.ending_signal(), Some(libc::SIGKILL));
 }
 
+/// The PIDs of the Processes that `rows` are for.
+fn subject_pids(rows: &[TableRow]) -> Vec<u32> {
+    rows.iter()
+        .map(|row| match &row.subject {
+            Subject::Process(process) => process.pid,
+            Subject::App(app) => panic!("a row of an App: {}", app.name),
+        })
+        .collect()
+}
+
 /// The row of the Process with `pid`, at any depth of `rows`.
 fn find_row(rows: &[TableRow], pid: u32) -> Option<&TableRow> {
     rows.iter().find_map(|row| match &row.subject {
         Subject::Process(process) if process.pid == pid => Some(row),
         _ => find_row(&row.children, pid),
     })
+}
+
+#[test]
+fn an_app_icon_is_read_from_its_bundle_off_the_main_thread() {
+    // Every Mac has the Finder. A test runs on a thread of its own.
+    let icon = app_icon::read("/System/Library/CoreServices/Finder.app");
+
+    let Some(IconPixels(pixels)) = icon else {
+        assert!(is_virtual_mac(), "macOS did not draw the Finder's icon");
+        return;
+    };
+    assert_eq!(pixels.len(), (ICON_PIXELS * ICON_PIXELS * 4) as usize);
+    let alpha = |x: u32, y: u32| pixels[((y * ICON_PIXELS + x) * 4 + 3) as usize];
+    let middle = ICON_PIXELS / 2;
+    assert_eq!(alpha(middle, middle), 255, "the icon fills its middle");
+    assert!(alpha(0, 0) < 128, "its round corners are clear");
+}
+
+#[test]
+fn a_bundle_that_is_gone_has_no_icon() {
+    // macOS would give the picture of a blank page.
+    assert!(app_icon::read("/Applications/ChiBeChi Was Never Here.app").is_none());
+}
+
+/// Whether this Mac is a virtual one, such as a CI runner.
+fn is_virtual_mac() -> bool {
+    let output = Command::new("/usr/sbin/sysctl")
+        .args(["-n", "kern.hv_vmm_present"])
+        .output()
+        .unwrap();
+    output.stdout.starts_with(b"1")
 }
 
 #[test]
@@ -1508,8 +1550,8 @@ fn process_detail_of_an_own_process_shows_every_field() {
         Value::Available(Environment(vec!["CHIBECHI_LIVE=detail".into()]))
     );
     assert_eq!(
-        detail.ancestors.last().map(|parent| parent.pid),
-        Some(std::process::id())
+        subject_pids(&detail.ancestors).last(),
+        Some(&std::process::id())
     );
     let Value::Available(open_files) = &fields.open_files else {
         panic!("open files: {:?}", fields.open_files);
@@ -1630,8 +1672,7 @@ fn process_detail_of_a_protected_process_shows_its_tree_and_needs_the_helper_for
     let detail = monitor.process_detail(&launchd).expect("launchd runs");
 
     assert_eq!(detail.process.name, "launchd");
-    let ancestors: Vec<&str> = detail.ancestors.iter().map(|p| p.name.as_str()).collect();
-    assert_eq!(ancestors, ["kernel_task"]);
+    assert_eq!(subject_pids(&detail.ancestors), [0], "only kernel_task");
     assert!(!detail.children.is_empty());
     let fields = &detail.fields;
     assert!(fields.needs_helper());

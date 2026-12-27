@@ -167,7 +167,7 @@ pub(crate) fn app_bundles(processes: &[Process]) -> Vec<Option<&str>> {
 /// `all`, the whole Sample, that macOS holds responsible for `chosen` are
 /// looked up, so the rest of the Sample costs nothing. The Diagnosis asks on
 /// every Sample, so the pairs come one by one, with no list made of them.
-pub(crate) fn app_bundles_of<'a>(
+pub fn app_bundles_of<'a>(
     chosen: Vec<&'a Process>,
     all: &'a [Process],
 ) -> impl Iterator<Item = (&'a Process, Option<&'a str>)> {

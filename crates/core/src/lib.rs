@@ -39,12 +39,12 @@ pub use action::{
     Confirmation, ProcessAction, QUIT_WAIT, Signal, check_action, check_app_action,
     is_critical_pid,
 };
-pub use app::{App, Subject, apps};
+pub use app::{App, Subject, app_bundles_of, apps};
 pub use cpu::{
     CLUSTER_LOAD, ClusterKind, CpuCluster, CpuCore, CpuDetail, LoadAverage, cluster_names,
 };
 pub use data_mode::DataMode;
-pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep};
+pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep, TopUser};
 pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError, HistoryReader, SavedFinding};

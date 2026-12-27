@@ -15,9 +15,12 @@ use crate::{
 pub struct ProcessDetail {
     /// The Process as the newest Sample saw it.
     pub process: Process,
+    /// The bundle path of the App the Process belongs to, if any.
+    pub app_bundle: Option<String>,
     /// The Processes that lead to it in the parent/child tree: the first one
-    /// (usually launchd) first, the Process that started it last.
-    pub ancestors: Vec<Process>,
+    /// (usually launchd) first, the Process that started it last. Each row
+    /// has no rows under it.
+    pub ancestors: Vec<TableRow>,
     /// The Processes it started, each with the Processes they started, by
     /// PID.
     pub children: Vec<TableRow>,
@@ -45,7 +48,11 @@ impl ProcessDetail {
         if let Value::Available(threads) = &mut fields.threads {
             threads.sort_by(Thread::busiest_first);
         }
-        let (ancestors, children) = family(processes, process);
+        let Family {
+            app_bundle,
+            ancestors,
+            children,
+        } = family(processes, process);
         // The Helper's socket list holds the sockets the Platform's own
         // read leaves out.
         if ports
@@ -61,6 +68,7 @@ impl ProcessDetail {
         };
         Self {
             process: process.clone(),
+            app_bundle,
             ancestors,
             children,
             fields,
@@ -305,27 +313,44 @@ const BY_PID: ProcessSort = ProcessSort {
     order: SortOrder::Ascending,
 };
 
-/// The Processes that lead to `process` in the parent/child tree of
-/// `processes`, the first one first, and the rows of the Processes under it.
-fn family(processes: &[Process], process: &Process) -> (Vec<Process>, Vec<TableRow>) {
+/// Where a Process is in the parent/child tree.
+#[derive(Default)]
+struct Family {
+    /// The App of the Process.
+    app_bundle: Option<String>,
+    /// The rows of the Processes that lead to it, the first one first, with
+    /// no rows under them.
+    ancestors: Vec<TableRow>,
+    /// The rows of the Processes under it.
+    children: Vec<TableRow>,
+}
+
+/// Where `process` is in the parent/child tree of `processes`.
+fn family(processes: &[Process], process: &Process) -> Family {
     let mut ancestors = Vec::new();
     let mut rows = process_table(processes, ProcessView::Tree, "", BY_PID);
     while let Some(index) = rows.iter().position(|row| leads_to(row, process)) {
-        let row = rows.swap_remove(index);
-        let Subject::Process(found) = row.subject else {
-            break;
-        };
-        if found.is_same_process(process) {
-            return (ancestors, row.children);
+        let mut row = rows.swap_remove(index);
+        let children = std::mem::take(&mut row.children);
+        if is_row_of(&row, process) {
+            return Family {
+                app_bundle: row.app_bundle,
+                ancestors,
+                children,
+            };
         }
-        ancestors.push(found);
-        rows = row.children;
+        ancestors.push(row);
+        rows = children;
     }
-    (Vec::new(), Vec::new())
+    Family::default()
+}
+
+/// Whether `row` is the row of `process`.
+fn is_row_of(row: &TableRow, process: &Process) -> bool {
+    matches!(&row.subject, Subject::Process(found) if found.is_same_process(process))
 }
 
 /// Whether `row` is the row of `process`, or has it under it.
 fn leads_to(row: &TableRow, process: &Process) -> bool {
-    matches!(&row.subject, Subject::Process(found) if found.is_same_process(process))
-        || row.children.iter().any(|child| leads_to(child, process))
+    is_row_of(row, process) || row.children.iter().any(|child| leads_to(child, process))
 }

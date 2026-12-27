@@ -8,7 +8,7 @@ use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, Cpu, Disk, FakePlatform, Gpu,
     Memory, Monitor, Network, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView,
     ProgramVolume, QUIT_WAIT, Sample, Signal, SortOrder, Subject, TableRow, Timestamp, Unavailable,
-    Value, check_app_action, process_table,
+    Value, app_bundles_of, check_app_action, process_table,
 };
 
 const SAFARI: &str = "/Applications/Safari.app/Contents/MacOS/Safari";
@@ -529,6 +529,76 @@ fn the_flat_view_lists_every_process_on_its_own() {
         rows.iter()
             .all(|row| row.children.is_empty() && matches!(row.subject, Subject::Process(_)))
     );
+}
+
+/// Each row and the rows under it with the file name of its App's bundle, in
+/// order: "zsh: Terminal.app".
+fn app_bundles(rows: &[TableRow]) -> Vec<String> {
+    rows.iter()
+        .flat_map(|row| {
+            let name = ProcessColumn::Name.subject_text(&row.subject);
+            let app = row.app_bundle.as_deref().map_or("no App", |bundle_path| {
+                bundle_path.rsplit('/').next().unwrap()
+            });
+            let own = format!("{}: {app}", name.available().unwrap());
+            [vec![own], app_bundles(&row.children)].concat()
+        })
+        .collect()
+}
+
+#[test]
+fn a_row_says_which_app_it_belongs_to_in_every_view() {
+    let monitor = monitor_with(vec![vec![
+        launchd(),
+        safari(),
+        web_content(),
+        terminal(),
+        zsh(),
+    ]]);
+
+    let of_processes = [
+        "launchd: no App",
+        "Safari: Safari.app",
+        "com.apple.WebKit.WebContent: Safari.app",
+        "Terminal: Terminal.app",
+        "zsh: Terminal.app",
+    ];
+    for view in [ProcessView::Tree, ProcessView::Flat] {
+        assert_eq!(app_bundles(&table(&monitor, view, "")), of_processes);
+    }
+    let by_app = table(&monitor, ProcessView::ByApp, "");
+    assert_eq!(
+        app_bundles(&by_app),
+        [
+            "launchd: no App",
+            "Safari: Safari.app",
+            "Safari: Safari.app",
+            "com.apple.WebKit.WebContent: Safari.app",
+            "Terminal: Terminal.app",
+            "Terminal: Terminal.app",
+            "zsh: Terminal.app",
+        ]
+    );
+    let terminal = by_app.last().unwrap().app_bundle.as_deref();
+    assert_eq!(
+        terminal,
+        Some("/System/Applications/Utilities/Terminal.app")
+    );
+}
+
+#[test]
+fn a_process_with_its_path_alone_belongs_to_the_app_it_is_in() {
+    // A Protected Process in Limited Mode and a Process saved in History:
+    // macOS or the file does not say who is responsible for them.
+    let helper = protected(chrome_helper());
+    let shell = protected(zsh());
+    let processes = [terminal(), helper.clone(), shell.clone()];
+
+    let found: Vec<_> = app_bundles_of([&helper, &shell].to_vec(), &processes)
+        .map(|(_, bundle_path)| bundle_path)
+        .collect();
+
+    assert_eq!(found, [Some("/Applications/Google Chrome.app"), None]);
 }
 
 #[test]
