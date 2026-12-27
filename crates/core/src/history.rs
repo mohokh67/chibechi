@@ -483,6 +483,7 @@ impl History {
                     upload_bytes_per_second: Value::default(),
                     // Each value is an average of the minute's reads.
                     idle_read_at: None,
+                    gpu_idle: false,
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -531,8 +532,10 @@ impl MinuteAverages {
                 .processes
                 .entry(process.pid)
                 .or_insert_with(|| ProcessAverages::new(process));
-            // A new Process can get the PID of one that ended.
-            if averages.process.name != process.name {
+            // A new Process can get the PID of one that ended. The names are
+            // compared only when the PID version does not settle it, because
+            // comparing over 1,000 of them takes longer.
+            if !averages.process.is_same_process(process) && averages.process.name != process.name {
                 *averages = ProcessAverages::new(process);
             }
             // An idle Process is read only now and then, and its values are

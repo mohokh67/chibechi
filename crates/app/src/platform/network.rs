@@ -8,10 +8,10 @@ mod statistics;
 mod wifi;
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::{CStr, c_int, c_void};
+use std::ffi::{c_int, c_void};
 use std::io;
 use std::mem::size_of;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv6Addr};
 use std::ptr;
 use std::time::Instant;
 
@@ -42,6 +42,9 @@ pub(super) struct NetworkReader {
     /// When the previous Sample was read, and every interface's counters
     /// then.
     previous: Option<(Instant, HashMap<String, Counters>)>,
+    /// Holds the kernel's interface list, kept so that it is big enough at
+    /// once for the next Sample.
+    list: Vec<u8>,
     wifi: WiFiReader,
 }
 
@@ -57,14 +60,18 @@ impl NetworkReader {
         Self {
             known: system_interfaces(),
             previous: None,
+            list: vec![0; LIST_BYTES],
             wifi: WiFiReader::new(),
         }
     }
 
     pub(super) fn read(&mut self) -> Network {
-        let addresses = interface_addresses();
+        let (counters, addresses) = match interface_list(&mut self.list) {
+            Ok(list) => (Ok(list.counters), Ok(list.addresses)),
+            Err(reason) => (Err(reason.clone()), Err(reason)),
+        };
         Network {
-            interfaces: self.interfaces(&addresses),
+            interfaces: self.interfaces(counters, &addresses),
             wifi: self.wifi.read(&addresses),
         }
     }
@@ -80,14 +87,16 @@ impl NetworkReader {
         self.wifi.request_location_permission();
     }
 
-    /// Every connected interface and its traffic. `addresses` are the IP
-    /// addresses of every interface that is up, by interface name.
+    /// Every connected interface and its traffic. `counters` are those of
+    /// every interface and `addresses` the IP addresses of every interface
+    /// that is up, by interface name.
     fn interfaces(
         &mut self,
+        counters: Result<Vec<(String, Counters)>, Unavailable>,
         addresses: &Result<Vec<(String, IpAddr)>, Unavailable>,
     ) -> Value<Vec<NetworkInterface>> {
         let addresses = addresses.as_ref().map_err(Unavailable::clone);
-        let (addresses, counters) = match (addresses, interface_counters()) {
+        let (addresses, counters) = match (addresses, counters) {
             (Ok(addresses), Ok(counters)) => (addresses, counters),
             (Err(reason), _) | (_, Err(reason)) => {
                 self.previous = None;
@@ -174,105 +183,52 @@ fn is_vpn(id: &str) -> bool {
         .any(|prefix| id.starts_with(prefix))
 }
 
-/// The addresses on a network of every interface that is up, with the
-/// interface's name, in the order macOS lists them: IPv4, and IPv6 other than
-/// the link-local address (fe80::) every interface has. Loopback is left out.
-/// So an unplugged Ethernet port, Wi-Fi that is off and the idle tunnels
-/// macOS keeps for its own services have none.
-fn interface_addresses() -> Result<Vec<(String, IpAddr)>, Unavailable> {
-    let mut list = ptr::null_mut();
-    // SAFETY: `list` is a valid place for the list, freed below.
-    if unsafe { libc::getifaddrs(&mut list) } != 0 {
-        return Err(os_error("getifaddrs"));
-    }
-    let mut addresses = Vec::new();
-    let mut entry = list;
-    while !entry.is_null() {
-        // SAFETY: `entry` is a node of the list getifaddrs gave.
-        let address = unsafe { &*entry };
-        entry = address.ifa_next;
-        let flags = address.ifa_flags as c_int;
-        if flags & libc::IFF_UP == 0
-            || flags & libc::IFF_LOOPBACK != 0
-            || address.ifa_addr.is_null()
-        {
-            continue;
-        }
-        // SAFETY: `ifa_addr` points to a sockaddr of the family it names.
-        let ip = match c_int::from(unsafe { (*address.ifa_addr).sa_family }) {
-            libc::AF_INET => {
-                // SAFETY: an AF_INET address is a `sockaddr_in`.
-                let ip = unsafe { &*address.ifa_addr.cast::<libc::sockaddr_in>() }
-                    .sin_addr
-                    .s_addr;
-                IpAddr::V4(Ipv4Addr::from(u32::from_be(ip)))
-            }
-            libc::AF_INET6 => {
-                // SAFETY: an AF_INET6 address is a `sockaddr_in6`.
-                let ip = unsafe { &*address.ifa_addr.cast::<libc::sockaddr_in6>() }
-                    .sin6_addr
-                    .s6_addr;
-                let ip = Ipv6Addr::from(ip);
-                if ip.is_unicast_link_local() {
-                    continue;
-                }
-                IpAddr::V6(ip)
-            }
-            _ => continue,
-        };
-        // SAFETY: `ifa_name` is a C string in the list.
-        let name = unsafe { CStr::from_ptr(address.ifa_name) };
-        addresses.push((name.to_string_lossy().into_owned(), ip));
-    }
-    // SAFETY: `list` came from getifaddrs and is freed once.
-    unsafe { libc::freeifaddrs(list) };
-    Ok(addresses)
+/// What the kernel's interface list says, in the order macOS lists it.
+struct InterfaceList {
+    /// The byte counters of every interface.
+    counters: Vec<(String, Counters)>,
+    /// The addresses on a network of every interface that is up: IPv4, and
+    /// IPv6 other than the link-local address (fe80::) every interface has.
+    /// Loopback is left out. So an unplugged Ethernet port, Wi-Fi that is off
+    /// and the idle tunnels macOS keeps for its own services have none.
+    addresses: Vec<(String, IpAddr)>,
 }
 
-/// The byte counters of every interface, in the order macOS lists them, from
-/// the kernel's interface list (`NET_RT_IFLIST2`, the 64-bit counters that
-/// `netstat -ib` shows).
-fn interface_counters() -> Result<Vec<(String, Counters)>, Unavailable> {
-    let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
-    let mut length = 0;
-    // SAFETY: a null buffer asks only for the size of the list.
-    let result = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as u32,
-            ptr::null_mut(),
-            &mut length,
-            ptr::null_mut(),
-            0,
-        )
+/// The first size of the buffer for the interface list, about twice what
+/// a Mac with 25 interfaces needs.
+const LIST_BYTES: usize = 16 * 1024;
+
+/// Reads the kernel's interface list into `buffer`: `NET_RT_IFLIST2`, with the
+/// 64-bit counters that `netstat -ib` shows. `getifaddrs` reads the same list
+/// for its addresses, so one call here gives both.
+fn interface_list(buffer: &mut Vec<u8>) -> Result<InterfaceList, Unavailable> {
+    let length = loop {
+        match read_interface_list(buffer.as_mut_ptr().cast(), buffer.len()) {
+            Ok(length) => break length,
+            // Either the list grew past the buffer, or the kernel has no
+            // memory to spare: then a bigger buffer does not help.
+            Err(error) if error.raw_os_error() == Some(libc::ENOMEM) => {
+                let needed = read_interface_list(ptr::null_mut(), 0).map_err(list_error)?;
+                if needed <= buffer.len() {
+                    return Err(list_error(error));
+                }
+                // Leave room for an interface that appears before the next
+                // call.
+                buffer.resize(needed + 4096, 0);
+            }
+            Err(error) => return Err(list_error(error)),
+        }
     };
-    if result != 0 {
-        return Err(os_error("sysctl NET_RT_IFLIST2"));
-    }
-    // Leave room for an interface that appears before the second call.
-    length += 4096;
-    let mut buffer = vec![0_u8; length];
-    // SAFETY: `buffer` has `length` writable bytes.
-    let result = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            mib.len() as u32,
-            buffer.as_mut_ptr().cast(),
-            &mut length,
-            ptr::null_mut(),
-            0,
-        )
-    };
-    if result != 0 {
-        return Err(os_error("sysctl NET_RT_IFLIST2"));
-    }
-    buffer.truncate(length);
 
     // The list is a run of messages, each starting with its length (u16),
-    // version and type. An interface's message is followed by messages for
-    // each of its addresses, which are skipped.
-    let mut counters = Vec::new();
-    let mut rest = &buffer[..];
+    // version and type. An interface's message is followed by one for each of
+    // its addresses.
+    let mut list = InterfaceList {
+        counters: Vec::new(),
+        addresses: Vec::new(),
+    };
+    let mut on_network = false;
+    let mut rest = &buffer[..length];
     while let [low, high, _, kind, ..] = *rest {
         let length = usize::from(u16::from_ne_bytes([low, high]));
         if length < 4 || length > rest.len() {
@@ -280,23 +236,93 @@ fn interface_counters() -> Result<Vec<(String, Counters)>, Unavailable> {
         }
         let (message, next) = rest.split_at(length);
         rest = next;
-        if c_int::from(kind) != libc::RTM_IFINFO2 || length < size_of::<libc::if_msghdr2>() {
-            continue;
-        }
-        // SAFETY: `message` holds a whole `if_msghdr2`, and `read_unaligned`
-        // copes with any alignment.
-        let header = unsafe { ptr::read_unaligned(message.as_ptr().cast::<libc::if_msghdr2>()) };
-        if let Some(name) = link_name(&message[size_of::<libc::if_msghdr2>()..]) {
-            counters.push((
-                name,
-                Counters {
-                    received: header.ifm_data.ifi_ibytes,
-                    sent: header.ifm_data.ifi_obytes,
-                },
-            ));
+        match c_int::from(kind) {
+            libc::RTM_IFINFO2 if length >= size_of::<libc::if_msghdr2>() => {
+                // SAFETY: `message` holds a whole `if_msghdr2`, and
+                // `read_unaligned` copes with any alignment.
+                let header =
+                    unsafe { ptr::read_unaligned(message.as_ptr().cast::<libc::if_msghdr2>()) };
+                let name = link_name(&message[size_of::<libc::if_msghdr2>()..]);
+                on_network = name.is_some()
+                    && header.ifm_flags & (libc::IFF_UP | libc::IFF_LOOPBACK) == libc::IFF_UP;
+                if let Some(name) = name {
+                    list.counters.push((
+                        name,
+                        Counters {
+                            received: header.ifm_data.ifi_ibytes,
+                            sent: header.ifm_data.ifi_obytes,
+                        },
+                    ));
+                }
+            }
+            libc::RTM_NEWADDR if on_network => {
+                if let (Some((name, _)), Some(ip)) = (list.counters.last(), address(message)) {
+                    list.addresses.push((name.clone(), ip));
+                }
+            }
+            _ => {}
         }
     }
-    Ok(counters)
+    Ok(list)
+}
+
+/// Fills `length` bytes at `buffer` with the interface list and gives how many
+/// it took, or with a null `buffer` how many it needs. ENOMEM when `length` is
+/// too short.
+fn read_interface_list(buffer: *mut c_void, mut length: usize) -> io::Result<usize> {
+    let mut mib = [libc::CTL_NET, libc::PF_ROUTE, 0, 0, libc::NET_RT_IFLIST2, 0];
+    // SAFETY: `buffer` is null or has `length` writable bytes.
+    let result = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as u32,
+            buffer,
+            &mut length,
+            ptr::null_mut(),
+            0,
+        )
+    };
+    if result == 0 {
+        Ok(length)
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// The address on a network in an interface's address message (`ifa_msghdr`),
+/// or `None` for another kind and for a link-local one.
+fn address(message: &[u8]) -> Option<IpAddr> {
+    if message.len() < size_of::<libc::ifa_msghdr>() {
+        return None;
+    }
+    // SAFETY: `message` holds a whole `ifa_msghdr`, and `read_unaligned` copes
+    // with any alignment.
+    let header = unsafe { ptr::read_unaligned(message.as_ptr().cast::<libc::ifa_msghdr>()) };
+    // One sockaddr for each bit set in `ifam_addrs`, lowest first, each padded
+    // to 4 bytes. An empty one takes 4 bytes too.
+    let mut rest = &message[size_of::<libc::ifa_msghdr>()..];
+    for kind in 0..libc::RTAX_IFA {
+        if header.ifam_addrs & (1 << kind) != 0 {
+            let length = usize::from(*rest.first()?).next_multiple_of(4).max(4);
+            rest = rest.get(length..)?;
+        }
+    }
+    if header.ifam_addrs & (1 << libc::RTAX_IFA) == 0 {
+        return None;
+    }
+    match c_int::from(*rest.get(1)?) {
+        // In a `sockaddr_in` the address is at 4, in a `sockaddr_in6` at 8.
+        libc::AF_INET => {
+            let ip: [u8; 4] = rest.get(4..8)?.try_into().ok()?;
+            Some(IpAddr::from(ip))
+        }
+        libc::AF_INET6 => {
+            let ip: [u8; 16] = rest.get(8..24)?.try_into().ok()?;
+            let ip = Ipv6Addr::from(ip);
+            (!ip.is_unicast_link_local()).then_some(IpAddr::V6(ip))
+        }
+        _ => None,
+    }
 }
 
 /// The interface name in the link address (`sockaddr_dl`) that follows an
@@ -361,7 +387,61 @@ unsafe fn string(string: CFStringRef) -> Option<String> {
     (!string.is_null()).then(|| unsafe { CFString::wrap_under_get_rule(string) }.to_string())
 }
 
-/// Why the call `call` just failed.
-fn os_error(call: &str) -> Unavailable {
-    Unavailable::MacOsError(format!("{call}: {}", io::Error::last_os_error()))
+/// Why the interface list could not be read.
+fn list_error(error: io::Error) -> Unavailable {
+    Unavailable::MacOsError(format!("sysctl NET_RT_IFLIST2: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CStr;
+    use std::net::Ipv4Addr;
+
+    use super::*;
+
+    // `address` reads raw kernel messages, so check it against `getifaddrs`,
+    // which reads the same list. The live suite sees only that an interface
+    // is connected, not its addresses.
+    #[test]
+    fn the_interface_list_has_the_addresses_getifaddrs_gives() {
+        let mut expected = Vec::new();
+        let mut entries = ptr::null_mut();
+        // SAFETY: `entries` is a valid place for the list. It is read while it
+        // lives, and each `ifa_addr` is a sockaddr of the family it names.
+        unsafe {
+            assert_eq!(libc::getifaddrs(&mut entries), 0);
+            let mut entry = entries;
+            while let Some(address) = entry.as_ref() {
+                entry = address.ifa_next;
+                let flags = address.ifa_flags as c_int;
+                if flags & (libc::IFF_UP | libc::IFF_LOOPBACK) != libc::IFF_UP
+                    || address.ifa_addr.is_null()
+                {
+                    continue;
+                }
+                let ip = match c_int::from((*address.ifa_addr).sa_family) {
+                    libc::AF_INET => {
+                        let ip = &*address.ifa_addr.cast::<libc::sockaddr_in>();
+                        IpAddr::V4(Ipv4Addr::from(u32::from_be(ip.sin_addr.s_addr)))
+                    }
+                    libc::AF_INET6 => {
+                        let ip = &*address.ifa_addr.cast::<libc::sockaddr_in6>();
+                        IpAddr::from(ip.sin6_addr.s6_addr)
+                    }
+                    _ => continue,
+                };
+                if !matches!(ip, IpAddr::V6(ip) if ip.is_unicast_link_local()) {
+                    let name = CStr::from_ptr(address.ifa_name);
+                    expected.push((name.to_string_lossy().into_owned(), ip));
+                }
+            }
+            libc::freeifaddrs(entries);
+        }
+
+        // A buffer that is too short grows.
+        let mut buffer = vec![0; 8];
+        let list = interface_list(&mut buffer).unwrap();
+        // Not printed on a failure: the addresses are the user's own.
+        assert!(list.addresses == expected);
+    }
 }

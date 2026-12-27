@@ -47,6 +47,7 @@ fn process(pid: u32, path: &str) -> Process {
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 

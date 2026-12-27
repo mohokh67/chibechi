@@ -36,6 +36,7 @@ fn own_process(pid: u32, name: &str, cpu: f64, memory: f64, gpu: f64, threads: f
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 
@@ -83,6 +84,7 @@ fn protected_process(pid: u32, name: &str, user: &str, path: &str, gpu: f64) -> 
         download_bytes_per_second: hidden(),
         upload_bytes_per_second: hidden(),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 
@@ -283,6 +285,31 @@ fn values_kept_from_an_idle_processs_earlier_read_carry_a_note_never_pass_as_fre
     assert!(note.contains("up to 5 seconds old"), "{note}");
     // A top list notes its values by the resource's column.
     assert_eq!(Resource::Memory.column(), ProcessColumn::Memory);
+}
+
+#[test]
+fn gpu_use_of_a_process_that_leaves_the_gpu_idle_carries_a_note_never_passes_as_fresh() {
+    let busy = own_process(812, "Safari", 12.5, 450_000_000.0, 3.4, 14.0);
+    // It uses the CPU, so only its GPU use is read less often.
+    let gpu_idle = Process {
+        gpu_idle: true,
+        ..own_process(2048, "Notes", 1.0, 120_000_000.0, 0.0, 6.0)
+    };
+
+    for column in ProcessColumn::ALL {
+        let note = column.idle_note(std::slice::from_ref(&gpu_idle));
+        assert_eq!(
+            note.is_some(),
+            column == ProcessColumn::Gpu,
+            "{}",
+            column.name()
+        );
+        assert_eq!(column.idle_note(&[busy.clone(), gpu_idle.clone()]), note);
+    }
+    assert_eq!(ProcessColumn::Gpu.idle_note(&[busy]), None);
+    let note = ProcessColumn::Gpu.idle_note(&[gpu_idle]).unwrap();
+    assert!(note.contains("whose GPU time has not grown"), "{note}");
+    assert!(note.contains("up to 5 seconds old"), "{note}");
 }
 
 #[test]
