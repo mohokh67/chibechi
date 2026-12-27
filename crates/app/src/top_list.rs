@@ -120,6 +120,17 @@ fn ranked(
                 limited_mode::install_link("top-install-helper", "Install Helper").small()
             }))
     });
+    // Also as text, because the keyboard cannot hover the grey value.
+    let idle_note = top
+        .processes
+        .iter()
+        .find_map(|process| resource.column().idle_note(std::slice::from_ref(*process)))
+        .map(|note| {
+            div()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(format!("In grey: {note}"))
+        });
     v_flex()
         .gap_1()
         .children(
@@ -146,6 +157,7 @@ fn ranked(
                         })
                 }),
         )
+        .children(idle_note)
         .children(not_ranked)
         .into_any_element()
 }
