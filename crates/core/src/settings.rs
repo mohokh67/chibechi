@@ -41,6 +41,8 @@ pub struct Settings {
     /// launch, with Install Helper or Not now. A file saved before ChiBeChi
     /// had that screen reads as not answered, so the screen shows once.
     pub onboarding_seen: bool,
+    /// Whether ChiBeChi looks light or dark. By default it follows the Mac.
+    pub appearance: Appearance,
 }
 
 impl Default for Settings {
@@ -54,6 +56,7 @@ impl Default for Settings {
             ports_page_hides_system_processes: true,
             look_up_host_names: false,
             onboarding_seen: false,
+            appearance: Appearance::default(),
         }
     }
 }
@@ -96,6 +99,33 @@ impl fmt::Display for UpdateRate {
             UpdateRate::OneSecond => "Every 1 second",
             UpdateRate::TwoSeconds => "Every 2 seconds",
             UpdateRate::FiveSeconds => "Every 5 seconds",
+        })
+    }
+}
+
+/// Whether ChiBeChi's windows are light or dark. It covers ChiBeChi only, never
+/// the Mac's own setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Appearance {
+    /// As the Mac is, also when the Mac changes.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Appearance {
+    /// Every appearance the settings window offers, in its order.
+    pub const ALL: [Appearance; 3] = [Appearance::System, Appearance::Light, Appearance::Dark];
+}
+
+impl fmt::Display for Appearance {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Appearance::System => "System",
+            Appearance::Light => "Light",
+            Appearance::Dark => "Dark",
         })
     }
 }

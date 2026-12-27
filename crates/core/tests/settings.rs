@@ -1,11 +1,57 @@
-//! Settings through the core API: the update rates on offer, the version
-//! check, open at login, record mode and host-name switches, each page's
-//! "Hide System Processes" toggle, the answer to the onboarding screen and
-//! the settings file that keeps the user's choices between launches.
+//! Settings through the core API: the appearance, the update rates on offer,
+//! the version check, open at login, record mode and host-name switches, each
+//! page's "Hide System Processes" toggle, the answer to the onboarding screen
+//! and the settings file that keeps the user's choices between launches.
 
 use std::time::Duration;
 
-use chibechi_core::{Settings, UpdateRate, read_settings_file, write_settings_file};
+use chibechi_core::{Appearance, Settings, UpdateRate, read_settings_file, write_settings_file};
+
+#[test]
+fn chibechi_follows_the_macs_appearance_by_default() {
+    assert_eq!(Settings::default().appearance, Appearance::System);
+}
+
+#[test]
+fn the_settings_window_offers_system_light_and_dark() {
+    assert_eq!(
+        Appearance::ALL.map(|appearance| appearance.to_string()),
+        ["System", "Light", "Dark"]
+    );
+}
+
+#[test]
+fn a_saved_appearance_reads_back_unchanged() {
+    for appearance in Appearance::ALL {
+        let settings = Settings {
+            appearance,
+            ..Settings::default()
+        };
+        let mut file = Vec::new();
+        write_settings_file(&mut file, &settings).unwrap();
+
+        assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+    }
+}
+
+#[test]
+fn a_settings_file_from_before_the_appearance_follows_the_mac_and_keeps_its_choices() {
+    let settings = read_settings_file(
+        &br#"{"update_rate": "five_seconds", "open_at_login": true, "onboarding_seen": true}"#[..],
+    )
+    .unwrap();
+
+    assert_eq!(
+        settings,
+        Settings {
+            update_rate: UpdateRate::FiveSeconds,
+            open_at_login: true,
+            onboarding_seen: true,
+            ..Settings::default()
+        }
+    );
+    assert_eq!(settings.appearance, Appearance::System);
+}
 
 #[test]
 fn the_update_rate_is_1_second_by_default() {
@@ -57,6 +103,7 @@ fn a_settings_file_without_an_update_rate_reads_as_1_second() {
 #[test]
 fn a_damaged_settings_file_is_an_error_not_a_guess() {
     assert!(read_settings_file(&b"{\"update_rate\": \"often\"}"[..]).is_err());
+    assert!(read_settings_file(&b"{\"appearance\": \"sepia\"}"[..]).is_err());
     assert!(read_settings_file(&b"not json"[..]).is_err());
 }
 

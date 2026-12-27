@@ -25,6 +25,12 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
+/// Default Settings that are never saved, for a test of what uses them.
+#[cfg(test)]
+pub fn init_unsaved(cx: &mut App) {
+    cx.set_global(CurrentSettings(Settings::default()));
+}
+
 /// The current Settings.
 pub fn get(cx: &App) -> Settings {
     cx.global::<CurrentSettings>().0.clone()

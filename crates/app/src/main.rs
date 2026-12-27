@@ -60,6 +60,7 @@ fn main() {
         gpui_component::init(cx);
         assets::load_fonts(cx);
         settings::init(cx);
+        palette::init(cx);
         version_check::init(cx);
         sampler::init(cx);
         open_at_login::init(cx);
