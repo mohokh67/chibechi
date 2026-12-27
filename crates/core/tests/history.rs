@@ -157,6 +157,11 @@ fn history(monitor: &Monitor<FakePlatform>) -> impl Deref<Target = History> {
     monitor.history().unwrap()
 }
 
+/// What ChiBeChi does with its History when it quits.
+fn quit(monitor: Monitor<FakePlatform>) {
+    history(&monitor).save_minute_in_progress().unwrap();
+}
+
 /// Total CPU over all the time the tests use.
 fn all_total_cpu(history: impl Deref<Target = History>) -> Vec<Point> {
     history.total_cpu(at(0), at(40 * DAY)).unwrap()
@@ -184,7 +189,7 @@ fn each_sample_is_saved_to_the_history_file_and_kept_after_a_restart() {
             sample(2, cpu(40.0), vec![]),
         ],
     );
-    drop(monitor);
+    quit(monitor);
 
     let reopened = folder.open(HISTORY_SIZE_CAP);
 
@@ -252,12 +257,7 @@ fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
         ],
     );
     // Quit before the minute ends.
-    monitor
-        .history()
-        .unwrap()
-        .save_minute_in_progress()
-        .unwrap();
-    drop(monitor);
+    quit(monitor);
 
     // ChiBeChi runs again a day later, so that minute is past 24 hours.
     let later = DAY + 2 * MINUTE;
@@ -281,6 +281,257 @@ fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
     assert_eq!(
         history.processes_at(at(0)).unwrap(),
         vec![own_process(100, 50.0, 1e9)]
+    );
+}
+
+/// The History file as another program sees it: only what is written.
+struct File(rusqlite::Connection);
+
+impl File {
+    fn open(folder: &TempFolder) -> Self {
+        Self(rusqlite::Connection::open(folder.history_file()).unwrap())
+    }
+
+    /// A number that changes with each write to the file.
+    fn version(&self) -> i64 {
+        self.number("PRAGMA data_version")
+    }
+
+    fn number(&self, sql: &str) -> i64 {
+        self.0.query_row(sql, [], |row| row.get(0)).unwrap()
+    }
+
+    /// The times of the Samples in the file, in seconds after [`START`].
+    fn samples(&self) -> Vec<u64> {
+        let mut statement = self
+            .0
+            .prepare("SELECT timestamp FROM samples ORDER BY timestamp")
+            .unwrap();
+        statement
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(|millis: rusqlite::Result<i64>| millis.unwrap() as u64 / 1000 - START)
+            .collect()
+    }
+}
+
+/// Makes every write of a Sample to the file fail.
+const FAIL_WRITES: &str = "CREATE TRIGGER fail BEFORE INSERT ON samples
+    BEGIN SELECT RAISE(ABORT, 'the disk is full'); END";
+
+/// A Sample at each of `seconds`, its CPU load the same number.
+fn samples_at(seconds: impl IntoIterator<Item = u64>) -> Vec<Sample> {
+    seconds
+        .into_iter()
+        .map(|seconds| sample(seconds, cpu(seconds as f64), vec![]))
+        .collect()
+}
+
+/// What [`all_total_cpu`] gives for [`samples_at`] the same `seconds`.
+fn points_at(seconds: impl IntoIterator<Item = u64>) -> Vec<Point> {
+    seconds
+        .into_iter()
+        .map(|seconds| point(seconds, cpu(seconds as f64)))
+        .collect()
+}
+
+/// Takes a Sample at each of `seconds` and gives the times of those that
+/// made a write to the file.
+fn writes(test: &str, seconds: impl IntoIterator<Item = u64> + Clone) -> Vec<u64> {
+    let folder = TempFolder::new(test);
+    let mut monitor = Monitor::with_history(
+        FakePlatform::new(samples_at(seconds.clone())),
+        folder.open(HISTORY_SIZE_CAP),
+    );
+    let file = File::open(&folder);
+    let mut version = file.version();
+    let mut writes = Vec::new();
+    for seconds in seconds {
+        monitor.take_sample();
+        assert_eq!(monitor.history_error(), None);
+        if file.version() != version {
+            version = file.version();
+            writes.push(seconds);
+        }
+    }
+    writes
+}
+
+#[test]
+fn samples_go_to_the_file_in_one_write_every_10_seconds() {
+    let every_10_seconds = vec![0, 10, 20, 30, 40, 50, 60, 70];
+    // The minute that ends at 60 s goes into the write of that moment.
+    assert_eq!(writes("writes-1s", 0..75), every_10_seconds);
+    assert_eq!(writes("writes-5s", (0..75).step_by(5)), every_10_seconds);
+    // The first Sample after a sleep does not wait, nor does the first one
+    // after the clock went back.
+    assert_eq!(
+        writes("writes-jumps", [100, 101, 102, 5000, 5001, 200, 201]),
+        vec![100, 5000, 200]
+    );
+}
+
+#[test]
+fn a_past_range_holds_the_waiting_samples_once() {
+    let folder = TempFolder::new("waiting");
+    let mut monitor = Monitor::with_history(
+        FakePlatform::new(samples_at(0..=25)),
+        folder.open(HISTORY_SIZE_CAP),
+    );
+    let file = File::open(&folder);
+
+    for newest in 0..=25 {
+        monitor.take_sample();
+        assert_eq!(all_total_cpu(history(&monitor)), points_at(0..=newest));
+    }
+
+    assert_eq!(file.samples(), (0..=20).collect::<Vec<_>>());
+    // Each point of the chart averages 10 Samples; the last one holds a
+    // written Sample and 5 waiting ones.
+    let chart = monitor.total_cpu(TimeRange::OneHour).unwrap();
+    assert_eq!(
+        chart[RANGE_POINTS - 3..],
+        [
+            point(0, cpu(4.5)),
+            point(10, cpu(14.5)),
+            point(20, cpu(22.5))
+        ]
+    );
+}
+
+#[test]
+fn a_clock_that_goes_back_gives_no_sample_twice_and_keeps_the_order() {
+    let folder = TempFolder::new("clock-back");
+    let mut samples = samples_at([0, 12, 14, 16]);
+    // The clock goes back to a time before the written Sample, then gives
+    // the times of a written and of a waiting one again.
+    for seconds in [11, 12, 14] {
+        samples.push(sample(seconds, cpu(90.0), vec![]));
+    }
+    let expected = vec![
+        point(0, cpu(0.0)),
+        point(11, cpu(90.0)),
+        point(12, cpu(90.0)),
+        point(14, cpu(90.0)),
+        point(16, cpu(16.0)),
+    ];
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+    assert_eq!(File::open(&folder).samples(), vec![0, 12]);
+
+    assert_eq!(all_total_cpu(history(&monitor)), expected);
+
+    quit(monitor);
+    assert_eq!(all_total_cpu(&folder.open(HISTORY_SIZE_CAP)), expected);
+}
+
+#[test]
+fn a_crash_loses_only_the_samples_since_the_last_write() {
+    let folder = TempFolder::new("crash");
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples_at(0..=19));
+
+    // No Quit, so nothing saves the waiting Samples.
+    drop(monitor);
+
+    assert_eq!(
+        all_total_cpu(&folder.open(HISTORY_SIZE_CAP)),
+        points_at(0..=10)
+    );
+}
+
+#[test]
+fn quit_writes_the_waiting_samples_with_the_minute_in_progress() {
+    let folder = TempFolder::new("quit-waiting");
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples_at(0..=5));
+    let file = File::open(&folder);
+    assert_eq!(file.samples(), vec![0]);
+
+    quit(monitor);
+
+    assert_eq!(file.samples(), (0..=5).collect::<Vec<_>>());
+    assert_eq!(
+        file.number("SELECT count(*) FROM minutes WHERE total_cpu = 2.5"),
+        1
+    );
+}
+
+#[test]
+fn the_write_at_the_end_of_a_minute_saves_its_last_samples_and_the_minute_together() {
+    let folder = TempFolder::new("minute-end");
+    // High memory pressure, which is a Finding once it lasts 30 seconds.
+    let samples: Vec<Sample> = (0..=MINUTE)
+        .map(|seconds| {
+            mac_sample(seconds, |sample| {
+                sample.cpu.total_load_percent = cpu(seconds as f64);
+                sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+                sample.processes = Value::Available(vec![own_process(100, seconds as f64, 1e9)]);
+            })
+        })
+        .collect();
+    let mut monitor =
+        Monitor::with_history(FakePlatform::new(samples), folder.open(HISTORY_SIZE_CAP));
+    let file = File::open(&folder);
+    let minutes =
+        "SELECT count(*) FROM minutes WHERE total_cpu = 29.5 AND finding_title IS NOT NULL";
+    let processes = "SELECT count(*) FROM minute_processes WHERE pid = 100 AND cpu = 29.5";
+
+    for _ in 0..MINUTE {
+        monitor.take_sample();
+    }
+    assert_eq!(file.samples(), (0..=50).collect::<Vec<_>>());
+    assert_eq!((file.number(minutes), file.number(processes)), (0, 0));
+    monitor.take_sample();
+
+    assert_eq!(monitor.history_error(), None);
+    assert_eq!(file.samples(), (0..=60).collect::<Vec<_>>());
+    assert_eq!((file.number(minutes), file.number(processes)), (1, 1));
+}
+
+#[test]
+fn after_a_write_that_failed_the_samples_wait_for_the_next_one() {
+    let folder = TempFolder::new("failed-write");
+    let mut monitor = Monitor::with_history(
+        FakePlatform::new(samples_at(0..=12)),
+        folder.open(HISTORY_SIZE_CAP),
+    );
+    for _ in 0..10 {
+        monitor.take_sample();
+    }
+    let file = File::open(&folder);
+    file.0.execute_batch(FAIL_WRITES).unwrap();
+
+    // Each Sample tries again, so the error stays until a write works.
+    for newest in [10, 11] {
+        monitor.take_sample();
+        assert!(monitor.history_error().is_some());
+        assert_eq!(all_total_cpu(history(&monitor)), points_at(0..=newest));
+    }
+    assert_eq!(file.samples(), vec![0]);
+
+    file.0.execute_batch("DROP TRIGGER fail").unwrap();
+    monitor.take_sample();
+
+    assert_eq!(monitor.history_error(), None);
+    assert_eq!(file.samples(), (0..=12).collect::<Vec<_>>());
+}
+
+#[test]
+fn while_every_write_fails_a_sample_waits_for_an_hour_at_most() {
+    let folder = TempFolder::new("failing-writes");
+    let mut monitor = Monitor::with_history(
+        FakePlatform::new(samples_at([0, 1, 2, 60 * MINUTE + 1])),
+        folder.open(HISTORY_SIZE_CAP),
+    );
+    let file = File::open(&folder);
+    file.0.execute_batch(FAIL_WRITES).unwrap();
+
+    for _ in 0..4 {
+        monitor.take_sample();
+        assert!(monitor.history_error().is_some());
+    }
+
+    assert_eq!(
+        all_total_cpu(history(&monitor)),
+        points_at([1, 2, 60 * MINUTE + 1])
     );
 }
 
