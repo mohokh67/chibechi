@@ -1,4 +1,4 @@
-use chibechi_core::UpdateRate;
+use chibechi_core::{Appearance, UpdateRate};
 use gpui::{
     App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
     Subscription, Window, WindowBounds, WindowOptions, div, px, size,
@@ -9,8 +9,8 @@ use gpui_component::{
 
 use crate::{palette, settings, surface, windows};
 
-/// The settings window: the update rate, the version check, host names,
-/// open at login and record mode.
+/// The settings window: the appearance, the update rate, the version check,
+/// host names, open at login and record mode.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -56,7 +56,31 @@ impl Render for SettingsWindow {
             .size_full()
             .p_6()
             .gap_3()
-            .child(surface::section_title("Update rate"))
+            .child(surface::section_title("Appearance"))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "System follows your Mac. Light and Dark change ChiBeChi only, \
+                         not your Mac.",
+                    ),
+            )
+            .child(
+                RadioGroup::vertical("appearance")
+                    .children(Appearance::ALL.map(|appearance| appearance.to_string()))
+                    .selected_index(
+                        Appearance::ALL
+                            .iter()
+                            .position(|appearance| *appearance == current.appearance),
+                    )
+                    .on_change(|index, _, cx| {
+                        settings::update(cx, |settings| {
+                            settings.appearance = Appearance::ALL[*index];
+                        });
+                    }),
+            )
+            .child(surface::section_title("Update rate").pt_3())
             .child(
                 div()
                     .text_sm()
@@ -177,5 +201,43 @@ impl Render for SettingsWindow {
             .text_sm()
             .child(surface::title_bar("Settings", cx))
             .child(div().flex_1().min_h_0().child(content))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+
+    use super::*;
+
+    #[gpui::test]
+    fn tab_reaches_the_appearance_and_the_arrow_keys_change_it(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::init_unsaved(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The group puts its Tab stop in place one frame after the first.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        cx.update(|window, cx| window.focus_next(cx));
+        for (key, expected) in [
+            ("down", Appearance::Light),
+            ("down", Appearance::Dark),
+            ("up", Appearance::Light),
+            ("up", Appearance::System),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| settings::get(cx).appearance),
+                expected,
+                "after {key}"
+            );
+        }
     }
 }

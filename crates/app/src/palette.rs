@@ -9,18 +9,21 @@
 //!
 //! [`follow_system_appearance`] gives gpui-component's controls ChiBeChi's own
 //! look: [`LUMEN`] in dark appearance and [`CORAL`] in light appearance.
+//! [`init`] makes macOS give ChiBeChi's windows the appearance picked in
+//! Settings, so that setting needs no colors of its own.
 //!
 //! The tests simulate color blindness and measure contrast on both looks, so
 //! keep them passing when a color changes.
 
-use chibechi_core::Level;
+use chibechi_core::{Appearance, Level};
 use gpui::{
-    App, Background, Div, Hsla, ParentElement, Styled, Window, canvas, checkerboard, div, fill,
-    pattern_slash, px, rgb,
+    App, Background, Div, Hsla, ParentElement, Styled, Window, WindowAppearance, canvas,
+    checkerboard, div, fill, pattern_slash, px, rgb,
 };
 use gpui_component::{Theme, ThemeColor};
 
 use crate::assets::{BODY_FONT, VALUE_FONT};
+use crate::settings;
 
 /// How strongly a Level color covers the background.
 const TINT_OPACITY: f32 = 0.35;
@@ -108,9 +111,31 @@ fn level_pattern(level: Level, scale: f32) -> Option<Background> {
     }
 }
 
-/// Follows the system dark or light appearance in `window`, now and whenever
-/// it changes, with ChiBeChi's own look for each: [`LUMEN`] when dark and
-/// [`CORAL`] when light. gpui-component's theme starts in light appearance.
+/// Gives every window, its title bar included, the appearance picked in
+/// Settings, now and after each change. Call it before the first window opens,
+/// so that its first frame has the right look.
+pub fn init(cx: &mut App) {
+    let apply = |cx: &mut App| {
+        cx.set_window_appearance(forced_appearance(settings::get(cx).appearance));
+    };
+    apply(cx);
+    settings::observe_app(cx, apply);
+}
+
+/// The appearance macOS must give ChiBeChi's windows, or `None` to follow the
+/// Mac's own.
+fn forced_appearance(appearance: Appearance) -> Option<WindowAppearance> {
+    match appearance {
+        Appearance::System => None,
+        Appearance::Light => Some(WindowAppearance::Light),
+        Appearance::Dark => Some(WindowAppearance::Dark),
+    }
+}
+
+/// Follows the dark or light appearance macOS gives `window` (the Mac's own,
+/// or the one picked in Settings: [`init`]), now and whenever it changes, with
+/// ChiBeChi's own look for each: [`LUMEN`] when dark and [`CORAL`] when light.
+/// gpui-component's theme starts in light appearance.
 pub fn follow_system_appearance(window: &mut Window, cx: &mut App) {
     use_system_appearance(window, cx);
     window
@@ -403,6 +428,18 @@ mod tests {
         LEVELS
             .into_iter()
             .flat_map(move |level| surfaces.map(|surface| (level, surface)))
+    }
+
+    #[test]
+    fn only_light_and_dark_replace_the_macs_own_appearance() {
+        assert_eq!(
+            Appearance::ALL.map(forced_appearance),
+            [
+                None,
+                Some(WindowAppearance::Light),
+                Some(WindowAppearance::Dark)
+            ]
+        );
     }
 
     #[test]

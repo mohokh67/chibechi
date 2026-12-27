@@ -77,7 +77,7 @@ pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };
 pub use sensor::{Battery, BatteryDetail, Sensor, Sensors};
-pub use settings::{Settings, UpdateRate, read_settings_file, write_settings_file};
+pub use settings::{Appearance, Settings, UpdateRate, read_settings_file, write_settings_file};
 pub use system_settings::SettingsPane;
 pub use thermal::{THERMAL_STATE, ThermalState};
 pub use version_check::{
