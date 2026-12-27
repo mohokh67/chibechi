@@ -147,7 +147,7 @@ impl TimeRangeView {
         cx: &App,
     ) -> AnyElement {
         if self.range == TimeRange::Live {
-            top_list::render(resource, monitor.processes(), cx).into_any_element()
+            top_list::render(resource, monitor, cx).into_any_element()
         } else {
             top_list::render_saved(resource, self.saved_processes(monitor), cx).into_any_element()
         }

@@ -281,7 +281,9 @@ impl Render for ProcessesPage {
                             .small()
                             .accessibility_label("Processes"),
                     );
-                let body = row_notes::below(table, selected.map(notes), cx);
+                let install_link =
+                    selected.is_some_and(|subject| links_to_install(subject, rows.mode));
+                let body = row_notes::below(table, selected.map(notes), install_link, cx);
                 (count, body.into_any_element())
             }
             Err(reason) => (
@@ -662,7 +664,7 @@ impl TableDelegate for ProcessTable {
                 ("unavailable", col_ix),
                 "Unavailable",
                 &reason,
-                self.mode,
+                self.mode.column_links_to_install(column, &reason),
                 cx,
             ),
         }
@@ -706,6 +708,16 @@ fn notes(subject: &Subject) -> RowNotes {
             Some((column.name(), note))
         })
         .collect()
+}
+
+/// Whether the row of `subject` lacks a value that the Helper would give.
+fn links_to_install(subject: &Subject, mode: DataMode) -> bool {
+    ProcessColumn::ALL.into_iter().any(|column| {
+        matches!(
+            column.subject_text(subject),
+            Value::Unavailable(reason) if mode.column_links_to_install(column, &reason)
+        )
+    })
 }
 
 /// Whether the Process, or every Process of the App, is Suspended.

@@ -442,7 +442,7 @@ impl MainWindow {
         let monitor = sampler::monitor(cx);
         let monitor = monitor.lock();
         self.ports_page.update(cx, |page, cx| {
-            page.show(monitor.ports(), cx);
+            page.show(monitor.ports(), monitor.data_mode(), cx);
             page.show_last_action(monitor.last_action(), cx);
         });
     }
@@ -506,7 +506,7 @@ impl MainWindow {
         let mut monitor = monitor.lock();
         let detail = monitor.process_detail(&process);
         self.process_detail.update(cx, |page, cx| {
-            page.show(detail, cx);
+            page.show(detail, monitor.data_mode(), cx);
             page.show_last_action(monitor.last_action(), cx);
         });
     }

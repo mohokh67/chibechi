@@ -10,9 +10,9 @@
 use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
-    ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, Exposure, HiddenPorts,
-    LaunchdNextStep, ListeningPort, Metric, Owner, Ports, Protocol, Subject, Timestamp,
-    Unavailable, Value,
+    ActionReport, CONNECTION_BYTES_IN, CONNECTION_BYTES_OUT, Connection, DataMode, Exposure,
+    HiddenPorts, LaunchdNextStep, ListeningPort, Metric, Owner, Ports, Protocol, Subject,
+    Timestamp, Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
@@ -31,6 +31,7 @@ use gpui_component::{
 };
 
 use crate::keyboard;
+use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 use crate::palette::open_to_network_row;
 use crate::process_actions::{self, RunAction};
@@ -51,6 +52,9 @@ pub(crate) const CUT_SHORT: &str = "The Helper's socket list was too long to sen
 pub struct PortsPage {
     search: Entity<InputState>,
     table: Entity<TableState<PortsTable>>,
+    /// Whether the Helper is in use now, which decides whether the note on
+    /// missing ports links to the install step.
+    mode: DataMode,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
     _search_changed: Subscription,
@@ -109,6 +113,8 @@ impl PortsPage {
         Self {
             search,
             table,
+            // What `Monitor::data_mode` says before any Sample.
+            mode: DataMode::LimitedMode,
             last_action: None,
             _search_changed: search_changed,
             _table_changed: table_changed,
@@ -135,8 +141,15 @@ impl PortsPage {
         Some(table.focus_handle(cx))
     }
 
-    /// Shows the Ports of the newest Sample, or why they are unavailable.
-    pub fn show(&mut self, ports: Result<Ports, Unavailable>, cx: &mut Context<Self>) {
+    /// Shows the Ports of the newest Sample, or why they are unavailable, and
+    /// the `mode` ChiBeChi runs in.
+    pub fn show(
+        &mut self,
+        ports: Result<Ports, Unavailable>,
+        mode: DataMode,
+        cx: &mut Context<Self>,
+    ) {
+        self.mode = mode;
         self.table.update(cx, |table, cx| {
             update_rows(table, cx, |rows| rows.ports = ports);
         });
@@ -200,7 +213,10 @@ impl Render for PortsPage {
                         .accessibility_label(name),
                 );
                 let notes = selected.map(|row| row.notes(rows.view.columns()));
-                (count, row_notes::below(table, notes, cx).into_any_element())
+                (
+                    count,
+                    row_notes::below(table, notes, false, cx).into_any_element(),
+                )
             }
             Err(Unavailable::NeedsEarlierSample) => (
                 String::new(),
@@ -246,10 +262,17 @@ impl Render for PortsPage {
                     ),
             )
             .children(missing_ports_note(&rows.ports).map(|note| {
-                div()
+                h_flex()
+                    .gap_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(note)
+                    .child(div().min_w_0().child(note))
+                    .when(links_to_install(&rows.ports, self.mode), |note| {
+                        note.child(
+                            limited_mode::install_link("ports-install-helper", "Install Helper")
+                                .small(),
+                        )
+                    })
             }))
             .child(
                 h_flex()
@@ -294,6 +317,16 @@ fn missing_ports_note(ports: &Result<Ports, Unavailable>) -> Option<SharedString
         ),
         None => ports.cut_short.then_some(CUT_SHORT.into()),
     }
+}
+
+/// Whether installing the Helper would show the ports that are missing.
+fn links_to_install(ports: &Result<Ports, Unavailable>, mode: DataMode) -> bool {
+    ports.as_ref().is_ok_and(|ports| {
+        ports
+            .protected_ports_hidden
+            .as_ref()
+            .is_some_and(|reason| mode.links_to_install(reason))
+    })
 }
 
 /// The chip that counts the rows "Hide System Processes" hides, or nothing
@@ -643,14 +676,12 @@ impl Row {
                 })
                 .tooltip(plain_words_tooltip(full))
                 .into_any_element(),
-            // Too long for a cell: the reason is in the tooltip.
-            Cell::Unavailable(reason) => div()
-                .id(id)
-                .truncate()
-                .text_color(cx.theme().muted_foreground)
-                .child("Unavailable")
-                .tooltip(plain_words_tooltip(reason.text()))
-                .into_any_element(),
+            // Too long for a cell: the reason is in the tooltip. No link: in
+            // Limited Mode the rows that need the Helper are missing, and a
+            // row on show never waits for it.
+            Cell::Unavailable(reason) => {
+                limited_mode::unavailable(id, "Unavailable", &reason, false, cx)
+            }
         }
     }
 

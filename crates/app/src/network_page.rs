@@ -48,7 +48,7 @@ pub fn render(
         div()
             .flex_1()
             .min_w(px(280.))
-            .child(top_list::render(resource, monitor.processes(), cx))
+            .child(top_list::render(resource, monitor, cx))
     });
 
     v_flex()

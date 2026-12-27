@@ -5,10 +5,10 @@
 use std::rc::Rc;
 
 use chibechi_core::{
-    ActionReport, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY, PROCESS_CONTEXT_SWITCHES,
-    PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS, PROCESS_RESIDENT_MEMORY, PROCESS_THREADS,
-    Ports, Process, ProcessColumn, ProcessDetail, Subject, THREAD_CPU, TableRow, Thread,
-    Unavailable, Value,
+    ActionReport, DataMode, DetailFields, OpenFile, PROCESS_COMPRESSED_MEMORY,
+    PROCESS_CONTEXT_SWITCHES, PROCESS_CPU, PROCESS_FOOTPRINT, PROCESS_PAGE_FAULTS,
+    PROCESS_RESIDENT_MEMORY, PROCESS_THREADS, Ports, Process, ProcessColumn, ProcessDetail,
+    Subject, THREAD_CPU, TableRow, Thread, Unavailable, Value,
 };
 use gpui::{
     AnyElement, App, Context, EventEmitter, InteractiveElement, IntoElement, ParentElement, Render,
@@ -23,8 +23,8 @@ use gpui_component::{
     v_flex,
 };
 
-use crate::InstallHelper;
 use crate::keyboard;
+use crate::limited_mode;
 use crate::main_window::MainWindow;
 use crate::metric_view::{plain_words_tooltip, value_row};
 use crate::palette::open_to_network_row;
@@ -159,6 +159,9 @@ pub struct ProcessDetailPage {
     process: Option<Process>,
     /// What ChiBeChi read for it last, or `None` once it no longer runs.
     detail: Option<ProcessDetail>,
+    /// Whether the Helper is in use now, which decides whether a value that
+    /// needs it links to the install step.
+    mode: DataMode,
     section: Section,
     /// Whether the user asked to see the environment variables, which can
     /// hold passwords and keys.
@@ -176,6 +179,7 @@ impl ProcessDetailPage {
         Self {
             process: None,
             detail: None,
+            mode: DataMode::LimitedMode,
             section: Section::Overview,
             environment_shown: false,
             lines: Default::default(),
@@ -210,9 +214,10 @@ impl ProcessDetailPage {
     }
 
     /// Shows what ChiBeChi read for the open Process, or that it no longer
-    /// runs.
-    pub fn show(&mut self, detail: Option<ProcessDetail>, cx: &mut Context<Self>) {
+    /// runs, and the `mode` ChiBeChi runs in.
+    pub fn show(&mut self, detail: Option<ProcessDetail>, mode: DataMode, cx: &mut Context<Self>) {
         self.detail = detail;
+        self.mode = mode;
         cx.notify();
     }
 
@@ -232,7 +237,7 @@ impl ProcessDetailPage {
 }
 
 impl Render for ProcessDetailPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(picked) = &self.process else {
             return div().into_any_element();
         };
@@ -296,7 +301,7 @@ impl Render for ProcessDetailPage {
                         }
                     }));
                 let content = match self.section {
-                    Section::Overview => overview(detail, cx),
+                    Section::Overview => overview(detail, self.mode, cx),
                     Section::Threads => self.threads(&detail.fields.threads, cx),
                     Section::OpenFiles => self.open_files(&detail.fields.open_files, cx),
                     Section::Network => self.network(&detail.network, cx),
@@ -306,7 +311,7 @@ impl Render for ProcessDetailPage {
                     .flex_1()
                     .min_h_0()
                     .gap_4()
-                    .children(helper_notice(&detail.fields, window, cx))
+                    .children(helper_notice(&detail.fields, self.mode, cx))
                     .child(sections)
                     .child(div().flex_1().min_h_0().child(content))
                     .into_any_element()
@@ -697,18 +702,12 @@ const CONNECTION_COLUMNS: &[PortColumn] = &[
 ];
 
 /// Says that macOS hides part of the Process until the Helper is installed,
-/// with the link that installs it, once ChiBeChi offers the Helper.
-fn helper_notice(fields: &DetailFields, window: &Window, cx: &App) -> Option<AnyElement> {
-    if !fields.needs_helper() {
+/// with the link that installs it. Not with the Helper in use: installing it
+/// again would not fill what it does not give.
+fn helper_notice(fields: &DetailFields, mode: DataMode, cx: &App) -> Option<AnyElement> {
+    if mode != DataMode::LimitedMode || !fields.needs_helper() {
         return None;
     }
-    let install = window.is_action_available(&InstallHelper, cx).then(|| {
-        Button::new("install-helper")
-            .link()
-            .small()
-            .label("Install the Helper")
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(InstallHelper), cx))
-    });
     let notice = h_flex()
         .gap_3()
         .p_3()
@@ -720,7 +719,7 @@ fn helper_notice(fields: &DetailFields, window: &Window, cx: &App) -> Option<Any
             "macOS shows ChiBeChi only part of this Process. The parts marked \"needs the \
              Helper\" show once the Helper is installed.",
         )
-        .children(install);
+        .child(limited_mode::install_link("install-helper", "Install Helper").small());
     Some(notice.into_any_element())
 }
 
@@ -764,7 +763,7 @@ fn fact(label: &'static str, value: Value<String>, cx: &App) -> impl IntoElement
 
 /// The command line, the parent/child tree, the memory breakdown and the
 /// counters.
-fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
+fn overview(detail: &ProcessDetail, mode: DataMode, cx: &App) -> AnyElement {
     let process = &detail.process;
     let fields = &detail.fields;
     let command_line = match fields.command_line_text() {
@@ -804,12 +803,22 @@ fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
                 .gap_2()
                 .child(heading("Memory"))
                 .child(numbers(vec![
-                    value_row(&PROCESS_FOOTPRINT, &fields.memory.footprint_bytes)
+                    value_row(&PROCESS_FOOTPRINT, &fields.memory.footprint_bytes, mode, cx)
                         .into_any_element(),
-                    value_row(&PROCESS_RESIDENT_MEMORY, &fields.memory.resident_bytes)
-                        .into_any_element(),
-                    value_row(&PROCESS_COMPRESSED_MEMORY, &fields.memory.compressed_bytes)
-                        .into_any_element(),
+                    value_row(
+                        &PROCESS_RESIDENT_MEMORY,
+                        &fields.memory.resident_bytes,
+                        mode,
+                        cx,
+                    )
+                    .into_any_element(),
+                    value_row(
+                        &PROCESS_COMPRESSED_MEMORY,
+                        &fields.memory.compressed_bytes,
+                        mode,
+                        cx,
+                    )
+                    .into_any_element(),
                 ]))
                 .child(
                     div()
@@ -826,11 +835,17 @@ fn overview(detail: &ProcessDetail, cx: &App) -> AnyElement {
                 .gap_2()
                 .child(heading("Activity"))
                 .child(numbers(vec![
-                    value_row(&PROCESS_CPU, &process.cpu_percent).into_any_element(),
-                    value_row(&PROCESS_THREADS, &process.threads).into_any_element(),
-                    value_row(&PROCESS_PAGE_FAULTS, &fields.page_faults).into_any_element(),
-                    value_row(&PROCESS_CONTEXT_SWITCHES, &fields.context_switches)
+                    value_row(&PROCESS_CPU, &process.cpu_percent, mode, cx).into_any_element(),
+                    value_row(&PROCESS_THREADS, &process.threads, mode, cx).into_any_element(),
+                    value_row(&PROCESS_PAGE_FAULTS, &fields.page_faults, mode, cx)
                         .into_any_element(),
+                    value_row(
+                        &PROCESS_CONTEXT_SWITCHES,
+                        &fields.context_switches,
+                        mode,
+                        cx,
+                    )
+                    .into_any_element(),
                 ]))
                 // CPU and threads come from the newest Sample, which keeps an
                 // idle Process's earlier read.

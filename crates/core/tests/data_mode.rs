@@ -6,8 +6,8 @@
 use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
-    Cpu, DataMode, FakePlatform, Monitor, Process, ProgramVolume, Sample, Timestamp, Unavailable,
-    Value,
+    Cpu, DataMode, FakePlatform, Monitor, Process, ProcessColumn, ProgramVolume, Sample, Timestamp,
+    Unavailable, Value,
 };
 
 /// A Process of the current user, which macOS shows in full.
@@ -186,6 +186,35 @@ fn only_in_limited_mode_does_a_value_that_needs_the_helper_link_to_the_install_s
         for mode in [DataMode::LimitedMode, DataMode::FullData] {
             assert!(!mode.links_to_install(&reason), "{mode:?} {reason:?}");
         }
+    }
+}
+
+#[test]
+fn only_a_column_the_helper_reads_links_to_the_install_step() {
+    let linked: Vec<_> = ProcessColumn::ALL
+        .into_iter()
+        .filter(|&column| {
+            DataMode::LimitedMode.column_links_to_install(column, &Unavailable::NeedsHelper)
+        })
+        .collect();
+    // Not the disk and network use of a Protected Process: the Helper does
+    // not read them, so installing it would not fill them.
+    assert_eq!(
+        linked,
+        [
+            ProcessColumn::Cpu,
+            ProcessColumn::Memory,
+            ProcessColumn::Threads,
+            ProcessColumn::Path,
+        ]
+    );
+
+    for column in ProcessColumn::ALL {
+        assert!(!DataMode::FullData.column_links_to_install(column, &Unavailable::NeedsHelper));
+        assert!(
+            !DataMode::LimitedMode
+                .column_links_to_install(column, &Unavailable::NeedsEarlierSample)
+        );
     }
 }
 

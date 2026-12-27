@@ -1,7 +1,7 @@
 //! The top Processes by one resource, as a card that any resource page shows
 //! the same way. A click on a Process opens its Process Detail.
 
-use chibechi_core::{Process, Resource, Unavailable, top_processes};
+use chibechi_core::{DataMode, Monitor, Platform, Process, Resource, Value, top_processes};
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, div,
@@ -12,21 +12,18 @@ use gpui_component::{
     h_flex, v_flex,
 };
 
+use crate::limited_mode;
 use crate::metric_view::plain_words_tooltip;
 use crate::process_detail_page;
 
 /// How many Processes a resource page shows.
 const TOP_COUNT: usize = 5;
 
-/// A card with the Processes among `processes` that use the most of
+/// A card with the Processes of the newest Sample that use the most of
 /// `resource`, largest first, and how many could not be ranked.
-pub fn render(
-    resource: Resource,
-    processes: Result<&[Process], Unavailable>,
-    cx: &App,
-) -> impl IntoElement {
-    let body = match processes {
-        Ok(processes) => ranked(resource, processes, true, cx),
+pub fn render(resource: Resource, monitor: &Monitor<impl Platform>, cx: &App) -> impl IntoElement {
+    let body = match monitor.processes() {
+        Ok(processes) => ranked(resource, processes, Some(monitor.data_mode()), cx),
         Err(reason) => div().child(reason.text()).into_any_element(),
     };
     card(resource, None, body, cx)
@@ -46,7 +43,7 @@ pub fn render_saved(
         Ok((minute, processes)) => card(
             resource,
             Some(minute),
-            ranked(resource, processes, false, cx),
+            ranked(resource, processes, None, cx),
             cx,
         ),
         Err(why) => card(
@@ -87,23 +84,41 @@ fn card(resource: Resource, at: Option<String>, body: AnyElement, cx: &App) -> i
 }
 
 /// The Processes among `processes` that use the most of `resource`, largest
-/// first, and, with `count_unranked`, how many could not be ranked.
-fn ranked(resource: Resource, processes: &[Process], count_unranked: bool, cx: &App) -> AnyElement {
+/// first, and, for the newest Sample with its `mode`, how many could not be
+/// ranked, with a link to the Helper install step when the Helper would give
+/// their values.
+fn ranked(
+    resource: Resource,
+    processes: &[Process],
+    mode: Option<DataMode>,
+    cx: &App,
+) -> AnyElement {
     let metric = resource.metric();
     let top = top_processes(processes, resource, TOP_COUNT);
-    let not_ranked = (count_unranked && top.unranked > 0).then(|| {
+    let not_ranked = mode.filter(|_| top.unranked > 0).map(|mode| {
+        let links = processes.iter().any(|process| {
+            matches!(
+                resource.value(process),
+                Value::Unavailable(reason)
+                    if mode.column_links_to_install(resource.column(), reason)
+            )
+        });
         let processes = if top.unranked == 1 {
             "Process"
         } else {
             "Processes"
         };
-        div()
+        h_flex()
+            .gap_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
             .child(format!(
                 "Not ranked: {} {processes} whose {} is unavailable",
                 top.unranked, metric.name
             ))
+            .children(links.then(|| {
+                limited_mode::install_link("top-install-helper", "Install Helper").small()
+            }))
     });
     v_flex()
         .gap_1()

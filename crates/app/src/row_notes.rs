@@ -4,7 +4,9 @@
 //! mouse.
 
 use gpui::{App, Div, IntoElement, ParentElement, Styled, div, px};
-use gpui_component::{ActiveTheme, v_flex};
+use gpui_component::{ActiveTheme, Sizable, h_flex, v_flex};
+
+use crate::limited_mode;
 
 /// Each note once, with the columns it is about, in column order.
 #[derive(Debug, Default, PartialEq)]
@@ -36,7 +38,8 @@ impl RowNotes {
     pub fn render(&self, cx: &App) -> Option<Div> {
         (!self.0.is_empty()).then(|| {
             v_flex()
-                .items_start()
+                .flex_1()
+                .min_w_0()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
                 .children(self.lines().map(|line| div().child(line)))
@@ -44,18 +47,30 @@ impl RowNotes {
     }
 }
 
-/// The `table` of a page with the `notes` of its selected row below. The
+/// The `table` of a page with the `notes` of its selected row below, and with
+/// `install_link` a link to the Helper install step, which Tab reaches. The
 /// notes keep room for two lines, so the table does not jump as the selection
 /// moves.
-pub fn below(table: impl IntoElement, notes: Option<RowNotes>, cx: &App) -> impl IntoElement {
+pub fn below(
+    table: impl IntoElement,
+    notes: Option<RowNotes>,
+    install_link: bool,
+    cx: &App,
+) -> impl IntoElement {
     v_flex()
         .size_full()
         .gap_2()
         .child(div().flex_1().min_h_0().child(table))
         .child(
-            div()
+            h_flex()
+                .items_start()
+                .justify_between()
+                .gap_4()
                 .min_h(px(40.))
-                .children(notes.and_then(|notes| notes.render(cx))),
+                .children(notes.and_then(|notes| notes.render(cx)))
+                .children(install_link.then(|| {
+                    limited_mode::install_link("row-install-helper", "Install Helper").small()
+                })),
         )
 }
 

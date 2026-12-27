@@ -9,7 +9,7 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use chibechi_core::{LIVE_SPAN, Level, Metric, Point, TimeRange, Timestamp, Unit, Value};
+use chibechi_core::{DataMode, LIVE_SPAN, Level, Metric, Point, TimeRange, Timestamp, Unit, Value};
 use gpui::{
     AnyView, App, CursorStyle, Div, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
     MouseDownEvent, ParentElement, SharedString, Stateful, StatefulInteractiveElement, Styled,
@@ -30,6 +30,7 @@ use gpui_component::{
 };
 
 use crate::keyboard;
+use crate::limited_mode;
 use crate::palette::{level_area, level_color};
 
 /// The height of a live chart, its x-axis labels included.
@@ -267,14 +268,27 @@ fn card(metric: &Metric, cx: &App) -> Stateful<Div> {
 }
 
 /// One line with `metric`'s name, "?" button and `value`, for a page that
-/// shows a value without a chart.
-pub fn value_row(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
+/// shows a value of one Process without a chart. In Limited Mode (`mode`) a
+/// value that needs the Helper links to the install step. The other views
+/// here show values of the whole Mac, which never need the Helper.
+pub fn value_row(
+    metric: &Metric,
+    value: &Value<f64>,
+    mode: DataMode,
+    cx: &App,
+) -> impl IntoElement {
+    let reading = match value {
+        Value::Unavailable(reason) if mode.links_to_install(reason) => {
+            limited_mode::unavailable("value", reason.text(), reason, true, cx)
+        }
+        _ => reading(metric, Some(value)).into_any_element(),
+    };
     h_flex()
         .id(metric.name)
         .justify_between()
         .gap_4()
         .child(title(metric))
-        .child(reading(metric, Some(value)))
+        .child(reading)
 }
 
 /// The name and "?" button, and the current value and Level. `when` names

@@ -38,7 +38,7 @@ pub fn render(
         .child(pressure)
         .child(h_flex().flex_wrap().gap_4().children(categories))
         .children(swap)
-        .child(top_list::render(Resource::Memory, monitor.processes(), cx))
+        .child(top_list::render(Resource::Memory, monitor, cx))
         .overflow_y_scrollbar()
 }
 

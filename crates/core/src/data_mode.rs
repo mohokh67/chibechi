@@ -1,6 +1,6 @@
 //! The data mode: whether ChiBeChi has full data or runs in Limited Mode.
 
-use crate::{Process, Unavailable, Value};
+use crate::{Process, ProcessColumn, Unavailable, Value};
 
 /// Whether ChiBeChi has full data or runs in Limited Mode.
 ///
@@ -36,6 +36,14 @@ impl DataMode {
     /// because installing the Helper again would not fill it.
     pub fn links_to_install(self, reason: &Unavailable) -> bool {
         self == DataMode::LimitedMode && *reason == Unavailable::NeedsHelper
+    }
+
+    /// Whether a value of `column` unavailable for `reason` links to the
+    /// Helper install step: as [`DataMode::links_to_install`], and only when
+    /// the Helper reads that column, so the link never promises a value the
+    /// Helper does not give.
+    pub fn column_links_to_install(self, column: ProcessColumn, reason: &Unavailable) -> bool {
+        column.read_by_helper() && self.links_to_install(reason)
     }
 
     /// The name the mode indicator shows.
