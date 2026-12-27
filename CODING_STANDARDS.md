@@ -1,6 +1,6 @@
 # Coding standards
 
-Rules that no linter or formatter checks. `AGENTS.md` has the layout and the macOS gotchas.
+Rules that no linter or formatter checks. `AGENTS.md` has the crates and the rules for every change, and points at the area files in `docs/agents/`, which have the code layout and the macOS gotchas.
 
 - Use the terms of `GLOSSARY.md` in names, comments and texts.
 - A value that cannot be read is `Value::Unavailable(reason)`, never 0. A partial total counts as one that cannot be read, unless the text next to it says what is missing.
