@@ -46,6 +46,19 @@ pub fn init(cx: &mut App) {
     cx.set_global(CurrentVersionChecker(checker));
 }
 
+/// A version check that found nothing and never asks, for a test of what shows
+/// its notice. Turn the check off in the Settings too: a change of them can
+/// start it.
+#[cfg(test)]
+pub fn init_off(cx: &mut App) {
+    let checker = cx.new(|cx| VersionChecker {
+        check: VersionCheck::default(),
+        checking: None,
+        _settings_changed: settings::observe(cx, VersionChecker::settings_changed),
+    });
+    cx.set_global(CurrentVersionChecker(checker));
+}
+
 /// Calls `on_change` after each change that can change the notice.
 pub fn observe<V: 'static>(
     cx: &mut Context<V>,

@@ -1,6 +1,8 @@
 use std::rc::Rc;
 
-use chibechi_core::{ActionReport, ActionRequest, DataMode, Process, Tile, TimeRange, Timestamp};
+use chibechi_core::{
+    ActionReport, ActionRequest, DataMode, OnShow, Process, Tile, TimeRange, Timestamp,
+};
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
     InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Render, Size,
@@ -111,9 +113,18 @@ impl Page {
         }
     }
 
-    /// Whether the page shows how fast each Process downloads and uploads.
-    fn shows_process_traffic(self) -> bool {
-        matches!(self, Page::Network | Page::Processes)
+    /// The page as what is on show, which decides what Samples read.
+    fn on_show(self) -> OnShow {
+        match self {
+            Page::Overview => OnShow::Overview,
+            Page::Network => OnShow::Network,
+            Page::Ports => OnShow::Ports,
+            Page::Sensors => OnShow::Sensors,
+            Page::Processes => OnShow::Processes,
+            Page::Diagnosis | Page::Cpu | Page::Memory | Page::Gpu | Page::Disk => {
+                OnShow::OtherPage
+            }
+        }
     }
 
     /// The page a tile of the Overview opens.
@@ -154,6 +165,11 @@ pub type OpenPage = Rc<dyn Fn(Page, &mut Window, &mut App)>;
 /// ChiBeChi running and recording; [`open`] brings it back.
 pub struct MainWindow {
     page: Page,
+    /// Whether any part of the window can be seen. gpui says no for a
+    /// minimized window, a hidden app (Cmd-H), a window fully behind others
+    /// or on another Space, and a display that sleeps, and does not say
+    /// which. It draws nothing then, so nothing here reads.
+    visible: bool,
     time: TimeRangeView,
     open_page: OpenPage,
     overview: Overview,
@@ -176,6 +192,8 @@ pub struct MainWindow {
     _version_check_changed: Subscription,
     _changed: Subscription,
     _focus_lost: Subscription,
+    _visibility_changed: Subscription,
+    _closed: Subscription,
 }
 
 /// What the sidebar shows.
@@ -296,10 +314,7 @@ impl MainWindow {
                 page.update(cx, |page, cx| page.show_last_action(Some(&report), cx));
             }),
         ];
-        let detail_changed = cx.observe(&process_detail, |this, _, cx| {
-            this.watch_sockets(cx);
-            this.watch_traffic(cx);
-        });
+        let detail_changed = cx.observe(&process_detail, |this, _, cx| this.update_reads(cx));
         let this = cx.weak_entity();
         let on_pick = Rc::new(move |moment: Timestamp, _: &mut Window, cx: &mut App| {
             this.update(cx, |this, cx| this.pick_moment(moment, cx))
@@ -334,6 +349,7 @@ impl MainWindow {
         };
         let mut main_window = Self {
             page,
+            visible: window.is_visible(),
             time,
             open_page,
             overview: Overview::default(),
@@ -351,6 +367,11 @@ impl MainWindow {
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
             _changed: cx.observe_self(Self::update_frame),
             _focus_lost: cx.on_focus_lost(window, Self::focus_lost),
+            _visibility_changed: cx.observe_window_visibility(window, |this, visibility, _, cx| {
+                this.visibility_changed(visibility.is_visible(), cx);
+            }),
+            // Closing the window lets go of this view.
+            _closed: cx.on_release(|_, cx| sampler::set_on_show(OnShow::Nothing, cx)),
         };
         main_window.open_page(page, cx);
         main_window.onboarding_window = Some(window.window_handle());
@@ -426,11 +447,28 @@ impl MainWindow {
         }
     }
 
-    /// Shows the new Sample. A range from History is read again only about
-    /// once a minute. gpui draws the window for each Sample even then,
-    /// because `render` reads the sampler.
+    /// Starts and stops the reads as the window comes into view and goes out
+    /// of it.
+    fn visibility_changed(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.visible = visible;
+        self.update_reads(cx);
+        if visible {
+            // Catch up with the Samples taken out of view.
+            self.show_newest(cx);
+        }
+    }
+
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
         self.show_onboarding(cx);
+        if self.visible {
+            self.show_newest(cx);
+        }
+    }
+
+    /// Shows the newest Sample. A range from History is read again only about
+    /// once a minute. gpui draws the window for each Sample even then,
+    /// because `render` reads the sampler.
+    fn show_newest(&mut self, cx: &mut Context<Self>) {
         // Process Detail covers the page while it is open, so only it reads.
         if self.detail_open(cx) {
             self.read_detail(cx);
@@ -470,22 +508,7 @@ impl MainWindow {
         self.page = page;
         self.process_detail
             .update(cx, |detail, cx| detail.close(cx));
-        // Wi-Fi details, the socket list and each Process's network use
-        // cost CPU time to read, so only the pages that show them read them.
-        // The Sensors are read less often while their page is closed. The
-        // Process list and GPU use by Process are read less often while the
-        // Overview is open: people leave ChiBeChi on that page.
-        {
-            let monitor = sampler::monitor(cx);
-            let mut monitor = monitor.lock();
-            monitor.watch_wifi(page == Page::Network);
-            monitor.watch_sensors(page == Page::Sensors);
-            monitor.watch_processes(page != Page::Overview);
-            monitor.watch_ports(page == Page::Ports);
-            monitor.watch_protected_ports(page == Page::Ports);
-            monitor.watch_process_traffic(page.shows_process_traffic());
-            monitor.watch_protected_traffic(page.shows_process_traffic());
-        }
+        self.update_reads(cx);
         // Fill the page now, as after a Sample.
         self.show_page(cx);
         cx.notify();
@@ -530,45 +553,23 @@ impl MainWindow {
         });
     }
 
-    /// Samples read the socket list only while the Ports page or the
-    /// network part of Process Detail shows: reading it costs CPU time. They
-    /// ask the Helper for the sockets of Protected Processes only while the
-    /// Ports page or the network part of a Protected Process shows. Runs
-    /// each time Process Detail changes, so picking its network part starts
+    /// Has Samples read what is on show now and no more, because these reads
+    /// cost CPU time. Runs after each change of the page, of the window's
+    /// visibility and of Process Detail, so picking its network part starts
     /// the reads at once and leaving it stops them.
-    fn watch_sockets(&mut self, cx: &mut Context<Self>) {
-        let (watch, through_helper) = self.network_watches(self.page == Page::Ports, cx);
-        let monitor = sampler::monitor(cx);
-        let mut monitor = monitor.lock();
-        monitor.watch_ports(watch);
-        monitor.watch_protected_ports(through_helper);
-    }
-
-    /// Whether Samples must read a part of the network data, and whether they
-    /// must ask the Helper for it too. An open Process Detail decides both by
-    /// its network part; else the page does, which shows it or not.
-    fn network_watches(&self, page_shows: bool, cx: &App) -> (bool, bool) {
+    fn update_reads(&self, cx: &mut Context<Self>) {
         let detail = self.process_detail.read(cx);
-        match detail.process() {
-            Some(process) => (
-                detail.shows_network(),
-                detail.shows_network() && process.is_protected(),
-            ),
-            None => (page_shows, page_shows),
-        }
-    }
-
-    /// Samples read how fast each Process downloads and uploads only while a
-    /// page with those speeds or the network part of Process Detail shows, and
-    /// ask the Helper for them only while those of a Protected Process can
-    /// show. Runs each time Process Detail changes, as
-    /// [`MainWindow::watch_sockets`].
-    fn watch_traffic(&mut self, cx: &mut Context<Self>) {
-        let (watch, through_helper) = self.network_watches(self.page.shows_process_traffic(), cx);
-        let monitor = sampler::monitor(cx);
-        let mut monitor = monitor.lock();
-        monitor.watch_process_traffic(watch);
-        monitor.watch_protected_traffic(through_helper);
+        let on_show = if !self.visible {
+            OnShow::Nothing
+        } else if let Some(process) = detail.process() {
+            OnShow::ProcessDetail {
+                network: detail.shows_network(),
+                protected: process.is_protected(),
+            }
+        } else {
+            self.page.on_show()
+        };
+        sampler::set_on_show(on_show, cx);
     }
 
     /// Fills the Ports page with the newest Sample's Listening Ports and
@@ -612,19 +613,9 @@ impl MainWindow {
     /// Opens Process Detail of `process` in place of the page, which stops
     /// reading until it shows again.
     pub fn open_detail(&mut self, process: Process, cx: &mut Context<Self>) {
-        {
-            let monitor = sampler::monitor(cx);
-            let mut monitor = monitor.lock();
-            monitor.watch_wifi(false);
-            monitor.watch_sensors(false);
-            monitor.watch_processes(true);
-            monitor.watch_ports(false);
-            monitor.watch_protected_ports(false);
-            monitor.watch_process_traffic(false);
-            monitor.watch_protected_traffic(false);
-        }
         self.process_detail
             .update(cx, |page, cx| page.open(process, cx));
+        self.update_reads(cx);
         self.read_detail(cx);
         cx.notify();
     }
@@ -774,5 +765,126 @@ impl Render for MainWindow {
                     ),
             )
             .children(drag_bar)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use chibechi_core::{Unavailable, UpdateRate};
+    use gpui::{TestAppContext, WindowHandle, WindowVisibility};
+
+    use super::*;
+
+    /// Starts what the main window needs. It samples this Mac, as the app
+    /// does, and saves nothing and asks nobody.
+    fn start(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::init_unsaved(cx);
+            settings::update(cx, |settings| {
+                settings.check_for_new_versions = false;
+                settings.onboarding_seen = true;
+            });
+            version_check::init_off(cx);
+            sampler::init_unsaved(cx);
+        });
+    }
+
+    /// Opens the main window on `page`, or shows it there.
+    fn show(page: Page, cx: &mut TestAppContext) -> WindowHandle<Root> {
+        cx.update(|cx| show_page(page, cx));
+        cx.run_until_parked();
+        cx.update(|cx| windows::find::<MainWindow>(cx).unwrap().0)
+    }
+
+    fn close(window: WindowHandle<Root>, cx: &mut TestAppContext) {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+
+    fn on_show(cx: &mut TestAppContext) -> OnShow {
+        cx.update(|cx| sampler::on_show(cx))
+    }
+
+    /// Why the newest Sample has no Ports, or `None` when it has them.
+    fn ports_missing(cx: &mut TestAppContext) -> Option<Unavailable> {
+        cx.update(|cx| sampler::monitor(cx).lock().ports().err())
+    }
+
+    /// Has the sampler take its next Sample.
+    fn next_sample(cx: &mut TestAppContext) {
+        cx.executor()
+            .advance_clock(UpdateRate::default().interval());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn closing_the_window_stops_the_reads_of_its_page_and_opening_it_starts_them(
+        cx: &mut TestAppContext,
+    ) {
+        start(cx);
+        assert_eq!(on_show(cx), OnShow::Nothing);
+        let window = show(Page::Ports, cx);
+        assert_eq!(on_show(cx), OnShow::Ports);
+        next_sample(cx);
+        assert_eq!(ports_missing(cx), None);
+
+        close(window, cx);
+        assert_eq!(on_show(cx), OnShow::Nothing);
+        next_sample(cx);
+        assert_eq!(ports_missing(cx), Some(Unavailable::NeedsEarlierSample));
+
+        let window = show(Page::Ports, cx);
+        assert_eq!(on_show(cx), OnShow::Ports);
+        assert_eq!(ports_missing(cx), Some(Unavailable::NeedsEarlierSample));
+        next_sample(cx);
+        assert_eq!(ports_missing(cx), None);
+
+        // Closed and opened again between two Samples.
+        close(window, cx);
+        show(Page::Processes, cx);
+        assert_eq!(on_show(cx), OnShow::Processes);
+    }
+
+    #[gpui::test]
+    fn a_window_out_of_view_reads_nothing_until_it_is_in_view_again(cx: &mut TestAppContext) {
+        start(cx);
+        let window = show(Page::Processes, cx);
+        next_sample(cx);
+        let own = cx.update(|cx| {
+            let monitor = sampler::monitor(cx);
+            let monitor = monitor.lock();
+            let processes = monitor.processes().unwrap();
+            let own = processes.iter().find(|p| p.pid == std::process::id());
+            own.unwrap().clone()
+        });
+        let detail = OnShow::ProcessDetail {
+            network: false,
+            protected: false,
+        };
+
+        for (open_detail, expected) in [(false, OnShow::Processes), (true, detail)] {
+            if open_detail {
+                let (_, main_window) = cx.update(|cx| windows::find::<MainWindow>(cx).unwrap());
+                main_window.update(cx, |this, cx| this.open_detail(own.clone(), cx));
+            }
+            assert_eq!(on_show(cx), expected);
+
+            cx.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
+            assert_eq!(on_show(cx), OnShow::Nothing);
+            next_sample(cx);
+            assert_eq!(on_show(cx), OnShow::Nothing);
+
+            cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
+            assert_eq!(on_show(cx), expected);
+        }
+
+        // A page picked out of view, such as from the menu, waits as well.
+        cx.simulate_window_visibility_change(window.into(), WindowVisibility::Hidden);
+        show(Page::Network, cx);
+        assert_eq!(on_show(cx), OnShow::Nothing);
+        cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
+        assert_eq!(on_show(cx), OnShow::Network);
     }
 }
