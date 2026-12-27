@@ -11,9 +11,10 @@ locked or sleeping screen, and then the main thread reads near 0.
 
 Prints the CPU use of the main thread (it lays out and draws the window), of
 the other threads (they take the Samples) and of the whole Process, in % of one
-core, with the instructions and cycles per second. A busy Mac runs its cores
-faster and then the percent reads lower, so compare two builds by instructions,
-and by percent only at a similar load average.
+core and in cycles per second. A busy Mac runs its cores faster and then the
+percent reads lower, so compare two builds by cycles, and by percent only at a
+similar load average. The first minute after the start costs more, because gpui
+still draws each digit for the first time.
 
 How a thread that ends during the run is counted: the total comes from the
 Process's own counters, which keep the time of ended threads, and the other
@@ -30,9 +31,10 @@ import sys
 import time
 
 # From macOS's <sys/proc_info.h>, <sys/resource.h> and XNU's private
-# proc_info_private.h (the thread ID list).
+# proc_info_private.h (the thread ID list and the cycles of a thread).
 PROC_PIDTHREADID64INFO = 15
 PROC_PIDLISTTHREADIDS = 28
+PROC_PIDTHREADCOUNTS = 34
 RUSAGE_INFO_V4 = 4
 
 libc = ctypes.CDLL("/usr/lib/libSystem.B.dylib", use_errno=True)
@@ -57,6 +59,26 @@ class ThreadInfo(ctypes.Structure):
         ("system_time", ctypes.c_uint64),
         ("numbers", ctypes.c_int32 * 8),
         ("name", ctypes.c_char * 64),
+    ]
+
+
+class LevelCounts(ctypes.Structure):
+    """struct proc_threadcounts_data: a thread's use of one kind of core."""
+
+    _fields_ = [
+        ("instructions", ctypes.c_uint64),
+        ("cycles", ctypes.c_uint64),
+        ("skipped", ctypes.c_uint64 * 3),
+    ]
+
+
+class ThreadCounts(ctypes.Structure):
+    """struct proc_threadcounts, with room for more kinds of core than a Mac has."""
+
+    _fields_ = [
+        ("count", ctypes.c_uint16),
+        ("skipped", ctypes.c_uint16 * 3),
+        ("levels", LevelCounts * 8),
     ]
 
 
@@ -116,6 +138,16 @@ def thread_times(pid):
     return times
 
 
+def thread_cycles(pid, thread):
+    counts = ThreadCounts()
+    size = libc.proc_pidinfo(
+        pid, PROC_PIDTHREADCOUNTS, thread, ctypes.byref(counts), ctypes.sizeof(counts)
+    )
+    if size <= 0:
+        failed(pid)
+    return sum(level.cycles for level in counts.levels[: counts.count])
+
+
 def main():
     if len(sys.argv) not in (2, 3):
         stop("usage: python3 -I scripts/window-cpu.py PID [SECONDS]")
@@ -136,12 +168,14 @@ def main():
         failed(pid)
     # Thread IDs only grow, so the oldest thread is the one that runs main().
     main_thread = min(first_times)
+    first_main_cycles = thread_cycles(pid, main_thread)
     last_times = dict(first_times)
     for second in range(1, seconds + 1):
         time.sleep(max(0.0, began + second - time.monotonic()))
         running = thread_times(pid)
         last_times.update(running)
     last = process_usage(pid)
+    main_cycles = thread_cycles(pid, main_thread) - first_main_cycles
     span = time.monotonic() - began
 
     ticks = last.user_time - first.user_time + last.system_time - first.system_time
@@ -155,18 +189,22 @@ def main():
     unseen = total - sum(used.values())
     ended = len(last_times.keys() - running.keys())
 
-    def percent(cpu_seconds):
-        return f"{100 * cpu_seconds / span:6.3f}%"
+    cycles = last.cycles - first.cycles
+
+    def line(name, cpu_seconds, cycles):
+        print(
+            f"{name:14} {100 * cpu_seconds / span:6.3f}%  {1000 * cpu_seconds / span:6.2f} ms/s"
+            f"  {cycles / span / 1e6:6.2f} M cycles/s"
+        )
 
     print(f"PID {pid}, {span:.0f} s, load average {load:.1f} to {os.getloadavg()[0]:.1f}")
-    print(f"main thread    {percent(main_used)}  {1000 * main_used / span:6.2f} ms/s")
-    others = total - main_used
-    print(f"other threads  {percent(others)}  {1000 * others / span:6.2f} ms/s")
-    print(f"total          {percent(total)}  {1000 * total / span:6.2f} ms/s")
-    print(f"not seen       {percent(unseen)}  ({len(last_times)} threads followed, {ended} ended)")
-    instructions = (last.instructions - first.instructions) / span / 1e6
-    cycles = (last.cycles - first.cycles) / span / 1e6
-    print(f"whole Process  {instructions:.1f} M instructions/s, {cycles:.1f} M cycles/s")
+    line("main thread", main_used, main_cycles)
+    line("other threads", total - main_used, cycles - main_cycles)
+    line("total", total, cycles)
+    print(
+        f"{'not seen':14} {100 * unseen / span:6.3f}%"
+        f"  ({len(last_times)} threads followed, {ended} ended)"
+    )
 
 
 main()

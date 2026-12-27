@@ -157,6 +157,15 @@ struct SidebarContent {
     mode: DataMode,
 }
 
+impl SidebarContent {
+    fn now(page: Page, cx: &App) -> Self {
+        Self {
+            page,
+            mode: sampler::monitor(cx).lock().data_mode(),
+        }
+    }
+}
+
 /// Registers what the main window does app-wide, and gives the action of each
 /// page, in sidebar order, for their shortcuts.
 pub fn init(cx: &mut App) -> [ShowPage; Page::ALL.len()] {
@@ -277,10 +286,7 @@ impl MainWindow {
         });
         let time = TimeRangeView::new(on_pick);
         let sidebar = {
-            let content = SidebarContent {
-                page,
-                mode: sampler::monitor(cx).lock().data_mode(),
-            };
+            let content = SidebarContent::now(page, cx);
             let open_page = open_page.clone();
             cx.new(|_| Still::new(content, move |content, cx| sidebar(content, &open_page, cx)))
         };
@@ -290,18 +296,13 @@ impl MainWindow {
                 live_only: page.live_only(),
             };
             let this = cx.weak_entity();
-            let set_range = Rc::new(move |range: &TimeRange, _: &mut Window, cx: &mut App| {
-                this.update(cx, |this, cx| this.set_range(*range, cx)).ok();
-            });
             cx.new(|_| {
                 Still::new(content, move |content, cx| {
-                    let set_range = set_range.clone();
-                    time_range::toolbar(
-                        content,
-                        move |range, window, cx| set_range(range, window, cx),
-                        cx,
-                    )
-                    .into_any_element()
+                    let this = this.clone();
+                    let set_range = move |range: &TimeRange, _: &mut Window, cx: &mut App| {
+                        this.update(cx, |this, cx| this.set_range(*range, cx)).ok();
+                    };
+                    time_range::toolbar(content, set_range, cx).into_any_element()
                 })
             })
         };
@@ -335,10 +336,7 @@ impl MainWindow {
     /// gpui draws them again only for a change given here, so whatever
     /// changes what they show must end in one of the two.
     fn update_frame(&mut self, cx: &mut Context<Self>) {
-        let content = SidebarContent {
-            page: self.page,
-            mode: sampler::monitor(cx).lock().data_mode(),
-        };
+        let content = SidebarContent::now(self.page, cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show(content, cx));
         let content = ToolbarContent {
@@ -396,8 +394,9 @@ impl MainWindow {
         }
     }
 
-    /// Redraws for the new Sample. A range from History changes only about
-    /// once a minute, so it costs nothing between its reads.
+    /// Shows the new Sample. A range from History is read again only about
+    /// once a minute. gpui draws the window for each Sample even then,
+    /// because `render` reads the sampler.
     fn sample_taken(&mut self, cx: &mut Context<Self>) {
         self.show_onboarding(cx);
         // Process Detail covers the page while it is open, so only it reads.
