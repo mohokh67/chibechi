@@ -8,7 +8,7 @@
 //! while the screen is locked. Run a release build with no other build going.
 //!
 //! Usage: `cargo run -p chibechi --release --example monitor_wait --
-//! <overview|processes|sensors> [count]`
+//! <overview|processes|sensors|ports> [count]`
 //!
 //! Takes `count` Samples (default 240), with the `Monitor::watch_...`
 //! switches as `MainWindow::open_page` sets them for that page, after a first
@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use chibechi::platform::MacPlatform;
 use chibechi_core::{HISTORY_SIZE_CAP, History, Monitor, SharedMonitor, UpdateRate};
 
-const USAGE: &str = "usage: monitor_wait <overview|processes|sensors> [count]";
+const USAGE: &str = "usage: monitor_wait <overview|processes|sensors|ports> [count]";
 
 /// The shortest and the longest time between two asks while no Sample is
 /// taken. A window on a 120 Hz display asks every 8.3 ms.
@@ -110,16 +110,15 @@ fn main() {
 }
 
 /// Sets the watch switches as `MainWindow::open_page` does for `page`. Those
-/// it leaves out are off on all three pages.
+/// it leaves out are off on each of these pages.
 fn show(page: &str, monitor: &mut Monitor<MacPlatform>) {
-    let (processes, sensors) = match page {
-        "overview" => (false, false),
-        "processes" => (true, false),
-        "sensors" => (false, true),
-        _ => panic!("{USAGE}"),
-    };
-    monitor.watch_sensors(sensors);
+    let pages = ["overview", "processes", "sensors", "ports"];
+    assert!(pages.contains(&page), "{USAGE}");
+    let (processes, ports) = (page == "processes", page == "ports");
+    monitor.watch_sensors(page == "sensors");
     monitor.watch_processes(page != "overview");
+    monitor.watch_ports(ports);
+    monitor.watch_protected_ports(ports);
     monitor.watch_process_traffic(processes);
     monitor.watch_protected_traffic(processes);
 }
