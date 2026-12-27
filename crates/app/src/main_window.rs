@@ -276,9 +276,10 @@ impl MainWindow {
     }
 
     /// Puts the focus in the search field of the page on show, if it has one.
-    /// Process Detail has none, and covers that of the page.
+    /// Process Detail has none, and covers that of the page. An open dialog
+    /// keeps the focus.
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.detail_open(cx) {
+        if self.detail_open(cx) || window.has_active_dialog(cx) {
             return;
         }
         match self.page {
