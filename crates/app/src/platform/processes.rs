@@ -385,6 +385,7 @@ impl ProcessReader {
                 download_bytes_per_second: download,
                 upload_bytes_per_second: upload,
                 idle_read_at,
+                gpu_idle: gpu_times.idle(pid),
             });
         }
         if self.known.len() != processes.len() {

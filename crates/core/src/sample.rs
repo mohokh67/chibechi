@@ -166,6 +166,13 @@ pub struct Process {
     /// own read and the Process is busy.
     #[serde(default)]
     pub idle_read_at: Option<Timestamp>,
+    /// Whether part of `gpu_percent` is read less often: the Process holds
+    /// the GPU open, but has not used it for
+    /// [`IDLE_READ_INTERVAL`](crate::IDLE_READ_INTERVAL), so ChiBeChi reads
+    /// that GPU time only once in that time and counts it as 0 until then.
+    /// `false` for a Process that does not have the GPU open: it uses none.
+    #[serde(default)]
+    pub gpu_idle: bool,
 }
 
 /// A moment in time, in milliseconds since the Unix epoch.

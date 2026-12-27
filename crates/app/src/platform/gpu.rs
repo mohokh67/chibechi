@@ -16,7 +16,7 @@ use std::ffi::{c_char, c_void};
 use std::ptr::null;
 use std::time::{Duration, Instant};
 
-use chibechi_core::{Gpu, Unavailable, Value};
+use chibechi_core::{Gpu, IDLE_READ_INTERVAL, Unavailable, Value};
 use core_foundation::array::CFArray;
 use core_foundation::base::{CFType, CFTypeRef, TCFType};
 use core_foundation::data::CFData;
@@ -322,15 +322,14 @@ fn gpu_frequencies() -> Result<Vec<f64>, Unavailable> {
         .collect())
 }
 
-/// How long a GPU client's time must stay the same before ChiBeChi reads it
-/// only once in that long. Most clients sit idle, and reading one costs about
-/// as much as reading a Process, so this keeps a Sample cheap. A client that
-/// wakes up shows its GPU use up to this late, as the average since its
-/// previous read.
-const IDLE_AFTER: Duration = Duration::from_secs(5);
-
 /// Reads each Process's GPU time. Between Samples it keeps each GPU client's
 /// time, to measure GPU use since then.
+///
+/// A client whose time has not grown for [`IDLE_READ_INTERVAL`] is read only
+/// once in that long: most clients sit idle, and reading one costs more than
+/// reading a Process. When it wakes up, its GPU use shows up to that late, as
+/// the average since its previous read, so its Process says so
+/// ([`GpuTimes::idle`]).
 pub(super) struct GpuTimeReader {
     /// The GPU's accelerators (one on Apple Silicon), or why there are none.
     accelerators: Result<Vec<IoObject>, Unavailable>,
@@ -359,11 +358,16 @@ struct Client {
 }
 
 impl Client {
+    /// Whether the client's time has not grown for [`IDLE_READ_INTERVAL`] at
+    /// `now`.
+    fn idle(&self, now: Instant) -> bool {
+        now.duration_since(self.grew_at) >= IDLE_READ_INTERVAL
+    }
+
     /// Whether to read the client at `now`: on every Sample while it is
-    /// busy, and once in [`IDLE_AFTER`] while it is idle.
+    /// busy, and once in [`IDLE_READ_INTERVAL`] while it is idle.
     fn due(&self, now: Instant) -> bool {
-        now.duration_since(self.grew_at) < IDLE_AFTER
-            || now.duration_since(self.read_at) >= IDLE_AFTER
+        !self.idle(now) || now.duration_since(self.read_at) >= IDLE_READ_INTERVAL
     }
 
     /// Takes the client's GPU time `gpu_nanos`, read at `now`, and gives its
@@ -392,18 +396,35 @@ fn gpu_percent(gpu_nanos: u64, elapsed: Duration) -> f64 {
     }
 }
 
-/// Each Process's GPU use since the previous Sample, or why it is
-/// unavailable.
-pub(super) struct GpuTimes(Result<FxHashMap<u32, f64>, Unavailable>);
+/// The GPU use since the previous Sample of each Process that has a client on
+/// the GPU, or why it is unavailable.
+pub(super) struct GpuTimes(Result<FxHashMap<u32, GpuUse>, Unavailable>);
+
+/// What the clients of one Process used, all together.
+#[derive(Default)]
+struct GpuUse {
+    /// In percent of the whole GPU.
+    percent: f64,
+    /// Whether one of them is idle, so read less often.
+    idle: bool,
+}
 
 impl GpuTimes {
     /// The GPU use of `pid` in percent of the whole GPU. A Process with no
     /// GPU time since the previous Sample used none.
     pub(super) fn percent(&self, pid: u32) -> Value<f64> {
         match &self.0 {
-            Ok(percents) => Value::Available(percents.get(&pid).copied().unwrap_or(0.0)),
+            Ok(uses) => Value::Available(uses.get(&pid).map_or(0.0, |used| used.percent)),
             Err(reason) => Value::Unavailable(reason.clone()),
         }
+    }
+
+    /// Whether the GPU use of `pid` counts a client read less often
+    /// ([`Process::gpu_idle`](chibechi_core::Process::gpu_idle)).
+    pub(super) fn idle(&self, pid: u32) -> bool {
+        self.0
+            .as_ref()
+            .is_ok_and(|uses| uses.get(&pid).is_some_and(|used| used.idle))
     }
 }
 
@@ -428,7 +449,7 @@ impl GpuTimeReader {
         };
         let now = Instant::now();
         let mut clients = HashMap::with_capacity(self.clients.len());
-        let mut percents: FxHashMap<u32, f64> = FxHashMap::default();
+        let mut uses: FxHashMap<u32, GpuUse> = FxHashMap::default();
         for child in iterators.into_iter().flatten() {
             // For a known client, `child` is a second right to the entry the
             // client holds, released at the end of this loop.
@@ -455,16 +476,16 @@ impl GpuTimeReader {
                     (client, percent)
                 }
             };
-            if percent > 0.0
-                && let Some(pid) = client.pid
-            {
-                *percents.entry(pid).or_default() += percent;
+            if let Some(pid) = client.pid {
+                let used = uses.entry(pid).or_default();
+                used.percent += percent;
+                used.idle |= client.idle(now);
             }
             clients.insert(client.entry.0, client);
         }
         self.clients = clients;
         match self.previous.replace(now) {
-            Some(_) => GpuTimes(Ok(percents)),
+            Some(_) => GpuTimes(Ok(uses)),
             None => GpuTimes(Err(Unavailable::NeedsEarlierSample)),
         }
     }

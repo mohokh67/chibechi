@@ -483,6 +483,7 @@ impl History {
                     upload_bytes_per_second: Value::default(),
                     // Each value is an average of the minute's reads.
                     idle_read_at: None,
+                    gpu_idle: false,
                 })
             })?
             .collect::<Result<_, _>>()?;

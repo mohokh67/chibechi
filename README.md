@@ -66,7 +66,7 @@ Once a day, ChiBeChi asks GitHub Releases if a newer version exists. When one do
 
 The Sensors page shows the temperature of the chip, its CPU cores, its GPU and the SSD, each fan's speed, and the power the CPU, GPU, memory and whole Mac use, on the same kind of live chart. On a Mac laptop it also shows the battery's charge, health, cycle count, charger power, time left and temperature. ChiBeChi reads all of this without admin rights and never changes a hardware setting. A value this Mac does not report is marked as unavailable, with the reason, never shown as 0.
 
-The GPU page shows GPU load, clock speed and power on live charts, each with its own Levels, and lists the 5 Processes that use the most GPU. The Processes page has a GPU column too. macOS gives GPU use for every Process, so the GPU column is filled for Protected Processes as well.
+The GPU page shows GPU load, clock speed and power on live charts, each with its own Levels, and lists the 5 Processes that use the most GPU. The Processes page has a GPU column too. macOS gives GPU use for every Process, so the GPU column is filled for Protected Processes as well. To save CPU time, ChiBeChi reads the GPU time of a Process that has not used the GPU for 5 seconds only once every 5 seconds. Its GPU use then shows in grey, with a note on hover that it can be up to 5 seconds old.
 
 The Disk page charts disk read and write speed, shows the used and free space of each volume, and shows SSD health (wear level and total data written) when the Mac's SSD reports it, which needs no admin password. It lists the 5 Processes that read the most and the 5 that write the most. The Helper does not read disk use, so Protected Processes show it as "Unavailable".
 

@@ -107,6 +107,7 @@ fn own_process(pid: u32, cpu: f64, memory: f64) -> Process {
         download_bytes_per_second: Value::default(),
         upload_bytes_per_second: Value::default(),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 
@@ -135,6 +136,7 @@ fn protected_process(pid: u32) -> Process {
         download_bytes_per_second: Value::default(),
         upload_bytes_per_second: Value::default(),
         idle_read_at: None,
+        gpu_idle: false,
     }
 }
 
