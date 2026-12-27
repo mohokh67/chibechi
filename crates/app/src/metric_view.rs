@@ -29,6 +29,7 @@ use gpui_component::{
     v_flex,
 };
 
+use crate::keyboard;
 use crate::palette::{level_area, level_color};
 
 /// The height of a live chart, its x-axis labels included.
@@ -40,6 +41,9 @@ const X_AXIS_GAP: f32 = TEXT_SIZE + TEXT_GAP * 4.;
 
 /// The height of a bar in [`level_bars`].
 const BAR_HEIGHT: f32 = 96.;
+
+/// What to do when the user picks a moment on a chart.
+pub type OnPick = Rc<dyn Fn(Timestamp, &mut Window, &mut App)>;
 
 /// One point of a chart over a range from History, with the labels it
 /// shows. They are made once for each read of History, not for every frame.
@@ -89,13 +93,15 @@ pub fn live_chart(
 /// A card with `metric` over a `range` from History: the value and Level at
 /// the `picked` moment (or at the newest point), a chart of `points` with
 /// Level bands and a mark at the picked moment, and a legend. A click on the
-/// chart picks the moment of the nearest point and passes it to `on_pick`.
+/// chart picks the moment of the nearest point and passes it to `on_pick`, and
+/// so do the arrow keys while the chart has the focus. The value and stretch
+/// of time above the chart are those its tooltip shows for the point.
 pub fn range_chart(
     metric: &Metric,
     points: &[RangePoint],
     range: TimeRange,
     picked: Option<Timestamp>,
-    on_pick: impl Fn(Timestamp, &mut Window, &mut App) + 'static,
+    on_pick: OnPick,
     cx: &App,
 ) -> impl IntoElement {
     let picked = picked.and_then(|moment| {
@@ -118,7 +124,10 @@ pub fn range_chart(
             div()
                 .text_sm()
                 .text_color(cx.theme().muted_foreground)
-                .child("Click the chart to see the top Processes at that moment."),
+                .child(
+                    "Click the chart, or focus it and press the arrow keys, to see the top \
+                     Processes at that moment.",
+                ),
         )
 }
 
@@ -443,13 +452,14 @@ fn chart(
 
 /// The chart of a range from History: the line over the green, yellow and
 /// red bands, a mark at the `picked` point, and a clear layer on top that
-/// picks the point the user clicks.
+/// picks the point the user clicks. The arrow keys move from the picked
+/// point, or from the newest one, whose value shows while none is picked.
 fn range_plot(
     metric: &Metric,
     points: &[RangePoint],
     range: TimeRange,
     picked: Option<usize>,
-    on_pick: impl Fn(Timestamp, &mut Window, &mut App) + 'static,
+    on_pick: OnPick,
     cx: &App,
 ) -> impl IntoElement {
     let line = line(metric, points.to_vec(), cx)
@@ -471,12 +481,17 @@ fn range_plot(
                 .bg(cx.theme().foreground),
         )
     });
-    let moments = points.iter().map(|point| point.point.timestamp).collect();
-
-    plot(metric)
+    let moments: Rc<[Timestamp]> = points.iter().map(|point| point.point.timestamp).collect();
+    let (shown, count) = (picked.or(moments.len().checked_sub(1)), moments.len());
+    let chart = plot(metric)
+        .id("moments")
         .child(line)
         .children(mark)
-        .child(plot_area().child(pick_layer(moments, on_pick).size_full()))
+        .child(plot_area().child(pick_layer(moments.clone(), on_pick.clone()).size_full()));
+
+    keyboard::steps(chart, shown, count, move |index, window, cx| {
+        on_pick(moments[index], window, cx);
+    })
 }
 
 /// A line chart of `metric` with the look every chart shares. The caller
@@ -526,10 +541,7 @@ fn plot_area() -> Div {
 
 /// A clear layer over the plot. A click on it picks the nearest of the
 /// evenly spaced `moments` and passes it to `on_pick`.
-fn pick_layer(
-    moments: Rc<[Timestamp]>,
-    on_pick: impl Fn(Timestamp, &mut Window, &mut App) + 'static,
-) -> impl IntoElement + Styled {
+fn pick_layer(moments: Rc<[Timestamp]>, on_pick: OnPick) -> impl IntoElement + Styled {
     canvas(
         // Normal, not blocking, so the chart under it still shows its
         // tooltip.

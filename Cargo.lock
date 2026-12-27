@@ -713,6 +713,7 @@ dependencies = [
  "chibechi-helper",
  "core-foundation",
  "gpui",
+ "gpui-base",
  "gpui-component",
  "gpui-kit-assets",
  "gpui_platform",

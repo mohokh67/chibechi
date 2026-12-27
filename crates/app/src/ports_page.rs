@@ -4,7 +4,8 @@
 //! selected row. A search for a port number shows its owner at once. A port
 //! launchd holds for a service names the service and points to where System
 //! Settings turns it off. "Hide System Processes" is on by default here,
-//! and a chip counts the ports it hides.
+//! and a chip counts the ports it hides. Return or a double-click on a row
+//! opens the Process Detail of its owner.
 
 use std::time::{Duration, SystemTime};
 
@@ -14,9 +15,9 @@ use chibechi_core::{
     Unavailable, Value,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Subscription, Window, div, prelude::FluentBuilder, px,
+    AnyElement, App, AppContext, Context, Div, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
     ActiveTheme, Icon, IconName, Selectable, Sizable,
@@ -24,13 +25,17 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
     switch::Switch,
-    table::{Column, DataTable, TableDelegate, TableState},
+    table::{Column, DataTable, TableDelegate, TableEvent, TableState},
     tag::Tag,
     v_flex,
 };
 
+use crate::keyboard;
 use crate::metric_view::plain_words_tooltip;
+use crate::palette::open_to_network_row;
 use crate::process_actions::{self, RunAction};
+use crate::process_detail_page;
+use crate::row_notes::{self, RowNotes};
 use crate::settings;
 
 /// What macOS hides from ChiBeChi without the Helper.
@@ -50,6 +55,7 @@ pub struct PortsPage {
     last_action: Option<ActionReport>,
     _search_changed: Subscription,
     _table_changed: Subscription,
+    _row_double_clicked: Subscription,
     _settings_changed: Subscription,
 }
 
@@ -80,6 +86,20 @@ impl PortsPage {
         });
         // The action bar follows the selected row.
         let table_changed = cx.observe(&table, |_, _, cx| cx.notify());
+        // Return on a row sends the same event (`keyboard::table`).
+        let row_double_clicked = cx.subscribe_in(&table, window, |_, table, event, window, cx| {
+            if let TableEvent::DoubleClickedRow(row) = event {
+                let owner = table
+                    .read(cx)
+                    .delegate()
+                    .rows
+                    .get(*row)
+                    .and_then(|row| row.owner().process.clone());
+                if let Some(process) = owner {
+                    process_detail_page::open(&process, window, cx);
+                }
+            }
+        });
         let settings_changed = settings::observe(cx, |this, cx| {
             let hide = settings::get(cx).ports_page_hides_system_processes;
             this.table.update(cx, |table, cx| {
@@ -92,6 +112,7 @@ impl PortsPage {
             last_action: None,
             _search_changed: search_changed,
             _table_changed: table_changed,
+            _row_double_clicked: row_double_clicked,
             _settings_changed: settings_changed,
         }
     }
@@ -100,6 +121,18 @@ impl PortsPage {
         self.table.update(cx, |table, cx| {
             update_rows(table, cx, |rows| rows.view = view);
         });
+    }
+
+    /// Puts the focus in the search field, with its text selected.
+    pub fn focus_search(&self, window: &mut Window, cx: &mut App) {
+        keyboard::focus_search(&self.search, window, cx);
+    }
+
+    /// The focus of the table, while the page shows it.
+    pub fn table_focus(&self, cx: &App) -> Option<FocusHandle> {
+        let table = self.table.read(cx);
+        table.delegate().ports.as_ref().ok()?;
+        Some(table.focus_handle(cx))
     }
 
     /// Shows the Ports of the newest Sample, or why they are unavailable.
@@ -160,11 +193,14 @@ impl Render for PortsPage {
                 } else {
                     format!("{} of {} {name}", rows.rows.len(), rows.total)
                 };
-                let table = DataTable::new(&self.table)
-                    .stripe(true)
-                    .small()
-                    .accessibility_label(name);
-                (count, table.into_any_element())
+                let table = keyboard::table(&self.table).child(
+                    DataTable::new(&self.table)
+                        .stripe(true)
+                        .small()
+                        .accessibility_label(name),
+                );
+                let notes = selected.map(|row| row.notes(rows.view.columns()));
+                (count, row_notes::below(table, notes, cx).into_any_element())
             }
             Err(Unavailable::NeedsEarlierSample) => (
                 String::new(),
@@ -532,6 +568,27 @@ impl Row {
         }
     }
 
+    /// What the cells of `columns` say only on hover.
+    pub(crate) fn notes(&self, columns: &[PortColumn]) -> RowNotes {
+        columns
+            .iter()
+            .filter_map(|&column| Some((column.name(), self.note(column)?)))
+            .collect()
+    }
+
+    /// What the cell of `column` says only on hover, if anything.
+    fn note(&self, column: PortColumn) -> Option<String> {
+        match (self.cell(column), self.protocol()) {
+            (Cell::Exposure(exposure), _) => Some(exposure.summary().into()),
+            (Cell::Text(_), Protocol::Tcp(state)) if column == PortColumn::State => {
+                Some(state.summary().into())
+            }
+            (Cell::Remote { full, .. }, _) => Some(full),
+            (Cell::Unavailable(reason), _) => Some(reason.to_string()),
+            _ => None,
+        }
+    }
+
     /// The cell of `column` in row `row_ix`, as either list shows it.
     pub(crate) fn cell_element(&self, column: PortColumn, row_ix: usize, cx: &App) -> AnyElement {
         // Each cell with a tooltip needs an id of its own.
@@ -827,7 +884,7 @@ impl TableDelegate for PortsTable {
         let open = self.rows.get(row_ix).is_some_and(Row::is_open_to_network);
         div()
             .id(("row", row_ix))
-            .when(open, |row| row.bg(cx.theme().warning.opacity(0.12)))
+            .when(open, |row| row.bg(open_to_network_row(cx.theme())))
     }
 
     fn render_td(

@@ -18,6 +18,7 @@ mod process_actions;
 mod process_detail_page;
 mod processes_page;
 mod recorder;
+mod row_notes;
 mod sampler;
 mod sensors_page;
 mod settings;

@@ -2,12 +2,12 @@ use std::rc::Rc;
 
 use chibechi_core::{ActionReport, ActionRequest, Process, Tile, TimeRange, Timestamp};
 use gpui::{
-    Action, AnyWindowHandle, App, AppContext, Context, Entity, IntoElement, Menu, MenuItem,
-    ParentElement, Render, Styled, Subscription, TitlebarOptions, Window, WindowBounds,
-    WindowOptions, div, px, size,
+    Action, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, Menu, MenuItem, ParentElement, Render, Styled, Subscription, TitlebarOptions,
+    Window, WindowBounds, WindowOptions, div, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Root, h_flex,
+    ActiveTheme, Root, WindowExt, h_flex,
     sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem},
     v_flex,
 };
@@ -124,6 +124,9 @@ pub struct MainWindow {
     ports_page: Entity<PortsPage>,
     processes_page: Entity<ProcessesPage>,
     process_detail: Entity<ProcessDetailPage>,
+    /// The focus of the part under the toolbar as a whole, which is no Tab
+    /// stop: Tab goes from here to the first control of the page.
+    body_focus: FocusHandle,
     /// The window, while the onboarding screen of the first launch waits
     /// for a Sample: whether it shows depends on the data mode, and the
     /// window can open before the first Sample.
@@ -132,6 +135,7 @@ pub struct MainWindow {
     _run_actions: [Subscription; 4],
     _detail_changed: Subscription,
     _version_check_changed: Subscription,
+    _focus_lost: Subscription,
 }
 
 /// Registers what the main window does app-wide, and gives the action of each
@@ -184,7 +188,10 @@ fn show_page(page: Page, cx: &mut App) {
     };
     root.update(cx, |_, window, cx| {
         window.activate_window();
-        main_window.update(cx, |this, cx| this.open_page(page, cx));
+        main_window.update(cx, |this, cx| {
+            this.open_page(page, cx);
+            this.focus_page(window, cx);
+        });
     })
     .ok();
 }
@@ -255,11 +262,13 @@ impl MainWindow {
             ports_page,
             processes_page,
             process_detail,
+            body_focus: cx.focus_handle(),
             onboarding_window: None,
             _sample_taken: sampler::observe(cx, Self::sample_taken),
             _run_actions: run_actions,
             _detail_changed: detail_changed,
             _version_check_changed: version_check::observe(cx, |_, cx| cx.notify()),
+            _focus_lost: cx.on_focus_lost(window, Self::focus_lost),
         };
         main_window.open_page(page, cx);
         main_window.onboarding_window = Some(window.window_handle());
@@ -267,10 +276,47 @@ impl MainWindow {
     }
 
     /// Puts the focus in the search field of the page on show, if it has one.
+    /// Process Detail has none, and covers that of the page.
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Processes {
-            self.processes_page
-                .update(cx, |page, cx| page.focus_search(window, cx));
+        if self.detail_open(cx) {
+            return;
+        }
+        match self.page {
+            Page::Ports => self
+                .ports_page
+                .update(cx, |page, cx| page.focus_search(window, cx)),
+            Page::Processes => self
+                .processes_page
+                .update(cx, |page, cx| page.focus_search(window, cx)),
+            _ => {}
+        }
+    }
+
+    /// Puts the focus in what is on show under the toolbar: the table of a
+    /// page that is one, so the arrow keys move in it at once, else just
+    /// before the first control. An open dialog keeps the focus.
+    pub fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.has_active_dialog(cx) {
+            return;
+        }
+        let table = match self.page {
+            _ if self.detail_open(cx) => None,
+            Page::Ports => self.ports_page.read(cx).table_focus(cx),
+            Page::Processes => self.processes_page.read(cx).table_focus(cx),
+            _ => None,
+        };
+        window.focus(&table.unwrap_or_else(|| self.body_focus.clone()), cx);
+    }
+
+    /// The focused control is no longer on show, such as a table whose rows
+    /// became unavailable. gpui would send keys to it still, so Tab would do
+    /// nothing until a click. With nothing focused Tab works, and a closing
+    /// dialog clears the focus on purpose, to give it back at its end.
+    fn focus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if window.focused(cx).is_some() {
+            self.focus_page(window, cx);
+            // gpui draws nothing for a focus moved from here.
+            window.defer(cx, |window, _| window.refresh());
         }
     }
 
@@ -552,7 +598,13 @@ impl Render for MainWindow {
                     .min_w_0()
                     .child(toolbar)
                     .children(version_check::notice(cx))
-                    .child(div().flex_1().min_h_0().child(body)),
+                    .child(
+                        div()
+                            .track_focus(&self.body_focus)
+                            .flex_1()
+                            .min_h_0()
+                            .child(body),
+                    ),
             )
     }
 }
