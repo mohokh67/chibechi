@@ -189,14 +189,16 @@ fn finding_card(
 ) -> Stateful<Div> {
     card.gap_2().child(
         h_flex()
+            .flex_wrap()
             .justify_between()
             .items_start()
-            .gap_4()
+            .gap_x_4()
             .child(
                 h_flex()
+                    .min_w_0()
                     .gap_2()
                     .child(impact(level))
-                    .child(section_title(title.to_owned())),
+                    .child(section_title(title.to_owned()).min_w_0()),
             )
             .child(muted(when, cx)),
     )

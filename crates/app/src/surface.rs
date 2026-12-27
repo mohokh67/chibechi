@@ -17,6 +17,9 @@ pub const BAR_HEIGHT: Pixels = px(52.);
 /// the middle of the bar.
 const WINDOW_BUTTONS: Pixels = px(19.);
 
+/// Where a title right of the window buttons starts.
+const AFTER_WINDOW_BUTTONS: Pixels = px(92.);
+
 /// The options of a window named `title` whose top is a [`bar`].
 pub fn window_options(title: &'static str) -> WindowOptions {
     WindowOptions {
@@ -36,7 +39,13 @@ pub fn bar() -> TitleBar {
     TitleBar::new().h(BAR_HEIGHT)
 }
 
-/// The title of a page or window, in the theme's title typeface.
+/// A bar with the window buttons and `text`, for a window with no sidebar.
+pub fn title_bar(text: impl Into<SharedString>, cx: &App) -> TitleBar {
+    bar().pl(AFTER_WINDOW_BUTTONS).child(title(text, cx))
+}
+
+/// The title of a page or window. Its typeface is not in the theme, which has
+/// no place for it.
 pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
     let title = div().truncate().child(text.into());
     if cx.theme().is_dark() {
@@ -49,6 +58,18 @@ pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
 /// The title of a part of a page.
 pub fn section_title(text: impl Into<SharedString>) -> Div {
     div().text_base().font_semibold().child(text.into())
+}
+
+/// The title of a card, or of a small part of a page.
+pub fn card_title(text: impl Into<SharedString>) -> Div {
+    div().font_semibold().child(text.into())
+}
+
+/// A value, such as "12.3%", in the typeface of values.
+pub fn value(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .font_family(cx.theme().mono_font_family.clone())
+        .child(text.into())
 }
 
 /// The box that holds one subject of a page, such as a metric.

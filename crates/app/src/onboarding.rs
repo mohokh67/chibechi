@@ -4,12 +4,13 @@
 use chibechi_core::DataMode;
 use gpui::{App, IntoElement, ParentElement, Styled, Window, div, px};
 use gpui_component::{
-    ActiveTheme, StyledExt, WindowExt,
+    ActiveTheme, WindowExt,
     button::{Button, ButtonVariants},
     dialog::{DialogAction, DialogClose, DialogFooter},
     h_flex, v_flex,
 };
 
+use crate::surface::{card, card_title};
 use crate::{limited_mode, settings};
 
 /// Opens the onboarding screen over the window, unless the user answered it
@@ -64,15 +65,11 @@ fn answered(cx: &mut App) {
 fn body(cx: &App) -> impl IntoElement {
     let muted = cx.theme().muted_foreground;
     let mode = |mode: DataMode| {
-        v_flex()
+        card(mode.name(), cx)
             .flex_1()
             .min_w_0()
             .gap_1()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .child(div().font_semibold().child(mode.name()))
+            .child(card_title(mode.name()))
             .child(div().text_color(muted).child(mode.summary()))
     };
 

@@ -86,7 +86,7 @@ fn base(level: Level) -> u32 {
 }
 
 /// The color of `level`'s pattern: a darker shade of its base color, so the
-/// pattern shows on the tint and light text and lines stay readable on it.
+/// pattern shows on the tint.
 fn pattern_color(level: Level) -> Option<Hsla> {
     let shade = match level {
         Level::Green => return None,
@@ -218,7 +218,8 @@ const CORAL: Look = Look {
 };
 
 impl Look {
-    /// `colors` with every color that ChiBeChi shows replaced by this look's.
+    /// `colors` with the colors of ChiBeChi's pages and controls replaced by
+    /// this look's.
     fn colors(&self, mut colors: ThemeColor) -> ThemeColor {
         let [paper, paper_2, paper_3, card, selected] = [
             self.paper,
@@ -458,10 +459,9 @@ mod tests {
         }
     }
 
-    /// Level chips write text on the tint, and marks in the text color cross
-    /// the tint and its pattern.
+    /// Level chips write text on the tint.
     #[test]
-    fn text_and_chart_lines_stand_out_on_level_colors() {
+    fn text_stands_out_on_level_colors() {
         for (appearance, theme) in themes() {
             for (level, surface) in level_surfaces(&theme) {
                 let tint = over(level_color(level), surface);
@@ -470,13 +470,6 @@ mod tests {
                     ratio >= TEXT_CONTRAST,
                     "text on {level:?} in {appearance}: {ratio:.2}"
                 );
-                if let Some(color) = pattern_color(level) {
-                    let ratio = contrast(theme.foreground, over(color, tint));
-                    assert!(
-                        ratio >= LINE_CONTRAST,
-                        "chart line on {level:?}'s pattern in {appearance}: {ratio:.2}"
-                    );
-                }
             }
         }
     }

@@ -234,7 +234,13 @@ pub fn toolbar(
     surface::bar()
         .px_6()
         .child(surface::title(content.title, cx))
-        .child(picker)
+        // A double-click on the bar zooms the window, but not one on a button.
+        .child(
+            div()
+                .id("picker")
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(picker),
+        )
 }
 
 /// Gives each point of a `range` from History its labels, in local time.

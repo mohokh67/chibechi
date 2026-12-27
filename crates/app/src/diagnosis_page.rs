@@ -14,14 +14,13 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, px, relative,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Sizable, StyledExt, button::Button, h_flex,
-    scroll::ScrollableElement, v_flex,
+    ActiveTheme, Disableable, Sizable, button::Button, h_flex, scroll::ScrollableElement, v_flex,
 };
 
 use crate::metric_view::{level_chip, plain_words_tooltip};
 use crate::palette::level_area;
 use crate::process_actions::{self, RunAction};
-use crate::surface::{card, section_title};
+use crate::surface::{card, card_title, section_title};
 
 /// How many bars a Finding's chart has over the last 10 minutes.
 const CHART_BARS: usize = 60;
@@ -155,21 +154,23 @@ fn finding_card(
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(div().font_semibold().child(title))
+            .child(card_title(title))
             .children(finding.top_users.iter().map(evidence_row))
     });
 
     card(("finding", index), cx)
         .child(
             h_flex()
+                .flex_wrap()
                 .justify_between()
                 .items_start()
-                .gap_4()
+                .gap_x_4()
                 .child(
                     h_flex()
+                        .min_w_0()
                         .gap_2()
                         .child(impact(finding.level))
-                        .child(section_title(finding.title.clone())),
+                        .child(section_title(finding.title.clone()).min_w_0()),
                 )
                 .child(muted(slow_since(finding), cx)),
         )

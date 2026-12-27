@@ -4,7 +4,8 @@ use chibechi_core::{ActionReport, ActionRequest, DataMode, Process, Tile, TimeRa
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
     InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Render, Size,
-    StyleRefinement, Styled, Subscription, Window, WindowBounds, WindowOptions, div, px, size,
+    StyleRefinement, Styled, Subscription, Window, WindowBounds, WindowOptions, deferred, div, px,
+    size, transparent_black,
 };
 use gpui_component::{
     ActiveTheme, Root, WindowExt, h_flex,
@@ -129,6 +130,9 @@ impl Page {
 }
 
 const SIDEBAR_WIDTH: Pixels = px(200.);
+
+/// Draws above every dialog: gpui-component draws them at 10 and up.
+const OVER_DIALOGS: usize = 100;
 
 /// The size of a new window: wide enough for the Listening Ports table, and
 /// high enough for the Overview's tiles and most of its chart. gpui makes it
@@ -361,11 +365,16 @@ impl MainWindow {
         let content = SidebarContent::now(self.page, cx);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show(content, cx));
+        let detail_open = self.detail_open(cx);
         let content = ToolbarContent {
-            title: self.page.name(),
+            title: if detail_open {
+                "Process Detail"
+            } else {
+                self.page.name()
+            },
             range: self.time.range(),
             // Process Detail shows only what is happening now.
-            live_only: self.detail_open(cx) || self.page.live_only(),
+            live_only: detail_open || self.page.live_only(),
         };
         self.toolbar
             .update(cx, |toolbar, cx| toolbar.show(content, cx));
@@ -730,8 +739,20 @@ impl Render for MainWindow {
             .w_full()
             .h(surface::BAR_HEIGHT)
             .flex_shrink_0();
+        // An open dialog covers the bars, so a clear one on top of it moves the
+        // window.
+        let drag_bar = window.has_active_dialog(cx).then(|| {
+            let bar = div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .child(surface::bar().bg(transparent_black()).border_b_0());
+            deferred(bar).with_priority(OVER_DIALOGS)
+        });
 
         h_flex()
+            .relative()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -752,5 +773,6 @@ impl Render for MainWindow {
                             .child(body),
                     ),
             )
+            .children(drag_bar)
     }
 }

@@ -472,32 +472,37 @@ impl Unit {
         }
     }
 
-    /// The value at the top of a chart whose highest point is `highest`: the
-    /// unit's full scale, or else the next 1, 2, 4 or 8 times a power of
-    /// ten of the unit's size, so its quarters are round and it changes seldom.
-    pub fn chart_top(self, highest: f64) -> f64 {
-        if let Some(top) = self.full_scale() {
-            return top;
-        }
-        let (base, lowest): (f64, f64) = match self {
-            // Sizes that count in 1024s, from 1 KB.
-            Unit::MemorySize | Unit::SystemMemorySize | Unit::MemorySizePerSecond => {
-                (1024.0, 1024.0)
+    /// The values of the lines of a chart whose highest point is `highest`,
+    /// evenly spread from 0 to the top. The top is the unit's full scale, or
+    /// else the next round value, so it changes seldom.
+    /// [`Unit::format_scale`] writes each line of a size without rounding it.
+    pub fn chart_scale(self, highest: f64) -> Vec<f64> {
+        let (top, parts) = match (self, self.full_scale()) {
+            (_, Some(top)) => (top, 5),
+            // Counted in 1024s: the powers of 2, which stay exact in quarters.
+            (Unit::MemorySize | Unit::SystemMemorySize | Unit::MemorySizePerSecond, None) => {
+                let mut top = 1024.0 * 1024.0;
+                while top < highest {
+                    top *= 2.0;
+                }
+                (top, 4)
             }
-            Unit::FileSize | Unit::FileSizePerSecond => (1000.0, 1000.0),
-            _ => (1000.0, 1.0),
+            // Counted in 1000s: 5, 10, 20, 50 and so on. No page draws a chart
+            // of the other units that get here.
+            (_, None) => {
+                let mut top = 5000.0;
+                for step in [2.0, 2.0, 2.5].into_iter().cycle() {
+                    if top >= highest {
+                        break;
+                    }
+                    top *= step;
+                }
+                (top, 5)
+            }
         };
-        let mut unit = lowest;
-        while highest >= unit * base {
-            unit *= base;
-        }
-        [
-            1.0, 2.0, 4.0, 8.0, 10.0, 20.0, 40.0, 80.0, 100.0, 200.0, 400.0, 800.0,
-        ]
-        .into_iter()
-        .map(|step| unit * step)
-        .find(|&top| highest <= top)
-        .unwrap_or(unit * base)
+        (0..=parts)
+            .map(|part| top * f64::from(part) / f64::from(parts))
+            .collect()
     }
 
     /// A round value on a scale, such as a chart axis label or a Level

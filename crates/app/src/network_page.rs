@@ -8,10 +8,10 @@ use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement,
     Styled, Window, div, px,
 };
-use gpui_component::{ActiveTheme, StyledExt, h_flex, scroll::ScrollableElement, v_flex};
+use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::metric_view::{self, plain_words_tooltip};
-use crate::surface::{card, section_title};
+use crate::surface::{self, card, card_title, section_title};
 use crate::{top_list, wifi_section};
 
 /// The width of each value column of the Network Interfaces table.
@@ -89,7 +89,7 @@ fn interfaces(interfaces: Result<Vec<InterfaceTraffic<'_>>, Unavailable>, cx: &A
     };
 
     card("network-interfaces", cx)
-        .child(div().font_medium().child("Network Interfaces"))
+        .child(card_title("Network Interfaces"))
         .child(body)
         .into_any_element()
 }
@@ -127,7 +127,7 @@ fn interface_table(interfaces: &[InterfaceTraffic<'_>], cx: &App) -> impl IntoEl
                             .child(interface.id.clone()),
                     ),
             )
-            .children(COLUMNS.map(|column| value_cell(column.metric(), column.value(traffic))))
+            .children(COLUMNS.map(|column| value_cell(column.metric(), column.value(traffic), cx)))
     });
     let vpn_note = interfaces
         .iter()
@@ -180,10 +180,9 @@ impl Column {
     }
 }
 
-fn value_cell(metric: &Metric, value: &Value<f64>) -> impl IntoElement {
-    div()
+fn value_cell(metric: &Metric, value: &Value<f64>, cx: &App) -> impl IntoElement {
+    surface::value(metric.format(value), cx)
         .w(px(VALUE_WIDTH))
         .flex_none()
         .text_right()
-        .child(metric.format(value))
 }

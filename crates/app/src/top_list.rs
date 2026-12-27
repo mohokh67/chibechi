@@ -7,7 +7,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div,
 };
 use gpui_component::{
-    ActiveTheme, Sizable, StyledExt,
+    ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
     h_flex, v_flex,
 };
@@ -72,8 +72,7 @@ fn card(resource: Resource, at: Option<String>, body: AnyElement, cx: &App) -> i
         .child(
             div()
                 .id("title")
-                .font_medium()
-                .child(heading)
+                .child(surface::card_title(heading))
                 .tooltip(plain_words_tooltip(metric.summary)),
         )
         .child(body)
@@ -164,16 +163,11 @@ fn ranked(
 fn value(resource: Resource, process: &Process, index: usize, cx: &App) -> AnyElement {
     let value = resource.metric().format(resource.value(process));
     match resource.column().idle_note(std::slice::from_ref(process)) {
-        Some(note) => div()
+        Some(note) => surface::value(value, cx)
             .id(("idle", index))
-            .font_family(cx.theme().mono_font_family.clone())
             .text_color(cx.theme().muted_foreground)
-            .child(value)
             .tooltip(plain_words_tooltip(note))
             .into_any_element(),
-        None => div()
-            .font_family(cx.theme().mono_font_family.clone())
-            .child(value)
-            .into_any_element(),
+        None => surface::value(value, cx).into_any_element(),
     }
 }

@@ -332,11 +332,11 @@ impl Render for ProcessesPage {
             }))
             .child(
                 h_flex()
-                    .flex_wrap()
                     .items_start()
                     .gap_2()
                     .child(detail)
-                    .child(action_bar),
+                    // It wraps by itself, so it stays next to the button.
+                    .child(div().flex_1().min_w_0().child(action_bar)),
             )
             .children(
                 self.last_action

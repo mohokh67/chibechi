@@ -8,7 +8,7 @@ use gpui::{App, AssetSource, Result, SharedString};
 /// The typeface of all text that has no other.
 pub const BODY_FONT: &str = "Geist";
 
-/// The typeface of values, such as "12.3%". Its digits have one width, so a
+/// The typeface of the values on cards, such as "12.3%". Its digits have one width, so a
 /// value does not move while it changes.
 pub const VALUE_FONT: &str = "Geist Mono";
 
