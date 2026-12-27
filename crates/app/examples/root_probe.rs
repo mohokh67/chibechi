@@ -1,10 +1,13 @@
-//! Answers two questions about macOS that only root can answer, so a person
+//! Answers three questions about macOS that only root can answer, so a person
 //! runs it by hand:
 //!
-//! 1. Does root see the network use of other users' Processes through the
+//! 1. Does root see the network use of Protected Processes through the
 //!    NetworkStatistics framework, without Apple's private entitlement
 //!    (ADR 0005)?
-//! 2. Does root see the environment of Apple's own programs while System
+//! 2. Does root see it through the network statistics kernel control too? This
+//!    is the Helper's own read (`chibechi_helper::traffic::read_traffic`), so
+//!    it checks that read without a signed Helper.
+//! 3. Does root see the environment of Apple's own programs while System
 //!    Integrity Protection (SIP) is on?
 //!
 //! Build it as yourself, then run the program itself with sudo. Never use
@@ -15,46 +18,76 @@
 //! sudo target/debug/examples/root_probe
 //! ```
 //!
+//! It takes about 15 seconds. Run it during a download, with `sudo` from your
+//! own account. Without sudo it answers nothing.
+//!
 //! It only reads, and prints only counts and macOS's error texts: no address,
-//! environment, user, program or command line. Run it during a download. Run
-//! it without sudo first: that answers nothing, but its count of own Processes
-//! that moved data says how many root should see as another user's.
+//! environment, user, program or command line.
+//!
+//! Both network parts read the same 10 seconds and count Processes in three
+//! groups, by the user each Process runs as: root, you (the user who ran
+//! sudo), and anyone else. For ChiBeChi running as you, the Protected
+//! Processes are those of root and of anyone else, so only they answer the
+//! questions. `Process::protected` cannot tell them apart here: it compares
+//! with the user of this program, which is root under sudo.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::env;
 use std::process::Command;
 use std::thread;
+use std::time::Duration;
 
-use chibechi::platform::MacPlatform;
+use chibechi::platform::{MacPlatform, thread_cpu_time};
 use chibechi_core::{Monitor, Process, Unavailable, UpdateRate, Value};
 use chibechi_helper::detail::read_detail;
+use chibechi_helper::libproc::short_info;
+use chibechi_helper::traffic::{TrafficList, read_traffic};
 
-/// How many Samples measure the network use, one per second.
+/// How many times each part measures the network use, one per second.
 const SAMPLES: u32 = 10;
+
+const ROOT: u32 = 0;
 
 fn main() {
     // SAFETY: no preconditions.
-    let root = unsafe { libc::geteuid() } == 0;
+    let runs_as = unsafe { libc::geteuid() };
+    let root = runs_as == ROOT;
+    let user = if root { sudo_user() } else { Some(runs_as) };
     let sip_on = sip_is_on();
     println!("Runs as root: {}", yes_or_no(root));
+    println!("Started with sudo: {}", yes_or_no(root && user.is_some()));
     println!("SIP fully on: {}", yes_or_no(sip_on));
 
     let mut monitor = Monitor::new(MacPlatform::new());
-    let network = NetworkUse::measure(&mut monitor);
-    println!("\n1. Network use through NetworkStatistics, over {SAMPLES} s");
+    let (framework, control) = measure(&mut monitor, &mut Owners::new(user));
+
+    println!("\n1. Network use through the NetworkStatistics framework, over {SAMPLES} s");
+    framework.print();
     println!(
-        "   own Processes that moved data: {}",
-        network.own_moved.len()
+        "   (of {} Processes, only those that moved data count as seen here)",
+        if root { "root's" } else { "your" }
     );
+    println!("   Answer: {}", framework.answer(root, user));
+
     println!(
-        "   other users' Processes with byte counts: {}",
-        network.others_counted.len()
+        "\n2. Network use through the kernel control, the Helper's own read, same {SAMPLES} s"
     );
+    control.seen.print();
     println!(
-        "   other users' Processes that moved data: {}",
-        network.others_moved.len()
+        "   Protected Processes the framework saw move data: {}, of them seen here too: {}",
+        framework.moved.protected().count(),
+        framework
+            .moved
+            .protected()
+            .filter(|process| control.seen.moved.contains(process))
+            .count()
     );
-    print_errors(&network.errors);
-    println!("   Answer: {}", network.answer(root));
+    println!("   most sockets in one read: {}", control.most_sockets);
+    println!(
+        "   mean CPU time of one read: {:.2} ms",
+        control.mean_cpu_time().as_secs_f64() * 1_000.0
+    );
+    println!("   Answer: {}", control.seen.answer(root, user));
 
     let (mut apple, mut other) = (Environments::default(), Environments::default());
     for process in monitor.processes().expect("macOS lists the Processes") {
@@ -64,74 +97,234 @@ fn main() {
             Value::Unavailable(_) => {}
         }
     }
-    println!("\n2. Environment of running programs");
+    println!("\n3. Environment of running programs");
     apple.print("Apple's own programs");
     other.print("other programs");
     println!("   Answer: {}", apple.answer(root, sip_on));
 }
 
-/// Which Processes the framework gave network use for, by PID.
+/// The user who ran sudo, or `None` when root started this program itself.
+fn sudo_user() -> Option<u32> {
+    let uid = env::var("SUDO_UID").ok()?.parse().ok()?;
+    (uid != ROOT).then_some(uid)
+}
+
+/// Reads the network use with both sources, right after each other, so they
+/// see the same traffic.
+fn measure(monitor: &mut Monitor<MacPlatform>, owners: &mut Owners) -> (NetworkUse, Control) {
+    let (mut framework, mut control) = (NetworkUse::default(), Control::default());
+    monitor.watch_process_traffic(true);
+    // Both count from the second read on.
+    monitor.take_sample();
+    control.read(owners);
+    for _ in 0..SAMPLES {
+        thread::sleep(UpdateRate::OneSecond.interval());
+        monitor.take_sample();
+        for process in monitor.processes().expect("macOS lists the Processes") {
+            framework.add_speeds(process, owners);
+        }
+        control.read(owners);
+    }
+    monitor.watch_process_traffic(false);
+    (framework, control)
+}
+
+/// Whose a Process is.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Owner {
+    Root,
+    /// The user who ran this program, before sudo.
+    You,
+    AnyoneElse,
+}
+
+/// A Process, by PID and PID version (ADR 0004).
+type ProcessId = (u32, Option<u32>);
+
+/// Finds whose each Process is, and remembers it.
+struct Owners {
+    user: Option<u32>,
+    known: HashMap<ProcessId, Owner>,
+}
+
+impl Owners {
+    fn new(user: Option<u32>) -> Self {
+        Self {
+            user,
+            known: HashMap::new(),
+        }
+    }
+
+    /// Whose `process` is, or `None` when it has ended.
+    fn of(&mut self, process: ProcessId) -> Option<Owner> {
+        if let Some(owner) = self.known.get(&process) {
+            return Some(*owner);
+        }
+        let uid = short_info(process.0)?.pbsi_uid;
+        let owner = if uid == ROOT {
+            Owner::Root
+        } else if Some(uid) == self.user {
+            Owner::You
+        } else {
+            Owner::AnyoneElse
+        };
+        self.known.insert(process, owner);
+        Some(owner)
+    }
+}
+
+/// Processes, each with whose it is.
+#[derive(Default)]
+struct Processes(HashSet<(Owner, ProcessId)>);
+
+impl Processes {
+    fn count(&self, owner: Owner) -> usize {
+        self.0.iter().filter(|(of, _)| *of == owner).count()
+    }
+
+    fn contains(&self, process: &(Owner, ProcessId)) -> bool {
+        self.0.contains(process)
+    }
+
+    /// Those that are Protected Processes for ChiBeChi running as the user.
+    fn protected(&self) -> impl Iterator<Item = &(Owner, ProcessId)> {
+        self.0.iter().filter(|(owner, _)| *owner != Owner::You)
+    }
+}
+
+/// Which Processes one source gave network use for.
 #[derive(Default)]
 struct NetworkUse {
-    own_moved: HashSet<u32>,
-    others_counted: HashSet<u32>,
-    others_moved: HashSet<u32>,
+    /// Those with a socket.
+    with_sockets: Processes,
+    moved: Processes,
     errors: BTreeMap<String, u32>,
 }
 
 impl NetworkUse {
-    fn measure(monitor: &mut Monitor<MacPlatform>) -> Self {
-        monitor.watch_process_traffic(true);
-        // Speeds come from the second Sample on.
-        monitor.take_sample();
-        let mut network = Self::default();
-        for _ in 0..SAMPLES {
-            thread::sleep(UpdateRate::OneSecond.interval());
-            monitor.take_sample();
-            for process in monitor.processes().expect("macOS lists the Processes") {
-                network.add(process);
-            }
-        }
-        monitor.watch_process_traffic(false);
-        network
-    }
-
-    fn add(&mut self, process: &Process) {
-        let other_user = process.protected == Value::Available(true);
+    /// Adds the speeds the framework gave for `process`.
+    fn add_speeds(&mut self, process: &Process, owners: &mut Owners) {
+        let id = (process.pid, process.pid_version.available().copied());
         match (
             &process.download_bytes_per_second,
             &process.upload_bytes_per_second,
         ) {
             (Value::Available(download), Value::Available(upload)) => {
-                let moved = if other_user {
-                    self.others_counted.insert(process.pid);
-                    &mut self.others_moved
-                } else {
-                    &mut self.own_moved
-                };
-                if download + upload > 0.0 {
-                    moved.insert(process.pid);
-                }
+                let moved = download + upload > 0.0;
+                // The reader gives a Process of this program's own user 0
+                // when it has no socket, so 0 proves a socket only for the
+                // Processes of others.
+                let has_socket = moved || process.protected == Value::Available(true);
+                self.add(id, has_socket, moved, owners);
             }
             (Value::Unavailable(Unavailable::MacOsError(error)), _) => {
-                *self.errors.entry(error.clone()).or_default() += 1;
+                self.add_error(error.clone());
             }
             _ => {}
         }
     }
 
-    fn answer(&self, root: bool) -> &'static str {
+    fn add(&mut self, process: ProcessId, has_socket: bool, moved: bool, owners: &mut Owners) {
+        let Some(owner) = owners.of(process) else {
+            return;
+        };
+        if has_socket {
+            self.with_sockets.0.insert((owner, process));
+        }
+        if moved {
+            self.moved.0.insert((owner, process));
+        }
+    }
+
+    fn add_error(&mut self, error: String) {
+        *self.errors.entry(error).or_default() += 1;
+    }
+
+    fn print(&self) {
+        for (owner, whose) in [
+            (Owner::Root, "root's Processes"),
+            (Owner::You, "your Processes"),
+            (Owner::AnyoneElse, "anyone else's Processes"),
+        ] {
+            println!(
+                "   {whose}: {} seen with a socket, {} moved data",
+                self.with_sockets.count(owner),
+                self.moved.count(owner)
+            );
+        }
+        print_errors(&self.errors);
+    }
+
+    /// Whether root gets the network use of Protected Processes, when `user`
+    /// ran sudo.
+    fn answer(&self, root: bool, user: Option<u32>) -> &'static str {
         if !root {
             NEEDS_ROOT
-        } else if !self.others_moved.is_empty() {
-            "YES, root gets other users' byte counts."
-        } else if !self.others_counted.is_empty() {
-            "NOT CLEAR, root gets other users' sockets, but none moved data. Run it again during a download."
+        } else if user.is_none() {
+            "NOT CLEAR, root started this itself. Run it with sudo from your own account."
+        } else if self.moved.protected().next().is_some() {
+            "YES, root gets byte counts of Protected Processes."
+        } else if self.with_sockets.protected().next().is_some() {
+            "NOT CLEAR, root sees sockets of Protected Processes, but none moved data. Run it again."
         } else if !self.errors.is_empty() {
-            "NOT CLEAR, the framework failed."
+            "NOT CLEAR, macOS gave an error."
         } else {
-            "NO, root gets no other user's sockets."
+            "NO, root sees no socket of a Protected Process."
         }
+    }
+}
+
+/// The Helper's own read, run here by this program.
+#[derive(Default)]
+struct Control {
+    seen: NetworkUse,
+    previous: Option<TrafficList>,
+    most_sockets: usize,
+    reads: u32,
+    cpu_time: Duration,
+}
+
+impl Control {
+    /// Reads the byte counts once, and adds the Processes whose sockets moved
+    /// data since the previous read.
+    fn read(&mut self, owners: &mut Owners) {
+        let started = thread_cpu_time();
+        let result = read_traffic();
+        self.cpu_time += thread_cpu_time().saturating_sub(started);
+        self.reads += 1;
+        let list = match result {
+            Ok(list) => list,
+            Err(reason) => {
+                self.seen.add_error(reason.to_string());
+                self.previous = None;
+                return;
+            }
+        };
+        self.most_sockets = self.most_sockets.max(list.sockets.len());
+        if let Some(previous) = &self.previous {
+            let before: HashMap<u64, (u64, u64)> = previous
+                .sockets
+                .iter()
+                .map(|socket| (socket.id, (socket.received, socket.sent)))
+                .collect();
+            for socket in &list.sockets {
+                let moved = match before.get(&socket.id) {
+                    Some((received, sent)) => socket.received > *received || socket.sent > *sent,
+                    // Nobody knows when an older socket moved its bytes.
+                    None => {
+                        socket.start_ticks > previous.read_at_ticks
+                            && socket.received + socket.sent > 0
+                    }
+                };
+                let process = (socket.pid, Some(socket.pid_version));
+                self.seen.add(process, true, moved, owners);
+            }
+        }
+        self.previous = Some(list);
+    }
+
+    fn mean_cpu_time(&self) -> Duration {
+        self.cpu_time / self.reads.max(1)
     }
 }
 

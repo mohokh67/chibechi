@@ -152,6 +152,29 @@ fn reads_the_socket_list_only_for_a_caller_whose_user_is_an_admin() {
 }
 
 #[test]
+fn reads_the_byte_counts_only_for_a_caller_whose_user_is_an_admin() {
+    let _listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let helper = helper(this_program());
+    let mut app = Client::of(Connection::to_listener(&helper), this_program());
+    // XPC tells the Helper which user runs this test program.
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let uid = unsafe { libc::geteuid() };
+
+    let result = app.read_traffic();
+
+    if admin::is_admin(uid) {
+        let list = result.unwrap().expect("macOS gives the byte counts");
+        let own = std::process::id();
+        assert!(list.sockets.iter().any(|socket| socket.pid == own));
+    } else {
+        assert_eq!(
+            result,
+            Err(ClientError::Protocol(ProtocolError::NotYourSockets { uid }))
+        );
+    }
+}
+
+#[test]
 fn refuses_a_request_that_breaks_a_rule() {
     let helper = helper(this_program());
     let mut app = Client::of(Connection::to_listener(&helper), this_program());

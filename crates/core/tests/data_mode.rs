@@ -199,13 +199,15 @@ fn only_a_column_the_helper_reads_links_to_the_install_step() {
             DataMode::LimitedMode.column_links_to_install(column, &Unavailable::NeedsHelper)
         })
         .collect();
-    // Not the disk and network use of a Protected Process: the Helper does
-    // not read them, so installing it would not fill them.
+    // Not the disk use of a Protected Process: the Helper does not read it,
+    // so installing it would not fill it.
     assert_eq!(
         linked,
         [
             ProcessColumn::Cpu,
             ProcessColumn::Memory,
+            ProcessColumn::Download,
+            ProcessColumn::Upload,
             ProcessColumn::Threads,
             ProcessColumn::Path,
         ]

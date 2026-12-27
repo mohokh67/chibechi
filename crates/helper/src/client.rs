@@ -1,6 +1,6 @@
 //! The app's side of the XPC connection: asks the installed Helper for
-//! Protected Process data (usage, Process Detail and the socket list), and
-//! to run Process Actions on Protected Processes.
+//! Protected Process data (usage, Process Detail, the socket list and
+//! network byte counts), and to run Process Actions on Protected Processes.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -14,6 +14,7 @@ use crate::detail::Detail;
 use crate::libproc::Usage;
 use crate::protocol::{self, ProtocolError, REPLY_KEY, REQUEST_KEY, Reply, Request, SocketList};
 use crate::requirement::{PeerRequirement, RequirementError};
+use crate::traffic::TrafficList;
 use crate::xpc::{Connection, Dictionary, ErrorKind, Event};
 
 /// How long the app waits for a reply. Sampling waits for it, so a Helper that
@@ -111,7 +112,7 @@ impl Client {
                 .map(|usage| (usage.pid, usage.usage))
                 .collect()),
             Reply::Refused(error) => Err(ClientError::Protocol(error)),
-            Reply::Action(_) | Reply::Detail(_) | Reply::Sockets(_) => {
+            Reply::Action(_) | Reply::Detail(_) | Reply::Sockets(_) | Reply::Traffic(_) => {
                 Err(ClientError::Protocol(ProtocolError::WrongReply))
             }
         }
@@ -124,6 +125,18 @@ impl Client {
     pub fn read_sockets(&mut self) -> Result<Result<SocketList, Unavailable>, ClientError> {
         match self.ask(&Request::ReadSockets {})? {
             Reply::Sockets(list) => Ok(list),
+            Reply::Refused(error) => Err(ClientError::Protocol(error)),
+            _ => Err(ClientError::Protocol(ProtocolError::WrongReply)),
+        }
+    }
+
+    /// How many bytes each socket of every user moved over the network, as
+    /// the Helper read it with root rights, or why there are no counts; else
+    /// why the Helper gave no answer. A caller that is not an admin gets
+    /// [`ProtocolError::NotYourSockets`].
+    pub fn read_traffic(&mut self) -> Result<Result<TrafficList, Unavailable>, ClientError> {
+        match self.ask(&Request::ReadTraffic {})? {
+            Reply::Traffic(list) => Ok(list),
             Reply::Refused(error) => Err(ClientError::Protocol(error)),
             _ => Err(ClientError::Protocol(ProtocolError::WrongReply)),
         }
@@ -146,7 +159,7 @@ impl Client {
         match self.ask(&request) {
             Ok(Reply::Action(result)) => result,
             Ok(Reply::Refused(error)) => Err(ActionError::Helper(error.to_string())),
-            Ok(Reply::Usage(_) | Reply::Detail(_) | Reply::Sockets(_)) => {
+            Ok(Reply::Usage(_) | Reply::Detail(_) | Reply::Sockets(_) | Reply::Traffic(_)) => {
                 Err(ActionError::Helper(ProtocolError::WrongReply.to_string()))
             }
             Err(
@@ -171,7 +184,7 @@ impl Client {
         match self.ask(&Request::ReadDetail { pid, pid_version })? {
             Reply::Detail(detail) => Ok(detail),
             Reply::Refused(error) => Err(ClientError::Protocol(error)),
-            Reply::Usage(_) | Reply::Action(_) | Reply::Sockets(_) => {
+            Reply::Usage(_) | Reply::Action(_) | Reply::Sockets(_) | Reply::Traffic(_) => {
                 Err(ClientError::Protocol(ProtocolError::WrongReply))
             }
         }
