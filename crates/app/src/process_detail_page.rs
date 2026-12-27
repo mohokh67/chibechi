@@ -271,7 +271,8 @@ impl Render for ProcessDetailPage {
                             .tooltip("Closes Process Detail and shows the page again.")
                             .on_click(|_, window, cx| close(window, cx)),
                     )
-                    .child(app_icon::named(app_bundle, section_title(title(process)))),
+                    .children(app_icon::for_title(app_bundle))
+                    .child(section_title(title(process)).min_w_0().truncate()),
             )
             .child(process_actions::action_bar(
                 subject.as_ref(),

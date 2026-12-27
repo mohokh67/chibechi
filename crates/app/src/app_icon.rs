@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use chibechi::platform::app_icon::{self, ICON_PIXELS, ICON_POINTS, IconPixels};
 use gpui::{
-    App, AppContext, Context, Corners, Div, Entity, Global, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Corners, Div, Entity, Global, IntoElement, ParentElement,
     RenderImage, Styled, canvas, div, px, swap_rgba_pa_to_bgra,
 };
 use gpui_component::h_flex;
@@ -39,8 +39,15 @@ pub fn named(app_bundle: Option<&str>, name: impl IntoElement) -> Div {
         .child(div().min_w_0().truncate().child(name))
 }
 
+/// The icon of the App that a title names, or whose Process it names. With no
+/// App there is no blank: a title is not in a list, so a blank would only be
+/// a gap.
+pub fn for_title(app_bundle: Option<&str>) -> Option<AnyElement> {
+    app_bundle.map(|app_bundle| icon(Some(app_bundle)).into_any_element())
+}
+
 /// The icon of the App in `app_bundle`, or a blank of the same size.
-pub fn icon(app_bundle: Option<&str>) -> impl IntoElement + use<> {
+fn icon(app_bundle: Option<&str>) -> impl IntoElement + use<> {
     let app_bundle = app_bundle.map(str::to_owned);
     canvas(
         move |_, _, cx| {

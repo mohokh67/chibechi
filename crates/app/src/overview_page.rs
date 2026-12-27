@@ -16,7 +16,8 @@ use gpui::{
 };
 use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
-use crate::diagnosis_page::{duration_text, impact, muted, slow_since, title_icon};
+use crate::app_icon;
+use crate::diagnosis_page::{duration_text, impact, muted, slow_since};
 use crate::keyboard;
 use crate::main_window::{OpenPage, Page};
 use crate::metric_view;
@@ -151,7 +152,7 @@ fn top_finding(finding: &TopFinding, open: &OpenPage, cx: &App) -> AnyElement {
             finding_card(
                 clickable("top-finding", Page::Diagnosis, open, cx),
                 finding.level,
-                title_icon(finding),
+                app_icon::for_title(finding.app_bundle.as_deref()),
                 &finding.title,
                 slow_since(finding),
                 cx,

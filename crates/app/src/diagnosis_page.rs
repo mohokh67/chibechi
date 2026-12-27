@@ -171,7 +171,7 @@ fn finding_card(
                         .min_w_0()
                         .gap_2()
                         .child(impact(finding.level))
-                        .children(title_icon(finding))
+                        .children(app_icon::for_title(finding.app_bundle.as_deref()))
                         .child(section_title(finding.title.clone()).min_w_0()),
                 )
                 .child(muted(slow_since(finding), cx)),
@@ -208,13 +208,6 @@ pub fn impact(level: Level) -> impl IntoElement {
         Level::Green => "Normal",
     };
     level_chip(text, level)
-}
-
-/// The icon of the App that the title of `finding` names, or whose Process it
-/// names. No blank stands in for it: titles are not in one line.
-pub fn title_icon(finding: &Finding) -> Option<AnyElement> {
-    let app_bundle = finding.app_bundle.as_deref()?;
-    Some(app_icon::icon(Some(app_bundle)).into_any_element())
 }
 
 fn top_user_row(user: &TopUser) -> impl IntoElement {
