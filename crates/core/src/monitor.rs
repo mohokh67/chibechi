@@ -15,9 +15,9 @@ use crate::protected_traffic::ProtectedTraffic;
 use crate::sampling::{ReadSample, Readers, StartedSample, lock};
 use crate::wifi::WiFiState;
 use crate::{
-    ActionError, DataMode, Finding, History, HistoryError, LaunchdDefinitions, Platform, Ports,
-    Process, ProcessAction, ProcessDetail, Protocol, Sample, SampleReader, Socket, SocketId,
-    Subject, Timestamp, Unavailable, Value,
+    ActionError, DataMode, Finding, History, HistoryError, HistoryReader, LaunchdDefinitions,
+    Platform, Ports, Process, ProcessAction, ProcessDetail, Protocol, Sample, SampleReader, Socket,
+    SocketId, Subject, Timestamp, Unavailable, Value,
 };
 
 /// How far back the Live range reaches from the newest Sample.
@@ -367,10 +367,16 @@ impl<P: Platform> Monitor<P> {
     /// gives every Sample of the last minute. Another range gives
     /// [`RANGE_POINTS`] points from History, each the average of an equal
     /// stretch of the range; a stretch with no Sample is unavailable, never 0.
+    ///
+    /// Reading History takes many milliseconds, so ask for a past range here
+    /// only on a Monitor nobody waits for. The app uses
+    /// [`SharedMonitor::history_reader`](crate::SharedMonitor::history_reader).
+    /// The same holds for [`Monitor::processes_at`] and
+    /// [`Monitor::saved_overview`].
     pub fn total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, QueryError> {
         match range {
             TimeRange::Live => self.series(range, |sample| sample.cpu.total_load_percent.clone()),
-            _ => self.saved_series(range, History::total_cpu_averages),
+            _ => Ok(self.history_reader()?.range_total_cpu(range)?),
         }
     }
 
@@ -378,8 +384,7 @@ impl<P: Platform> Monitor<P> {
     /// top Processes for each resource, averaged over that minute, in PID
     /// order. Empty when History has nothing for that minute.
     pub fn processes_at(&self, moment: Timestamp) -> Result<Vec<Process>, QueryError> {
-        let history = self.history().ok_or(QueryError::NoHistory)?;
-        Ok(history.processes_at(moment)?)
+        Ok(self.history_reader()?.processes_at(moment)?)
     }
 
     /// Every Process that was running at the newest Sample, in no set order,
@@ -432,6 +437,16 @@ impl<P: Platform> Monitor<P> {
     /// recorded to it.
     pub fn history(&self) -> Option<MutexGuard<'_, History>> {
         self.history.as_deref().map(lock)
+    }
+
+    /// The History this Monitor records to, to lock with the Monitor free.
+    pub(crate) fn shared_history(&self) -> Option<Arc<Mutex<History>>> {
+        self.history.clone()
+    }
+
+    /// What History holds now.
+    pub(crate) fn history_reader(&self) -> Result<HistoryReader, QueryError> {
+        Ok(self.history().ok_or(QueryError::NoHistory)?.reader()?)
     }
 
     /// Why the newest Sample could not be recorded to History, if it could not.
@@ -617,22 +632,5 @@ impl<P: Platform> Monitor<P> {
                 .collect()),
             other => Err(QueryError::NotAvailableYet(other)),
         }
-    }
-
-    /// One metric over a range from History, as [`RANGE_POINTS`] averages
-    /// that end at the newest Sample. `read` is the metric's History query
-    /// (to, every, count). Empty before the first Sample.
-    fn saved_series(
-        &self,
-        range: TimeRange,
-        read: impl FnOnce(&History, Timestamp, Duration, usize) -> Result<Vec<Point>, HistoryError>,
-    ) -> Result<Vec<Point>, QueryError> {
-        let history = self.history().ok_or(QueryError::NoHistory)?;
-        // "Now" is the newest Sample's time, never the clock.
-        let Some(newest) = self.live.back() else {
-            return Ok(Vec::new());
-        };
-        let every = range.span() / RANGE_POINTS as u32;
-        Ok(read(&history, newest.timestamp, every, RANGE_POINTS)?)
     }
 }

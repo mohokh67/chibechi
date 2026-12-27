@@ -8,23 +8,26 @@
 //! every query sees the Sample before, and a change for the reader waits
 //! until the reader is back.
 //! History gets the Sample a moment before the Monitor, so a past range can
-//! already count it.
+//! already end at it.
 //!
 //! There are three locks, always taken in this order, so no two threads can
 //! wait for each other:
 //!
 //! 1. the turn to take a Sample, which only the sampling threads take;
 //! 2. the Monitor;
-//! 3. History, which the main thread takes with the Monitor held, to read a
-//!    past range. The sampling thread records to it with the Monitor free,
-//!    and must not ask for the Monitor before it lets History go.
+//! 3. History, which the sampling thread takes to record to it, and must not
+//!    ask for the Monitor before it lets History go. A thread that reads a
+//!    past range takes it only to make a [`HistoryReader`], with the Monitor
+//!    free, and then reads with no lock at all. The main thread never waits
+//!    for it, except at Quit.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::ports::add_helper_sockets;
 use crate::protected_traffic::ProtectedTraffic;
 use crate::{
-    Finding, History, HistoryError, Monitor, Platform, Sample, SampleReader, Unavailable, Value,
+    Finding, History, HistoryError, HistoryReader, Monitor, Platform, QueryError, Sample,
+    SampleReader, Unavailable, Value,
 };
 
 /// The Monitor, shared by the thread that takes the Samples and the threads
@@ -67,6 +70,15 @@ impl<P: Platform> SharedMonitor<P> {
         let started = self.lock().start_sample();
         let read = started.read(|| self.lock().top_finding());
         self.lock().finish_sample(read);
+    }
+
+    /// What History holds now, to read a past range or moment while Samples
+    /// go on. Waits while a Sample is recorded, with the Monitor free, and
+    /// the reads take many milliseconds, so do both off the main thread.
+    pub fn history_reader(&self) -> Result<HistoryReader, QueryError> {
+        let history = self.lock().shared_history();
+        let history = history.ok_or(QueryError::NoHistory)?;
+        Ok(lock(&history).reader()?)
     }
 }
 

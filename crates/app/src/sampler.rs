@@ -53,6 +53,38 @@ pub fn init_unsaved(cx: &mut App) {
     start(Monitor::new(MacPlatform::new()), cx);
 }
 
+/// A folder with a History file of its own for one test, deleted afterwards.
+#[cfg(test)]
+pub struct HistoryFolder(std::path::PathBuf);
+
+#[cfg(test)]
+impl HistoryFolder {
+    pub fn new(test: &str) -> Self {
+        let folder = std::env::temp_dir().join(format!("chibechi-{test}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        Self(folder)
+    }
+
+    pub fn open(&self) -> History {
+        History::open(&self.0.join(HISTORY_FILE), HISTORY_SIZE_CAP).unwrap()
+    }
+}
+
+#[cfg(test)]
+impl Drop for HistoryFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Starts sampling with a Monitor that records to `history`, for a test of
+/// what reads it.
+#[cfg(test)]
+pub fn init_with_history(history: History, cx: &mut App) {
+    start(Monitor::with_history(MacPlatform::new(), history), cx);
+}
+
 fn start(monitor: Monitor<MacPlatform>, cx: &mut App) {
     let sampler = cx.new(|cx| Sampler::new(monitor, cx));
     cx.set_global(CurrentSampler(sampler));

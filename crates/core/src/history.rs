@@ -14,22 +14,27 @@
 //! Samples wait in memory and go to the file together, once in each
 //! [`WRITE_EVERY`]. Every query counts the waiting ones too.
 //!
+//! The queries are on a [`HistoryReader`], which sees History as it was at
+//! one moment. A read of 30 days takes many milliseconds, so it must not
+//! keep anyone from recording the next Sample.
+//!
 //! History saves only the values in this file's tables. Ports, Connections
 //! and remote addresses are never saved.
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::types::{Value as SqlValue, ValueRef};
-use rusqlite::{Connection, OptionalExtension, Transaction, params, params_from_iter};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params, params_from_iter};
 use rustc_hash::FxHashMap;
 
 use crate::diagnosis::rank;
 use crate::{
     DiskMetric, Finding, GpuMetric, Level, MemoryMetric, Metric, NetworkSpeed, Point, Process,
-    Resource, Sample, Sensor, TOTAL_CPU, Timestamp, Unavailable, Value, top_processes,
+    RANGE_POINTS, Resource, Sample, Sensor, TOTAL_CPU, TimeRange, Timestamp, Unavailable, Value,
+    top_processes,
 };
 
 /// About how much disk History may use: 500 MB.
@@ -243,6 +248,8 @@ impl From<rusqlite::Error> for HistoryError {
 /// The Samples ChiBeChi saves to disk.
 pub struct History {
     connection: Connection,
+    /// Where the file is, for the readers.
+    path: PathBuf,
     size_cap: u64,
     /// The averages of the minute in progress. It is saved when the first
     /// Sample of a later minute comes.
@@ -253,6 +260,8 @@ pub struct History {
     /// The start of the [`WRITE_EVERY`] stretch of the newest Sample in the
     /// last write that worked.
     written: Option<i64>,
+    /// The time of the newest Sample recorded.
+    newest: Option<Timestamp>,
 }
 
 impl History {
@@ -279,10 +288,12 @@ impl History {
         }
         Ok(Self {
             connection,
+            path: path.to_owned(),
             size_cap,
             minute: None,
             waiting: BTreeMap::new(),
             written: None,
+            newest: None,
         })
     }
 
@@ -303,6 +314,7 @@ impl History {
     ) -> Result<(), HistoryError> {
         let now = millis(sample.timestamp);
         let minute_start = start_of_minute(now);
+        self.newest = Some(sample.timestamp);
         self.waiting
             .insert(now, sample.cpu.total_load_percent.clone());
         let finished = match &mut self.minute {
@@ -382,6 +394,53 @@ impl History {
         Ok(())
     }
 
+    /// What History holds now, to read while more Samples are recorded. This
+    /// takes about a millisecond; the reads can take a hundred.
+    pub fn reader(&self) -> Result<HistoryReader, HistoryError> {
+        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let connection = Connection::open_with_flags(&self.path, flags)?;
+        // The first read of a transaction decides what the rest of it sees,
+        // so make one now. The write-ahead log lets History write meanwhile.
+        connection.execute_batch("BEGIN; SELECT 1 FROM minutes LIMIT 1")?;
+        Ok(HistoryReader {
+            connection,
+            waiting: self.waiting.clone(),
+            minute: self.minute.as_ref().map(|minute| {
+                let averages = minute.metrics.each_ref().map(Average::value);
+                (minute.start, Averages(averages))
+            }),
+            newest: self.newest,
+        })
+    }
+}
+
+/// What History held at the moment of [`History::reader`]: the file, the
+/// Samples that waited to go into it and the minute in progress, each Sample
+/// once. What is recorded or deleted later changes nothing here. It reads the
+/// file with a connection of its own, so it can go to another thread and
+/// holds nobody up. Drop it soon: SQLite's write-ahead log grows until then.
+pub struct HistoryReader {
+    /// In a transaction, which keeps the file as it was.
+    connection: Connection,
+    waiting: BTreeMap<i64, Value<f64>>,
+    /// The start of the minute in progress and its averages so far.
+    minute: Option<(i64, Averages)>,
+    /// "Now" for the past ranges: the time of the newest Sample, or `None`
+    /// before the first one since ChiBeChi started.
+    pub(crate) newest: Option<Timestamp>,
+}
+
+impl HistoryReader {
+    /// Total CPU load over a past `range` that ends at the newest Sample, as
+    /// [`RANGE_POINTS`] averages, oldest first. Empty before the first Sample.
+    pub fn range_total_cpu(&self, range: TimeRange) -> Result<Vec<Point>, HistoryError> {
+        let Some(newest) = self.newest else {
+            return Ok(Vec::new());
+        };
+        let every = range.span() / RANGE_POINTS as u32;
+        self.total_cpu_averages(newest, every, RANGE_POINTS)
+    }
+
     /// Total CPU load from `from` to `to`, oldest first: every Sample
     /// recorded in that time, waiting or in the file, and before the oldest
     /// one in the file, 1-minute averages. A 1-minute average is timed at the
@@ -455,7 +514,7 @@ impl History {
                 add(millis(point.timestamp), &point.value);
             }
         } else {
-            let in_progress = self.minute.as_ref().map(|minute| minute.start);
+            let in_progress = self.minute.as_ref().map(|(start, _)| start);
             let mut statement = self.connection.prepare_cached(
                 // A minute saved at Quit can be in progress again after a
                 // restart: count it once.
@@ -466,11 +525,8 @@ impl History {
             while let Some(row) = rows.next()? {
                 add(row.get(0)?, &read_number(row.get_ref(1)?));
             }
-            if let Some(minute) = &self.minute {
-                add(
-                    minute.start,
-                    &minute.metrics[SavedMetric::TotalCpu as usize].value(),
-                );
+            if let Some((start, averages)) = &self.minute {
+                add(*start, averages.get(SavedMetric::TotalCpu));
             }
         }
         Ok(averages
@@ -490,7 +546,7 @@ impl History {
     /// 0.
     pub(crate) fn averages(&self, to: Timestamp, span: Duration) -> Result<Averages, HistoryError> {
         let (from, to) = (millis(to) - span_millis(span), millis(to));
-        let in_progress = self.minute.as_ref().map(|minute| minute.start);
+        let in_progress = self.minute.as_ref().map(|(start, _)| start);
         let mut averages: [Average; SavedMetric::ALL.len()] = Default::default();
         let mut statement = self.connection.prepare_cached(&format!(
             // A minute saved at Quit can be in progress again after a
@@ -504,11 +560,11 @@ impl History {
                 average.add(&read_number(row.get_ref(index)?));
             }
         }
-        if let Some(minute) = &self.minute
-            && (from..=to).contains(&minute.start)
+        if let Some((start, minute)) = &self.minute
+            && (from..=to).contains(start)
         {
-            for (average, minute_average) in averages.iter_mut().zip(&minute.metrics) {
-                average.add(&minute_average.value());
+            for (average, minute_average) in averages.iter_mut().zip(&minute.0) {
+                average.add(minute_average);
             }
         }
         Ok(Averages(averages.map(|average| average.value())))
