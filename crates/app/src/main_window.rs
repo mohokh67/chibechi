@@ -331,8 +331,9 @@ impl MainWindow {
     }
 
     /// Gives the sidebar and the toolbar what they show now. Runs after each
-    /// change that draws the window again and before gpui draws it, so they
-    /// never show less than the page does.
+    /// notify of this view, before gpui draws it, and after each Sample.
+    /// gpui draws them again only for a change given here, so whatever
+    /// changes what they show must end in one of the two.
     fn update_frame(&mut self, cx: &mut Context<Self>) {
         let content = SidebarContent {
             page: self.page,
@@ -411,6 +412,9 @@ impl MainWindow {
         if range_changed || self.page.live_only() {
             self.show_page(cx);
             cx.notify();
+        } else {
+            // The page stays as it is, but the data mode can be new.
+            self.update_frame(cx);
         }
     }
 
@@ -683,7 +687,7 @@ impl Render for MainWindow {
             .flex_shrink_0();
         let toolbar = StyleRefinement::default()
             .w_full()
-            .h(self.toolbar.read(cx).content().height())
+            .h(self.toolbar.read(cx).content().height(window))
             .flex_shrink_0();
 
         h_flex()

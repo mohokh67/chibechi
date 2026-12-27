@@ -12,7 +12,7 @@ use chibechi_core::{
 };
 use gpui::{
     AnyElement, App, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, Window, div, px,
+    StatefulInteractiveElement, Styled, Window, div, phi, px, rems,
 };
 use gpui_component::{
     ActiveTheme, Selectable, Sizable,
@@ -198,10 +198,17 @@ pub struct ToolbarContent {
 }
 
 impl ToolbarContent {
-    /// The toolbar's height: a small button or a line of small text, with the
+    /// The height the toolbar takes by itself: a small button or a line of
+    /// small text (rounded to the screen's pixels, as gpui does), with the
     /// space around it and the border.
-    pub fn height(&self) -> Pixels {
-        px(if self.live_only { 40. } else { 41. })
+    pub fn height(&self, window: &Window) -> Pixels {
+        let rem = window.rem_size();
+        let content = if self.live_only {
+            window.pixel_snap(phi().to_pixels(rems(0.875).into(), rem))
+        } else {
+            rem * 1.5
+        };
+        content + rem + px(1.)
     }
 }
 
@@ -288,4 +295,44 @@ fn local_time(time: SystemTime, zone: &TimeZone, format: &str) -> String {
                 .to_string()
         })
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{Context, Render, TestAppContext};
+    use gpui_component::v_flex;
+
+    use super::*;
+
+    /// The toolbar at the height it takes by itself.
+    struct Host(ToolbarContent);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            v_flex().w(px(700.)).items_start().child(
+                div()
+                    .w_full()
+                    .debug_selector(|| String::from("toolbar"))
+                    .child(toolbar(&self.0, |_, _, _| {}, cx)),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn the_toolbar_is_given_the_height_its_content_needs(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        for (live_only, scale) in [(false, 1.), (false, 2.), (true, 1.), (true, 2.)] {
+            let content = ToolbarContent {
+                range: TimeRange::Live,
+                live_only,
+            };
+            let (_, cx) = cx.add_window_view(|_, _| Host(content));
+            cx.simulate_scale_factor_change(scale);
+            cx.run_until_parked();
+
+            let height = cx.update(|window, _| content.height(window));
+            let bounds = cx.debug_bounds("toolbar").unwrap();
+            assert_eq!(bounds.size.height, height, "{live_only} at {scale}");
+        }
+    }
 }

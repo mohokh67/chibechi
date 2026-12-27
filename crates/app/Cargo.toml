@@ -39,3 +39,7 @@ rustc-hash = "2"
 # For the version check only. native-tls uses macOS's own TLS and trusted
 # certificates, so the build needs no extra crypto library.
 ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+
+[dev-dependencies]
+# Test windows, which draw without a screen.
+gpui = { workspace = true, features = ["test-support"] }
