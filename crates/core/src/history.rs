@@ -528,6 +528,11 @@ impl MinuteAverages {
             return;
         };
         for process in processes {
+            // An idle Process is read only now and then, and its values are
+            // kept in between: each read counts once.
+            if !process.usage_read_for(sample.timestamp) {
+                continue;
+            }
             let averages = self
                 .processes
                 .entry(process.pid)
@@ -537,11 +542,6 @@ impl MinuteAverages {
             // comparing over 1,000 of them takes longer.
             if !averages.process.is_same_process(process) && averages.process.name != process.name {
                 *averages = ProcessAverages::new(process);
-            }
-            // An idle Process is read only now and then, and its values are
-            // kept in between: each read counts once.
-            if !process.usage_read_for(sample.timestamp) {
-                continue;
             }
             averages.cpu.add(&process.cpu_percent);
             averages.memory.add(&process.memory_bytes);

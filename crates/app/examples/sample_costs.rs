@@ -1,7 +1,11 @@
-//! Measures what each part of a Sample costs: the CPU time the sampling
-//! thread spends reading it from macOS, recording it to History and
-//! answering the start page's queries, at the 1-second update rate. It does
+//! Measures what each part of a Sample costs: the CPU time and the core
+//! cycles it takes to read it from macOS, to record it to History and to
+//! answer the start page's queries, at the 1-second update rate. It does
 //! what `tests/cpu_budget.rs` does, part by part.
+//!
+//! Compare cycles, not CPU time. The same Sample takes about three times the
+//! CPU time on a quiet Mac, whose cores run at a low clock speed, as on a
+//! busy one.
 //!
 //! Usage: `cargo run -p chibechi --example sample_costs -- [count] [traffic]`
 //!
@@ -11,30 +15,40 @@
 //! Process's network use, as the Network and Processes pages do.
 
 use std::fs;
+use std::iter::Sum;
+use std::mem;
+use std::ops::Sub;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use chibechi::platform::{MacPlatform, thread_cpu_time};
+use chibechi::platform::MacPlatform;
 use chibechi_core::{
-    ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, Platform,
+    ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, Platform, Process,
     ProcessAction, Resource, Sample, Tile, TimeRange, UpdateRate, top_processes,
 };
 
 const USAGE: &str = "usage: sample_costs [count] [traffic]";
 
-/// The real Platform, keeping how much CPU time each part of the newest
-/// Sample took.
-struct TimedPlatform {
+/// The real Platform, keeping what each part of the newest Sample cost.
+struct MeasuredPlatform {
     platform: MacPlatform,
-    newest: Vec<(&'static str, Duration)>,
+    newest: Vec<(&'static str, Work)>,
 }
 
-impl Platform for TimedPlatform {
+impl Platform for MeasuredPlatform {
     fn sample(&mut self) -> Sample {
         self.newest.clear();
         let newest = &mut self.newest;
-        self.platform
-            .sample_timed(&mut |part, spent| newest.push((part, spent)))
+        let mut before = Work::so_far();
+        self.platform.sample_in_parts(&mut |part| {
+            let after = Work::so_far();
+            newest.push((part, after - before));
+            before = after;
+        })
+    }
+
+    fn reuse_processes(&mut self, processes: Vec<Process>) {
+        self.platform.reuse_processes(processes);
     }
 
     fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
@@ -70,25 +84,17 @@ impl Platform for TimedPlatform {
     }
 }
 
-/// The CPU time of each part, one entry per counted Sample, in the order the
-/// parts first came.
+/// What each part cost, one entry per counted Sample, in the order the parts
+/// first came.
 #[derive(Default)]
-struct Costs(Vec<(&'static str, Vec<Duration>)>);
+struct Costs(Vec<(&'static str, Vec<Work>)>);
 
 impl Costs {
-    fn add(&mut self, part: &'static str, spent: Duration) {
+    fn add(&mut self, part: &'static str, work: Work) {
         match self.0.iter_mut().find(|(name, _)| *name == part) {
-            Some((_, spents)) => spents.push(spent),
-            None => self.0.push((part, vec![spent])),
+            Some((_, works)) => works.push(work),
+            None => self.0.push((part, vec![work])),
         }
-    }
-
-    /// Runs `query` and adds the CPU time it took to `part`.
-    fn time<T>(&mut self, part: &'static str, query: impl FnOnce() -> T) -> T {
-        let started = thread_cpu_time();
-        let answer = query();
-        self.add(part, thread_cpu_time() - started);
-        answer
     }
 }
 
@@ -106,7 +112,7 @@ fn main() {
     let folder = std::env::temp_dir().join(format!("chibechi-sample-costs-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
     let history = History::open(&folder.join("history.sqlite"), HISTORY_SIZE_CAP).unwrap();
-    let platform = TimedPlatform {
+    let platform = MeasuredPlatform {
         platform: MacPlatform::new(),
         newest: Vec::new(),
     };
@@ -117,91 +123,147 @@ fn main() {
     monitor.take_sample();
 
     let mut costs = Costs::default();
-    let process_before = ProcessCpuTime::now();
-    let thread_before = thread_cpu_time();
+    let before = Work::so_far();
     let started = Instant::now();
     for _ in 0..count {
         thread::sleep(interval);
-        let sample_started = thread_cpu_time();
+        let sample_before = Work::so_far();
         monitor.take_sample();
-        let whole = thread_cpu_time() - sample_started;
+        let sampled = Work::so_far();
         let parts = &monitor.platform().newest;
-        for &(part, spent) in parts {
-            costs.add(part, spent);
+        for &(part, work) in parts {
+            costs.add(part, work);
         }
-        let platform_spent: Duration = parts.iter().map(|(_, spent)| *spent).sum();
-        costs.add("History and Monitor", whole.saturating_sub(platform_spent));
+        let platform_work: Work = parts.iter().map(|(_, work)| *work).sum();
+        costs.add(
+            "History and Monitor",
+            sampled - sample_before - platform_work,
+        );
         // The queries the start page, the Overview, and the mode indicator
         // make for each Sample.
-        costs.time("Overview queries", || {
-            monitor.summary();
-            monitor.diagnosis();
-            for tile in Tile::ALL {
-                monitor.tile(tile);
-            }
-            monitor.total_cpu(TimeRange::Live).unwrap();
-            top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);
-            monitor.data_mode();
-        });
+        monitor.summary();
+        monitor.diagnosis();
+        for tile in Tile::ALL {
+            monitor.tile(tile);
+        }
+        monitor.total_cpu(TimeRange::Live).unwrap();
+        top_processes(monitor.processes().unwrap(), Resource::Cpu, 5);
+        monitor.data_mode();
+        costs.add("Overview queries", Work::so_far() - sampled);
     }
     let elapsed = started.elapsed();
-    let thread_spent = thread_cpu_time() - thread_before;
-    let process_after = ProcessCpuTime::now();
-    let user_spent = process_after.user - process_before.user;
-    let system_spent = process_after.system - process_before.system;
-    let process_spent = user_spent + system_spent;
+    let all = Work::so_far() - before;
     assert_eq!(monitor.history_error(), None);
     drop(monitor);
     fs::remove_dir_all(&folder).unwrap();
 
-    println!("CPU time per Sample in µs, over {count} Samples:");
-    println!("{:<28}{:>8}{:>8}{:>8}", "part", "median", "mean", "max");
-    for (part, spents) in &mut costs.0 {
-        spents.sort();
-        let micros = |spent: Duration| spent.as_micros();
-        let mean = spents.iter().sum::<Duration>() / spents.len() as u32;
+    println!("Per Sample, over {count} Samples:");
+    println!(
+        "{:<22}{:>10}{:>10}{:>14}{:>14}{:>14}",
+        "part", "median µs", "mean µs", "median kcycle", "mean kcycle", "mean kinstr"
+    );
+    for (part, works) in &mut costs.0 {
+        let mean = works.iter().copied().sum::<Work>().each(count);
+        works.sort_by_key(|work| work.cycles);
+        let median_cycles = works[works.len() / 2].cycles;
+        works.sort_by_key(|work| work.cpu_time());
+        let median_time = works[works.len() / 2].cpu_time();
         println!(
-            "{part:<28}{:>8}{:>8}{:>8}",
-            micros(spents[spents.len() / 2]),
-            micros(mean),
-            micros(*spents.last().expect("one per Sample")),
+            "{part:<22}{:>10}{:>10}{:>14}{:>14}{:>14}",
+            median_time.as_micros(),
+            mean.cpu_time().as_micros(),
+            median_cycles / 1000,
+            mean.cycles / 1000,
+            mean.instructions / 1000,
         );
     }
+    let mean = all.each(count);
     // A debug build adds only user time: system time is the kernel's work,
     // the same in every build.
-    for (total, spent) in [
-        ("sampling thread, all", thread_spent),
-        ("other threads", process_spent.saturating_sub(thread_spent)),
-        ("whole process, user", user_spent),
-        ("whole process, system", system_spent),
-    ] {
-        println!("{total:<28}{:>16}", (spent / count as u32).as_micros());
-    }
     println!(
-        "Process: {process_spent:?} of CPU time in {elapsed:.1?}: {:.3}% CPU",
-        process_spent.as_secs_f64() / elapsed.as_secs_f64() * 100.0
+        "Whole process: {} kcycles, {} kinstructions, {} µs user and {} µs system, at {:.0} MHz",
+        mean.cycles / 1000,
+        mean.instructions / 1000,
+        mean.user.as_micros(),
+        mean.system.as_micros(),
+        all.cycles as f64 / all.cpu_time().as_secs_f64() / 1e6,
+    );
+    println!(
+        "Process: {:?} of CPU time in {elapsed:.1?}: {:.3}% CPU",
+        all.cpu_time(),
+        all.cpu_time().as_secs_f64() / elapsed.as_secs_f64() * 100.0
     );
 }
 
-/// The CPU time this process has used so far, every thread.
-struct ProcessCpuTime {
+/// What this process has done on the CPU, every thread together.
+#[derive(Clone, Copy, Default)]
+struct Work {
     user: Duration,
     system: Duration,
+    cycles: u64,
+    instructions: u64,
 }
 
-impl ProcessCpuTime {
-    fn now() -> Self {
-        // SAFETY: `rusage` is plain data, so all zeros is a valid value.
-        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
-        // SAFETY: `usage` is a valid `rusage` for getrusage to fill in.
-        let result = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-        assert_eq!(result, 0, "getrusage failed");
-        let duration = |time: libc::timeval| {
-            Duration::from_secs(time.tv_sec as u64) + Duration::from_micros(time.tv_usec as u64)
+impl Work {
+    /// What the process has done since it started.
+    fn so_far() -> Self {
+        // SAFETY: `rusage_info_v4` is plain data, so all zeros is a valid
+        // value.
+        let mut usage: libc::rusage_info_v4 = unsafe { mem::zeroed() };
+        // SAFETY: `usage` is a `rusage_info_v4`, as RUSAGE_INFO_V4 expects.
+        let result = unsafe {
+            libc::proc_pid_rusage(
+                libc::getpid(),
+                libc::RUSAGE_INFO_V4,
+                (&raw mut usage).cast(),
+            )
         };
+        assert_eq!(result, 0, "proc_pid_rusage failed");
+        // The times are Mach ticks, 125/3 ns each on Apple Silicon.
+        let time = |ticks: u64| Duration::from_nanos(ticks * 125 / 3);
         Self {
-            user: duration(usage.ru_utime),
-            system: duration(usage.ru_stime),
+            user: time(usage.ri_user_time),
+            system: time(usage.ri_system_time),
+            cycles: usage.ri_cycles,
+            instructions: usage.ri_instructions,
         }
+    }
+
+    fn cpu_time(self) -> Duration {
+        self.user + self.system
+    }
+
+    /// An equal share of it for each of `count` Samples.
+    fn each(self, count: usize) -> Self {
+        Self {
+            user: self.user / count as u32,
+            system: self.system / count as u32,
+            cycles: self.cycles / count as u64,
+            instructions: self.instructions / count as u64,
+        }
+    }
+}
+
+impl Sub for Work {
+    type Output = Self;
+
+    fn sub(self, earlier: Self) -> Self {
+        Self {
+            user: self.user.saturating_sub(earlier.user),
+            system: self.system.saturating_sub(earlier.system),
+            cycles: self.cycles.saturating_sub(earlier.cycles),
+            instructions: self.instructions.saturating_sub(earlier.instructions),
+        }
+    }
+}
+
+impl Sum for Work {
+    fn sum<I: Iterator<Item = Self>>(works: I) -> Self {
+        works.fold(Self::default(), |sum, work| Self {
+            user: sum.user + work.user,
+            system: sum.system + work.system,
+            cycles: sum.cycles + work.cycles,
+            instructions: sum.instructions + work.instructions,
+        })
     }
 }
