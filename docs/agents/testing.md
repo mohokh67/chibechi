@@ -23,7 +23,7 @@
 
 ## App tests
 
-- A test of the main window (`main_window.rs`) starts with `settings::init_unsaved`, `version_check::init_off` and `sampler::init_unsaved`, which save nothing and make no network request. The sampler then takes real Samples of this Mac: `advance_clock` by the update rate and `run_until_parked` give the next one. `simulate_window_visibility_change` stands in for a minimized or hidden window.
+- A test of the main window (`main_window.rs`) starts with `settings::init_unsaved`, `version_check::init_off` and `sampler::init_unsaved`, which save nothing and make no network request. The sampler then takes real Samples of this Mac: `advance_clock` by the update rate (5 s with the main window closed) and `run_until_parked` give the next one. Count them with an entity that calls `sampler::observe`. `simulate_window_visibility_change` stands in for a minimized or hidden window.
 
 ## Helper tests
 
