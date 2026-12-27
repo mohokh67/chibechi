@@ -33,8 +33,9 @@ Do these in the GitHub web interface as the repository owner (`docs/release.md`,
 
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory and Threads show "Unavailable". The tooltip says "Unavailable: needs the Helper". No value shows as 0.
 2. Your own Processes show all values.
-3. Start a Protected Process to test on: `sudo sleep 600 &`. Select its `sleep` row and click Suspend. ChiBeChi says "Suspend needs the Helper" and offers Install Helper. Click Not Now. `ps -o stat= -p <PID>` does not show `T`: nothing was sent.
-4. Select `launchd`. Every Process Action button is off, and its tooltip says that it is a Critical Process.
+3. Download and Upload of `launchd`, `mds` and `WindowServer` also show "Unavailable", with "needs the Helper" in the tooltip, and are links to the install step. Disk Read and Disk Write show it too, but are not links. In the Process Detail of `launchd`, under Network, Download and Upload are the same links.
+4. Start a Protected Process to test on: `sudo sleep 600 &`. Select its `sleep` row and click Suspend. ChiBeChi says "Suspend needs the Helper" and offers Install Helper. Click Not Now. `ps -o stat= -p <PID>` does not show `T`: nothing was sent.
+5. Select `launchd`. Every Process Action button is off, and its tooltip says that it is a Critical Process.
 
 ## 3. Install the Helper
 
@@ -48,6 +49,12 @@ Do these in the GitHub web interface as the repository owner (`docs/release.md`,
 
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory and Threads show values, not "Unavailable".
 2. Sort by CPU. Protected Processes rank among your own Processes.
+3. Network use, on the Processes page: within 2 seconds after you open the page, Download and Upload of `launchd`, `mds` and `mDNSResponder` show values, not "Unavailable". This is the first check that root sees other users' sockets through the network statistics kernel control (ADR 0005). If they stay "Unavailable" or every one stays at 0, do not release.
+4. In Terminal, run `sudo curl -o /dev/null --limit-rate 2M <address of a large file>`. The `curl` row of `root` shows a Download near 2 MB/s, and `sudo nettop -P -d -L 2 -p <PID>` agrees. The Network page ranks it in the top 5 by download. Its Process Detail, under Network, shows the same speed.
+5. Stop `curl` with Ctrl-C while the Network page shows. No Process shows a negative speed or a sudden very high one.
+6. Only while it shows: go to the Overview, then run `sudo fs_usage -w -f network chibechi-helper` for 10 seconds. It shows no `socket` or `connect` call. Go to the Processes page: it shows them about once a second.
+7. Standard user: log in as a standard (not admin) user and open ChiBeChi from `/Applications`. CPU and Memory of `launchd` show values. Download and Upload show "Unavailable" with "needs the Helper", never 0, as plain text with no link.
+8. Older Helper: with a ChiBeChi from before this version open and its Helper running, open the new build next to it (`open -n`). While the old Helper runs, the new app says Limited Mode, and Download and Upload of `launchd` show "Unavailable", never 0. Quit both and open the new one: it has full data.
 
 ## 4a. Process Actions with the Helper
 
@@ -81,7 +88,7 @@ While ChiBeChi runs with the Helper:
 1. In the ChiBeChi menu, click Uninstall Helper. ChiBeChi says "The Helper is removed".
 2. `pgrep -x chibechi-helper` prints nothing, and `sudo launchctl print system/io.github.mohokh67.chibechi.helper` says that it cannot find the service.
 3. System Settings no longer lists ChiBeChi under Allow in the Background.
-4. On the Processes page, `launchd`, `mds` and `WindowServer` show "Unavailable" again, with "needs the Helper" in the tooltip.
+4. On the Processes page, `launchd`, `mds` and `WindowServer` show "Unavailable" again, with "needs the Helper" in the tooltip, for Download and Upload too.
 5. Do step 3 (Install) again, to make sure that the Helper installs again after an uninstall. Then uninstall it.
 
 ## 8. After the release

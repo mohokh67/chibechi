@@ -117,13 +117,15 @@ impl ProcessColumn {
     }
 
     /// Whether the Helper reads this column for a Protected Process. It does
-    /// not read disk or network use, so those stay "needs the Helper" with it
-    /// in use too.
+    /// not read disk use, so that stays "needs the Helper" with it in use
+    /// too.
     pub fn read_by_helper(self) -> bool {
         matches!(
             self,
             ProcessColumn::Cpu
                 | ProcessColumn::Memory
+                | ProcessColumn::Download
+                | ProcessColumn::Upload
                 | ProcessColumn::Threads
                 | ProcessColumn::Path
         )

@@ -22,6 +22,7 @@ mod ports;
 mod process;
 mod process_detail;
 mod process_view;
+mod protected_traffic;
 mod sample;
 mod sensor;
 mod settings;
@@ -71,6 +72,7 @@ pub use process_detail::{
     DetailFields, Environment, OpenFile, OpenFileKind, ProcessDetail, ProcessMemory, Thread,
 };
 pub use process_view::{ProcessView, TableRow, process_table};
+pub use protected_traffic::{HelperTraffic, SocketTraffic};
 pub use sample::{
     Cpu, Process, Sample, Timestamp, Unavailable, Value, read_sample_file, write_sample_line,
 };

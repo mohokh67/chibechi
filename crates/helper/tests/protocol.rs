@@ -12,6 +12,7 @@ use chibechi_helper::protocol::{
     encode_request,
 };
 use chibechi_helper::sockets::Found;
+use chibechi_helper::traffic::{SocketTraffic, TrafficList};
 
 fn read_usage(pids: &[u32]) -> Request {
     Request::ReadUsage {
@@ -561,5 +562,130 @@ fn the_app_refuses_a_socket_list_longer_than_the_limit() {
         Err(ProtocolError::TooManySockets {
             count: MAX_SOCKETS + 1
         })
+    );
+}
+
+const READ_TRAFFIC: Request = Request::ReadTraffic {};
+
+/// A socket of sshd, as the Helper reads its byte counts.
+fn moved(id: u64) -> SocketTraffic {
+    SocketTraffic {
+        id,
+        pid: 400,
+        pid_version: 10_400,
+        received: 5_000,
+        sent: 700,
+        start_ticks: 1_000_000,
+    }
+}
+
+fn traffic(sockets: Vec<SocketTraffic>) -> TrafficList {
+    TrafficList {
+        read_at_ticks: 2_000_000,
+        sockets,
+    }
+}
+
+#[test]
+fn the_helper_reads_a_byte_count_request_that_names_nothing() {
+    assert_eq!(
+        decode_request(&encode_request(&READ_TRAFFIC)),
+        Ok(READ_TRAFFIC)
+    );
+    for bytes in [
+        message(r#"{"job":"read_traffic","extra":1}"#),
+        message(r#"{"job":"read_traffic","pid":1}"#),
+        message(r#"{"job":"read_traffic","uid":0}"#),
+    ] {
+        assert!(
+            malformed(decode_request(&bytes)),
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+    }
+}
+
+#[test]
+fn the_app_reads_the_byte_counts_the_helper_wrote() {
+    for reply in [
+        Reply::Traffic(Ok(traffic(vec![moved(1), moved(2)]))),
+        Reply::Traffic(Ok(traffic(Vec::new()))),
+        Reply::Traffic(Err(Unavailable::MacOsError(
+            "connect to the network statistics: busy".into(),
+        ))),
+        Reply::Refused(ProtocolError::NotYourSockets { uid: 501 }),
+    ] {
+        assert_eq!(
+            decode_reply(&encode_reply(&reply), &READ_TRAFFIC),
+            Ok(reply)
+        );
+    }
+}
+
+#[test]
+fn byte_counts_answer_only_a_byte_count_request() {
+    let traffic = Reply::Traffic(Ok(traffic(vec![moved(1)])));
+    let sockets = Reply::Sockets(Ok(SocketList::capped(vec![found(1)])));
+
+    assert_eq!(
+        decode_reply(&encode_reply(&traffic), &READ_SOCKETS),
+        Err(ProtocolError::WrongReply)
+    );
+    assert_eq!(
+        decode_reply(&encode_reply(&sockets), &READ_TRAFFIC),
+        Err(ProtocolError::WrongReply)
+    );
+}
+
+#[test]
+fn too_many_sockets_give_no_byte_counts_rather_than_a_part_of_them() {
+    let full = traffic(vec![moved(1); MAX_SOCKETS]);
+    assert_eq!(full.clone().whole(), Ok(full));
+
+    let too_many = traffic(vec![moved(1); MAX_SOCKETS + 1]);
+    assert!(matches!(
+        too_many.clone().whole(),
+        Err(Unavailable::MacOsError(_))
+    ));
+    // The app does not trust the Helper to keep to it.
+    assert_eq!(
+        decode_reply(&encode_reply(&Reply::Traffic(Ok(too_many))), &READ_TRAFFIC),
+        Err(ProtocolError::TooManySockets {
+            count: MAX_SOCKETS + 1
+        })
+    );
+}
+
+#[test]
+fn full_byte_counts_fit_in_one_reply() {
+    let widest = SocketTraffic {
+        id: u64::MAX,
+        pid: u32::MAX,
+        pid_version: u32::MAX,
+        received: u64::MAX,
+        sent: u64::MAX,
+        start_ticks: u64::MAX,
+    };
+    let reply = Reply::Traffic(Ok(TrafficList {
+        read_at_ticks: u64::MAX,
+        sockets: vec![widest; MAX_SOCKETS],
+    }));
+
+    let bytes = encode_reply(&reply);
+
+    assert!(bytes.len() < MAX_REPLY_BYTES, "{} bytes", bytes.len());
+    assert_eq!(decode_reply(&bytes, &READ_TRAFFIC), Ok(reply));
+}
+
+#[test]
+fn a_helper_from_before_byte_counts_gives_no_answer_the_app_could_read_as_0() {
+    // What a Helper of version 4 sends back for any newer request.
+    let refusal = format!(
+        r#"{{"version":4,"body":{{"refused":{{"wrong_version":{{"version":{VERSION}}}}}}}}}"#
+    );
+
+    assert_eq!(
+        decode_reply(refusal.as_bytes(), &READ_TRAFFIC),
+        Err(ProtocolError::WrongVersion { version: 4 })
     );
 }

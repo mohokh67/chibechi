@@ -1,0 +1,13 @@
+# Coding standards
+
+Rules that no linter or formatter checks. `AGENTS.md` has the layout and the macOS gotchas.
+
+- Use the terms of `GLOSSARY.md` in names, comments and texts.
+- A value that cannot be read is `Value::Unavailable(reason)`, never 0. A partial total counts as one that cannot be read, unless the text next to it says what is missing.
+- The core makes no macOS calls. A macOS call goes in `MacPlatform` or `chibechi-helper`. Put rules and arithmetic in the core, where `FakePlatform` tests them.
+- Match a Process by PID and PID version, never by PID alone (ADR 0004).
+- Take the difference of growing counters for each source (socket, disk, client), with `saturating_sub`, and add up afterwards.
+- Read data that costs CPU time only while a page shows it, behind a `Monitor::watch_...` switch.
+- The Helper trusts nothing the app checked. A new request takes the least input possible, refuses unknown fields, checks the caller on the Helper's side, has a size limit that a test checks, and keeps nothing between requests.
+- Say in a `// SAFETY:` comment why each `unsafe` block is sound.
+- A test uses the public API and has a name that says the rule it checks. It touches only Processes, sockets and files it made itself, and never reaches the internet.

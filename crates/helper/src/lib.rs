@@ -10,13 +10,14 @@
 //! - the app's side, [`Client`];
 //! - the macOS reads both make ([`libproc`] for usage and signals,
 //!   [`detail`] for Process Detail, [`sockets`] for the socket list): the
-//!   app for the user's own Processes, the Helper for Protected Processes.
+//!   app for the user's own Processes, the Helper for Protected Processes;
+//! - the read only the Helper makes ([`traffic`], network byte counts).
 //!
 //! Each end checks the other's code signature on every message
 //! ([`PeerRequirement`]), built from the identity in [`config`]. The Helper
 //! also gives another user's Process Detail only to an admin (ADR 0008),
-//! the socket list of every user only to an admin (ADR 0006), and runs a
-//! Process Action only for an admin (ADR 0007).
+//! the socket list of every user (ADR 0006) and its byte counts (ADR 0005)
+//! only to an admin, and runs a Process Action only for an admin (ADR 0007).
 
 pub mod config;
 pub mod detail;
@@ -24,6 +25,7 @@ pub mod libproc;
 pub mod protocol;
 pub mod server;
 pub mod sockets;
+pub mod traffic;
 
 mod admin;
 mod client;

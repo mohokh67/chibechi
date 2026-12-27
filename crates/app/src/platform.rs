@@ -14,6 +14,7 @@ mod launchd;
 mod memory;
 mod network;
 mod processes;
+mod protected_traffic;
 mod sensors;
 mod smc;
 mod sockets;
@@ -23,8 +24,8 @@ use std::net::IpAddr;
 use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
-    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, Platform,
-    ProcessAction, Sample, Timestamp, Value,
+    ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
+    Platform, ProcessAction, Sample, Timestamp, Value,
 };
 use chibechi_helper::Client;
 use mach2::mach_init::mach_host_self;
@@ -41,6 +42,7 @@ use self::launchd::DefinitionReads;
 use self::memory::MemoryReader;
 use self::network::NetworkReader;
 use self::processes::ProcessReader;
+use self::protected_traffic::ProtectedTrafficReader;
 use self::sensors::SensorReader;
 use self::sockets::SocketReader;
 
@@ -55,6 +57,7 @@ pub struct MacPlatform {
     memory: MemoryReader,
     network: NetworkReader,
     sockets: SocketReader,
+    protected_traffic: ProtectedTrafficReader,
     detail: DetailReader,
     launchd_definitions: DefinitionReads,
     host_names: HostNames,
@@ -76,6 +79,7 @@ impl MacPlatform {
             memory: MemoryReader::new(),
             network: NetworkReader::new(),
             sockets: SocketReader::new(),
+            protected_traffic: ProtectedTrafficReader::new(),
             detail: DetailReader::new(),
             launchd_definitions: DefinitionReads::default(),
             host_names: HostNames::new(),
@@ -196,6 +200,10 @@ impl Platform for MacPlatform {
 
     fn helper_sockets(&mut self) -> Value<HelperSockets> {
         self.sockets.read_through_helper()
+    }
+
+    fn helper_traffic(&mut self) -> Value<HelperTraffic> {
+        self.protected_traffic.read()
     }
 
     fn read_launchd_definitions(&mut self) {
