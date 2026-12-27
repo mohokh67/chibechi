@@ -1,7 +1,7 @@
 //! The messages between the app and the Helper, and the checks each side
 //! makes on what it receives.
 //!
-//! A message is JSON, `{"version": 4, "body": ...}`, carried as one XPC data
+//! A message is JSON, `{"version": 5, "body": ...}`, carried as one XPC data
 //! value. Each side reads only messages of [`VERSION`] and up to a size limit,
 //! and refuses any field it does not know.
 
@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::detail::Detail;
 use crate::libproc::Usage;
 use crate::sockets::Found;
+use crate::traffic::TrafficList;
 
 /// The key of the request data in an XPC message.
 pub(crate) const REQUEST_KEY: &CStr = c"request";
@@ -27,7 +28,7 @@ pub(crate) const REPLY_KEY: &CStr = c"reply";
 ///
 /// The core's `ProcessAction`, `ActionError` and `Protocol` are part of the
 /// messages, so a change to any of them changes them too.
-pub const VERSION: u32 = 4;
+pub const VERSION: u32 = 5;
 
 /// The highest PID macOS gives a Process (`PID_MAX` in the kernel).
 pub const MAX_PID: u32 = 99_999;
@@ -43,17 +44,18 @@ pub const MAX_REQUEST_BYTES: usize = 256 * 1024;
 /// [`MAX_PIDS`] Processes. The Helper refuses to send a larger one.
 pub const MAX_REPLY_BYTES: usize = 8 * 1024 * 1024;
 
-/// The most sockets one [`SocketList`] holds. A socket takes at most about
-/// 350 bytes of JSON, so a full list stays under [`MAX_REPLY_BYTES`]. A Mac
-/// has a few hundred to a few thousand sockets open.
+/// The most sockets one [`SocketList`] or [`TrafficList`] holds. A socket
+/// takes at most about 350 bytes of JSON, so a full list stays under
+/// [`MAX_REPLY_BYTES`]. A Mac has a few hundred to a few thousand sockets
+/// open.
 pub const MAX_SOCKETS: usize = 16_384;
 
 /// What the app asks the Helper to do.
 ///
 /// The Helper has exactly two jobs (ADR 0002): reading Protected Process data
-/// ([`Request::ReadUsage`], [`Request::ReadDetail`] and
-/// [`Request::ReadSockets`]) and Process Actions on Protected Processes
-/// ([`Request::RunAction`]). It does nothing else.
+/// ([`Request::ReadUsage`], [`Request::ReadDetail`],
+/// [`Request::ReadSockets`] and [`Request::ReadTraffic`]) and Process Actions
+/// on Protected Processes ([`Request::RunAction`]). It does nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "job", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
@@ -74,6 +76,11 @@ pub enum Request {
     /// and Connections of Protected Processes. The Helper answers only an
     /// admin (ADR 0006). It names no field, and no field is allowed.
     ReadSockets {},
+    /// Read how many bytes each socket of every user moved over the network,
+    /// for the download and upload speed of Protected Processes. The Helper
+    /// answers only an admin (ADR 0005). It names no field, and no field is
+    /// allowed.
+    ReadTraffic {},
 }
 
 /// The Helper's answer to one [`Request`].
@@ -93,6 +100,8 @@ pub enum Reply {
     /// The socket list of a [`Request::ReadSockets`], or why macOS did not
     /// give it even to root.
     Sockets(Result<SocketList, Unavailable>),
+    /// The byte counts of a [`Request::ReadTraffic`], or why there are none.
+    Traffic(Result<TrafficList, Unavailable>),
     /// The Helper did not run the request, because it broke a rule.
     Refused(ProtocolError),
 }
@@ -174,12 +183,12 @@ pub enum ProtocolError {
     NotYourProcess {
         pid: u32,
     },
-    /// A user who is not an admin of this Mac asked for the socket list of
-    /// every user.
+    /// A user who is not an admin of this Mac asked for the socket list, or
+    /// the byte counts, of every user.
     NotYourSockets {
         uid: u32,
     },
-    /// A socket list longer than [`MAX_SOCKETS`].
+    /// A list of sockets longer than [`MAX_SOCKETS`].
     TooManySockets {
         count: usize,
     },
@@ -264,7 +273,7 @@ pub fn decode_request(bytes: &[u8]) -> Result<Request, ProtocolError> {
         Request::ReadUsage { pids } => check_pids(pids)?,
         Request::RunAction { pid, .. } => check_action_target(*pid)?,
         Request::ReadDetail { pid, .. } => check_pids(&[*pid])?,
-        Request::ReadSockets {} => {}
+        Request::ReadSockets {} | Request::ReadTraffic {} => {}
     }
     Ok(request)
 }
@@ -292,18 +301,22 @@ pub fn decode_reply(bytes: &[u8], request: &Request) -> Result<Reply, ProtocolEr
             }
         }
         (Request::ReadSockets {}, Reply::Sockets(list)) => {
-            if let Ok(list) = list
-                && list.sockets.len() > MAX_SOCKETS
-            {
-                return Err(ProtocolError::TooManySockets {
-                    count: list.sockets.len(),
-                });
-            }
+            check_socket_count(list.as_ref().map_or(0, |list| list.sockets.len()))?;
+        }
+        (Request::ReadTraffic {}, Reply::Traffic(list)) => {
+            check_socket_count(list.as_ref().map_or(0, |list| list.sockets.len()))?;
         }
         // A reply of another kind answers another request.
         _ => return Err(ProtocolError::WrongReply),
     }
     Ok(reply)
+}
+
+fn check_socket_count(count: usize) -> Result<(), ProtocolError> {
+    if count > MAX_SOCKETS {
+        return Err(ProtocolError::TooManySockets { count });
+    }
+    Ok(())
 }
 
 fn check_action_target(pid: u32) -> Result<(), ProtocolError> {

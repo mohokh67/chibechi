@@ -1447,7 +1447,11 @@ fn macos_hides_the_environment_of_its_own_programs_while_sip_is_on() {
         fields.command_line,
         Value::Available(vec!["/bin/sleep".into(), "60".into()])
     );
-    let hidden = Value::Unavailable(Unavailable::NeedsHelper);
+    // The Helper gets no more, so nothing says it is needed.
+    assert!(!fields.needs_helper());
+    let hidden = Value::Unavailable(Unavailable::MacOsError(
+        "KERN_PROCARGS2 gave no environment".into(),
+    ));
     if sip_fully_on() {
         // `KERN_PROCARGS2` ends right after the arguments of Apple's own
         // programs.

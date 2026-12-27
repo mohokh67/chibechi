@@ -70,7 +70,9 @@ impl DataMode {
     }
 }
 
-/// Whether macOS hid a value of `process` that the Helper reads.
+/// Whether macOS hid a value of `process` that the Helper gives every user.
+/// Network use is not one: the Helper gives it only to an admin, so without
+/// it ChiBeChi can still have the Helper in use.
 fn needs_helper(process: &Process) -> bool {
     fn hidden<T>(value: &Value<T>) -> bool {
         matches!(value, Value::Unavailable(Unavailable::NeedsHelper))

@@ -15,17 +15,18 @@ mod memory;
 mod network;
 mod process_list;
 mod processes;
+mod protected_traffic;
 mod sensors;
 mod smc;
 mod sockets;
 mod thermal;
 
 use std::net::IpAddr;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
-    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, Platform, Process,
-    ProcessAction, Sample, Timestamp, Value,
+    ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
+    Platform, Process, ProcessAction, Sample, Timestamp, Value,
 };
 use chibechi_helper::Client;
 use mach2::mach_init::mach_host_self;
@@ -42,6 +43,7 @@ use self::launchd::DefinitionReads;
 use self::memory::MemoryReader;
 use self::network::NetworkReader;
 use self::processes::ProcessReader;
+use self::protected_traffic::ProtectedTrafficReader;
 use self::sensors::SensorReader;
 use self::sockets::SocketReader;
 
@@ -56,6 +58,7 @@ pub struct MacPlatform {
     memory: MemoryReader,
     network: NetworkReader,
     sockets: SocketReader,
+    protected_traffic: ProtectedTrafficReader,
     detail: DetailReader,
     launchd_definitions: DefinitionReads,
     host_names: HostNames,
@@ -77,6 +80,7 @@ impl MacPlatform {
             memory: MemoryReader::new(),
             network: NetworkReader::new(),
             sockets: SocketReader::new(),
+            protected_traffic: ProtectedTrafficReader::new(),
             detail: DetailReader::new(),
             launchd_definitions: DefinitionReads::default(),
             host_names: HostNames::new(),
@@ -143,6 +147,17 @@ fn part<T>(name: &'static str, heard: &mut Heard<'_>, read: impl FnOnce() -> T) 
     value
 }
 
+/// The CPU time this thread has used so far, user and system together.
+pub fn thread_cpu_time() -> Duration {
+    let mut time = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `time` is a valid `timespec` to fill in.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
 impl Platform for MacPlatform {
     fn sample(&mut self) -> Sample {
         self.read(None)
@@ -186,6 +201,10 @@ impl Platform for MacPlatform {
 
     fn helper_sockets(&mut self) -> Value<HelperSockets> {
         self.sockets.read_through_helper()
+    }
+
+    fn helper_traffic(&mut self) -> Value<HelperTraffic> {
+        self.protected_traffic.read()
     }
 
     fn read_launchd_definitions(&mut self) {

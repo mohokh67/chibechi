@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 
 use crate::{
-    ActionError, ActionTarget, DetailFields, HelperSockets, LaunchdDefinitions, Process,
-    ProcessAction, Sample, Unavailable, Value,
+    ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
+    Process, ProcessAction, Sample, Unavailable, Value,
 };
 
 /// The only way the core reaches macOS. It takes Samples (and reads the
@@ -89,6 +89,15 @@ pub trait Platform {
         Value::Unavailable(Unavailable::NeedsHelper)
     }
 
+    /// How many bytes each socket of every user moved over the network, as
+    /// the Helper read it as root just now. In Limited Mode, with a Helper
+    /// too old to give it, or when the Helper refuses, it is
+    /// [`Unavailable::NeedsHelper`]. The Monitor asks right after a Sample,
+    /// and only while the UI shows the network use of Protected Processes.
+    fn helper_traffic(&mut self) -> Value<HelperTraffic> {
+        Value::Unavailable(Unavailable::NeedsHelper)
+    }
+
     /// Starts to read launchd's service definitions offline. Reading every
     /// definition takes time, so the Monitor asks only when launchd holds a
     /// Listening Port it did not hold before, never on every Sample. A
@@ -156,6 +165,10 @@ pub struct FakePlatform {
     /// What the Helper gives for its socket list after each Sample.
     helper_sockets: Value<HelperSockets>,
     helper_socket_reads: usize,
+    /// What the Helper gives for its byte counts, one answer per read. Past
+    /// the last one, no Helper answers.
+    helper_traffic: std::vec::IntoIter<Value<HelperTraffic>>,
+    helper_traffic_reads: usize,
 }
 
 impl FakePlatform {
@@ -181,6 +194,8 @@ impl FakePlatform {
             host_name_lookups: Vec::new(),
             helper_sockets: Value::Unavailable(Unavailable::NeedsHelper),
             helper_socket_reads: 0,
+            helper_traffic: Vec::new().into_iter(),
+            helper_traffic_reads: 0,
         }
     }
 
@@ -211,6 +226,22 @@ impl FakePlatform {
     /// one would be a request to the Helper on the real Platform.
     pub fn helper_socket_reads(&self) -> usize {
         self.helper_socket_reads
+    }
+
+    /// This Platform with `answers` as what the Helper gives for its byte
+    /// counts, one for each time the Monitor asks. Without them, the
+    /// Platform is in Limited Mode ([`Unavailable::NeedsHelper`]).
+    pub fn with_helper_traffic(self, answers: Vec<Value<HelperTraffic>>) -> Self {
+        Self {
+            helper_traffic: answers.into_iter(),
+            ..self
+        }
+    }
+
+    /// How many times the Monitor asked for the Helper's byte counts: each
+    /// one would be a request to the Helper on the real Platform.
+    pub fn helper_traffic_reads(&self) -> usize {
+        self.helper_traffic_reads
     }
 
     /// This Platform with `definitions` as what a read of launchd's service
@@ -381,6 +412,14 @@ impl Platform for FakePlatform {
     fn helper_sockets(&mut self) -> Value<HelperSockets> {
         self.helper_socket_reads += 1;
         self.helper_sockets.clone()
+    }
+
+    /// Records the read, and gives the next answer it was given.
+    fn helper_traffic(&mut self) -> Value<HelperTraffic> {
+        self.helper_traffic_reads += 1;
+        self.helper_traffic
+            .next()
+            .unwrap_or(Value::Unavailable(Unavailable::NeedsHelper))
     }
 
     /// Records the read, which ends at once unless reads are slow.

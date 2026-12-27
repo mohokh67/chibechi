@@ -14,8 +14,9 @@ use crate::protocol::{
     SocketList,
 };
 use crate::requirement::PeerRequirement;
+use crate::traffic::TrafficList;
 use crate::xpc::{self, Connection, ConnectionRef, ErrorKind, Event};
-use crate::{detail, libproc, sockets};
+use crate::{detail, libproc, sockets, traffic};
 
 /// Runs the Helper: answers the ChiBeChi app on the Helper's XPC service.
 /// Exits when the last caller leaves, so the Helper runs only while ChiBeChi
@@ -92,9 +93,9 @@ fn accept(
 /// The reply to the request `bytes`, which a caller that met the code-signing
 /// requirement sent, running as the user `caller_uid`. The request is still
 /// checked ([`protocol::decode_request`]): data reads only on valid PIDs, the
-/// socket list only for an admin, and one of the five Process Actions, never
-/// on a Critical Process, and only for an admin. A reply larger than the app
-/// reads is refused instead.
+/// socket list and byte counts only for an admin, and one of the five Process
+/// Actions, never on a Critical Process, and only for an admin. A reply larger
+/// than the app reads is refused instead.
 pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
     let reply = match protocol::decode_request(bytes) {
         Ok(Request::ReadUsage { pids }) => Reply::Usage(
@@ -106,6 +107,7 @@ pub fn answer(bytes: &[u8], caller_uid: u32) -> Vec<u8> {
                 .collect(),
         ),
         Ok(Request::ReadSockets {}) => read_sockets(caller_uid),
+        Ok(Request::ReadTraffic {}) => read_traffic(caller_uid),
         Ok(Request::RunAction {
             pid,
             pid_version,
@@ -161,11 +163,21 @@ fn read_sockets(caller: libc::uid_t) -> Reply {
     Reply::Sockets(sockets::read_sockets().map(SocketList::capped))
 }
 
+/// The byte counts of every user's sockets, read with the Helper's root
+/// rights, for a caller running as the user `caller` who may read them.
+fn read_traffic(caller: libc::uid_t) -> Reply {
+    if !may_read_sockets(caller) {
+        return Reply::Refused(ProtocolError::NotYourSockets { uid: caller });
+    }
+    Reply::Traffic(traffic::read_traffic().and_then(TrafficList::whole))
+}
+
 /// Whether the Helper gives a caller running as the user `caller` the
-/// socket list of every user: only root and admins, who could read it with
-/// `sudo` anyway. It shows where each user's Processes connect, and any
-/// user of this Mac can run ChiBeChi. The user's own sockets need no
-/// Helper: the app reads them itself.
+/// socket list, or the byte counts, of every user: only root and admins, who
+/// could read them with `sudo` anyway. They show where each user's Processes
+/// connect and how much they move, and any user of this Mac can run
+/// ChiBeChi. The user's own sockets need no Helper: the app reads them
+/// itself.
 pub fn may_read_sockets(caller: libc::uid_t) -> bool {
     admin::is_admin(caller)
 }

@@ -9,6 +9,7 @@ use crate::action::{ActionReport, ActionRequest, ActionResult, ActionTarget, tar
 use crate::diagnosis::Recent;
 use crate::network::NetworkTotals;
 use crate::ports::{add_helper_sockets, launchd_listening_sockets, remote_addresses};
+use crate::protected_traffic::ProtectedTraffic;
 use crate::wifi::WiFiState;
 use crate::{
     ActionError, DataMode, HelperSockets, History, HistoryError, LaunchdDefinitions, Platform,
@@ -139,6 +140,8 @@ pub struct Monitor<P> {
     protected_ports_hidden: Option<Unavailable>,
     /// Whether the Helper cut its list of the newest Sample short.
     ports_cut_short: bool,
+    /// The network use of Protected Processes, from the Helper.
+    protected_traffic: ProtectedTraffic,
     /// launchd's service definitions, as the newest read that ended found
     /// them.
     launchd_definitions: LaunchdDefinitions,
@@ -176,6 +179,7 @@ impl<P: Platform> Monitor<P> {
             watching_protected_ports: false,
             protected_ports_hidden: Some(Unavailable::NeedsEarlierSample),
             ports_cut_short: false,
+            protected_traffic: ProtectedTraffic::default(),
             launchd_definitions: LaunchdDefinitions::default(),
             reading_launchd_definitions: false,
             launchd_sockets: HashSet::new(),
@@ -200,6 +204,9 @@ impl<P: Platform> Monitor<P> {
     /// minute before, so the Diagnosis runs about once a minute here.
     pub fn take_sample(&mut self) {
         let mut newest = self.platform.sample();
+        // First, so History and every query see the same values.
+        self.protected_traffic
+            .fill(&mut newest.processes, &mut self.platform);
         // Taken out while it records, so it can ask this Monitor, which
         // still holds the previous Sample, for the Diagnosis.
         if let Some(mut history) = self.history.take() {
@@ -329,6 +336,16 @@ impl<P: Platform> Monitor<P> {
     /// ranks or averages them leaves those Samples out.
     pub fn watch_process_traffic(&mut self, watch: bool) {
         self.platform.watch_process_traffic(watch);
+    }
+
+    /// Whether Samples that read each Process's download and upload speed
+    /// ([`Monitor::watch_process_traffic`]) also ask the Helper for those of
+    /// Protected Processes, which macOS hides from ChiBeChi. The UI turns it
+    /// on only while it shows them, because each Sample then costs a request
+    /// to the Helper. Without the Helper they stay
+    /// [`Unavailable::NeedsHelper`].
+    pub fn watch_protected_traffic(&mut self, watch: bool) {
+        self.protected_traffic.watch(watch);
     }
 
     /// The History this Monitor records to, if any.
