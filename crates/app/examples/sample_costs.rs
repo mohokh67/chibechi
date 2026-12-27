@@ -7,12 +7,16 @@
 //! CPU time on a quiet Mac, whose cores run at a low clock speed, as on a
 //! busy one.
 //!
-//! Usage: `cargo run -p chibechi --example sample_costs -- [count] [traffic]`
+//! Usage: `cargo run -p chibechi --example sample_costs -- [count]
+//! [traffic|processes|closed]`
 //!
 //! Takes `count` Samples (default 30), one per second, after a first one
 //! that is not counted. With `--release` it measures the build that ships,
 //! which CI runs the CPU budget test in. With `traffic` it also reads each
-//! Process's network use, as the Network and Processes pages do.
+//! Process's network use, as the Network and Processes pages do. With
+//! `processes` it makes every read of the Processes page, and with `closed`
+//! it makes them for the first Sample only, as after the main window closes on
+//! that page.
 
 use std::fs;
 use std::iter::Sum;
@@ -24,11 +28,12 @@ use std::time::{Duration, Instant};
 
 use chibechi::platform::{MacPlatform, MacReader};
 use chibechi_core::{
-    ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, Platform, Process,
-    ProcessAction, Resource, Sample, SampleReader, Tile, TimeRange, UpdateRate, top_processes,
+    ActionError, ActionTarget, DetailFields, HISTORY_SIZE_CAP, History, Monitor, OnShow, Platform,
+    Process, ProcessAction, Resource, Sample, SampleReader, Tile, TimeRange, UpdateRate, Watches,
+    top_processes,
 };
 
-const USAGE: &str = "usage: sample_costs [count] [traffic]";
+const USAGE: &str = "usage: sample_costs [count] [traffic|processes|closed]";
 
 /// What each part of a Sample cost.
 type Parts = Vec<(&'static str, Work)>;
@@ -131,9 +136,18 @@ fn main() {
     let count: usize = std::env::args()
         .nth(1)
         .map_or(30, |count| count.parse().expect(USAGE));
-    let traffic = match std::env::args().nth(2).as_deref() {
-        None => false,
-        Some("traffic") => true,
+    let nothing = OnShow::Nothing.watches();
+    let processes = OnShow::Processes.watches();
+    let traffic = Watches {
+        process_traffic: true,
+        ..nothing
+    };
+    // What the first Sample reads, and what the counted ones do.
+    let (first, counted) = match std::env::args().nth(2).as_deref() {
+        None => (nothing, nothing),
+        Some("traffic") => (traffic, traffic),
+        Some("processes") => (processes, processes),
+        Some("closed") => (processes, nothing),
         Some(_) => panic!("{USAGE}"),
     };
     let interval = UpdateRate::OneSecond.interval();
@@ -147,11 +161,12 @@ fn main() {
         parts,
     };
     let mut monitor = Monitor::with_history(platform, history);
-    monitor.watch_process_traffic(traffic);
+    monitor.watch(first);
     // The first Sample looks up every Process's program, so it costs more
     // than the rest and is not counted.
     monitor.take_sample();
     new_parts.recv().unwrap();
+    monitor.watch(counted);
 
     let mut costs = Costs::default();
     let before = Work::so_far();

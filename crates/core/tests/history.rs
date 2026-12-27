@@ -159,7 +159,8 @@ fn history(monitor: &Monitor<FakePlatform>) -> impl Deref<Target = History> {
 
 /// What ChiBeChi does with its History when it quits.
 fn quit(monitor: Monitor<FakePlatform>) {
-    history(&monitor).save_minute_in_progress().unwrap();
+    let mut history = monitor.history().unwrap();
+    history.save_minute_in_progress().unwrap();
 }
 
 /// Total CPU over all the time the tests use.

@@ -30,6 +30,7 @@ mod settings;
 mod system_settings;
 mod thermal;
 mod version_check;
+mod watches;
 mod wifi;
 
 pub use action::{
@@ -86,6 +87,7 @@ pub use version_check::{
     LATEST_RELEASE_URL, Release, ReleaseResponse, VERSION_CHECK_INTERVAL, VersionCheck,
     VersionCheckError, read_version_check_file, write_version_check_file,
 };
+pub use watches::{OnShow, Watches};
 pub use wifi::{
     Band, Channel, Field, LocationPermission, NameMissing, NetworkName, WIFI_CHANNEL,
     WIFI_IP_ADDRESSES, WIFI_NETWORK_NAME, WiFi, WiFiMetric,

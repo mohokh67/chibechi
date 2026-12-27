@@ -10,9 +10,8 @@
 //! Usage: `cargo run -p chibechi --release --example monitor_wait --
 //! <overview|processes|sensors|ports> [count]`
 //!
-//! Takes `count` Samples (default 240), with the `Monitor::watch_...`
-//! switches as `MainWindow::open_page` sets them for that page, after a first
-//! one that is not counted.
+//! Takes `count` Samples (default 240), with the reads of
+//! that page (`OnShow::watches`), after a first one that is not counted.
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{HISTORY_SIZE_CAP, History, Monitor, SharedMonitor, UpdateRate};
+use chibechi_core::{HISTORY_SIZE_CAP, History, Monitor, OnShow, SharedMonitor, UpdateRate};
 
 const USAGE: &str = "usage: monitor_wait <overview|processes|sensors|ports> [count]";
 
@@ -46,7 +45,7 @@ fn main() {
     fs::create_dir_all(&folder).unwrap();
     let history = History::open(&folder.join("history.sqlite"), HISTORY_SIZE_CAP).unwrap();
     let mut monitor = Monitor::with_history(MacPlatform::new(), history);
-    show(&page, &mut monitor);
+    monitor.watch(on_show(&page).watches());
     // The first Sample looks up every Process's program, so it costs more
     // than the rest and is not counted.
     monitor.take_sample();
@@ -109,18 +108,15 @@ fn main() {
     );
 }
 
-/// Sets the watch switches as `MainWindow::open_page` does for `page`. Those
-/// it leaves out are off on each of these pages.
-fn show(page: &str, monitor: &mut Monitor<MacPlatform>) {
-    let pages = ["overview", "processes", "sensors", "ports"];
-    assert!(pages.contains(&page), "{USAGE}");
-    let (processes, ports) = (page == "processes", page == "ports");
-    monitor.watch_sensors(page == "sensors");
-    monitor.watch_processes(page != "overview");
-    monitor.watch_ports(ports);
-    monitor.watch_protected_ports(ports);
-    monitor.watch_process_traffic(processes);
-    monitor.watch_protected_traffic(processes);
+/// What the main window has on show on `page`.
+fn on_show(page: &str) -> OnShow {
+    match page {
+        "overview" => OnShow::Overview,
+        "processes" => OnShow::Processes,
+        "sensors" => OnShow::Sensors,
+        "ports" => OnShow::Ports,
+        _ => panic!("{USAGE}"),
+    }
 }
 
 /// Prints the median, the 99th percentile and the longest of `times`.

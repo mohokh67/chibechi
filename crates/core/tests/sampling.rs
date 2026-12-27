@@ -10,9 +10,9 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use chibechi_core::{
     ActionCheck, ActionResult, ActionTarget, Cpu, FakePlatform, HISTORY_SIZE_CAP, History,
-    LocationPermission, Monitor, Network, Process, ProcessAction, ProgramVolume, Protocol, Sample,
-    SharedMonitor, Socket, SocketId, TcpState, TimeRange, Timestamp, Unavailable, Value, WiFi,
-    check_action,
+    LocationPermission, Monitor, Network, OnShow, Process, ProcessAction, ProgramVolume, Protocol,
+    Sample, SharedMonitor, Socket, SocketId, TcpState, TimeRange, Timestamp, Unavailable, Value,
+    Watches, WiFi, check_action,
 };
 
 type Shared = SharedMonitor<FakePlatform>;
@@ -156,6 +156,11 @@ fn a_query_during_a_read_sees_the_whole_sample_before() {
 
 #[test]
 fn a_page_closed_during_a_read_stays_forgotten() {
+    let page = Watches {
+        wifi: true,
+        ports: true,
+        ..Watches::default()
+    };
     // The second time the user comes back at once.
     for comes_back in [false, true] {
         let platform = FakePlatform::new(vec![sample(1), sample(2), sample(3)]);
@@ -163,16 +168,13 @@ fn a_page_closed_during_a_read_stays_forgotten() {
             if started == 2 {
                 let mut monitor = monitor.lock();
                 assert!(monitor.ports().is_ok() && monitor.wifi().is_ok());
-                monitor.watch_ports(false);
-                monitor.watch_wifi(false);
+                monitor.watch(OnShow::Nothing.watches());
                 if comes_back {
-                    monitor.watch_ports(true);
-                    monitor.watch_wifi(true);
+                    monitor.watch(page);
                 }
             }
         });
-        monitor.lock().watch_ports(true);
-        monitor.lock().watch_wifi(true);
+        monitor.lock().watch(page);
         monitor.take_sample();
         monitor.take_sample();
         let forgotten = Unavailable::NeedsEarlierSample;
@@ -181,9 +183,7 @@ fn a_page_closed_during_a_read_stays_forgotten() {
 
         monitor.take_sample();
         assert_eq!(monitor.lock().wifi().is_ok(), comes_back);
-        if comes_back {
-            assert!(monitor.lock().ports().is_ok());
-        }
+        assert_eq!(monitor.lock().ports().is_ok(), comes_back);
     }
 }
 

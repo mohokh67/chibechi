@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use chibechi::platform::MacPlatform;
-use chibechi_core::{HISTORY_SIZE_CAP, History, HistoryError, Monitor, UpdateRate};
+use chibechi_core::{HISTORY_SIZE_CAP, History, HistoryError, Monitor, OnShow, UpdateRate};
 use gpui::{App, AppContext, Context, Entity, Global, Subscription, Task};
 
 use crate::recorder::Recorder;
@@ -25,6 +25,8 @@ struct Sampler {
     /// Record mode's Sample file, shared with the sampling thread.
     recorder: Arc<Mutex<Recorder>>,
     update_rate: UpdateRate,
+    /// What the main window has on show, which decides what Samples read.
+    on_show: OnShow,
     /// Whether the Monitor looks up host names, as the Settings say.
     looks_up_host_names: bool,
     _sampling: Task<()>,
@@ -38,13 +40,45 @@ impl Global for CurrentSampler {}
 
 /// Opens History and starts sampling.
 pub fn init(cx: &mut App) {
-    let sampler = cx.new(Sampler::new);
+    start(open_monitor(), cx);
+}
+
+/// Starts sampling with a Monitor that saves nothing, for a test of what uses
+/// the sampler.
+#[cfg(test)]
+pub fn init_unsaved(cx: &mut App) {
+    start(Monitor::new(MacPlatform::new()), cx);
+}
+
+fn start(monitor: Monitor<MacPlatform>, cx: &mut App) {
+    let sampler = cx.new(|cx| Sampler::new(monitor, cx));
     cx.set_global(CurrentSampler(sampler));
 }
 
 /// The Monitor, with the Samples taken so far.
 pub fn monitor(cx: &App) -> SharedMonitor {
     cx.global::<CurrentSampler>().0.read(cx).monitor.clone()
+}
+
+/// Has the next Samples read what `on_show` needs and no more. The main window
+/// calls it each time what it has on show changes, and nothing else sets the
+/// Monitor's watch switches.
+pub fn set_on_show(on_show: OnShow, cx: &mut App) {
+    let sampler = cx.global::<CurrentSampler>().0.clone();
+    sampler.update(cx, |sampler, _| {
+        // While a Sample is read, the Monitor keeps the change until it is
+        // done, so this never waits for one.
+        if on_show != sampler.on_show {
+            sampler.on_show = on_show;
+            sampler.monitor.lock().watch(on_show.watches());
+        }
+    });
+}
+
+/// What Samples read for now, for a test of what sets it.
+#[cfg(test)]
+pub fn on_show(cx: &App) -> OnShow {
+    cx.global::<CurrentSampler>().0.read(cx).on_show
 }
 
 /// Calls `on_sample` after each new Sample.
@@ -57,8 +91,8 @@ pub fn observe<V: 'static>(
 }
 
 impl Sampler {
-    fn new(cx: &mut Context<Self>) -> Self {
-        let monitor = SharedMonitor::new(open_monitor());
+    fn new(monitor: Monitor<MacPlatform>, cx: &mut Context<Self>) -> Self {
+        let monitor = SharedMonitor::new(monitor);
         let settings = settings::get(cx);
         let update_rate = settings.update_rate;
         let looks_up_host_names = settings.look_up_host_names;
@@ -76,6 +110,7 @@ impl Sampler {
             monitor,
             recorder,
             update_rate,
+            on_show: OnShow::default(),
             looks_up_host_names,
             _settings_changed: settings::observe(cx, Self::settings_changed),
             _quitting: cx.on_app_quit(|this, _| {

@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use crate::{
     ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
-    Process, ProcessAction, Sample, Unavailable, Value,
+    Process, ProcessAction, Sample, Unavailable, Value, Watches,
 };
 
 /// The only way the core reaches macOS. It gives the reader that takes
@@ -198,13 +198,6 @@ pub struct FakeReader {
     /// What happens in the middle of each Sample
     /// ([`FakePlatform::while_reading`]).
     while_reading: Box<dyn FnMut() + Send>,
-    /// Whether replayed Samples keep their Wi-Fi details: only while they
-    /// are watched, as the real Platform reads them only then.
-    watching_wifi: bool,
-    /// Whether replayed Processes keep their download and upload speeds:
-    /// only while they are watched, as the real Platform reads them only
-    /// then.
-    watching_traffic: bool,
     /// What the Helper gives for its socket list after each Sample.
     helper_sockets: Value<HelperSockets>,
     /// What the Helper gives for its byte counts, one answer per read. Past
@@ -221,6 +214,11 @@ struct Replayed {
     /// Whether a Helper answers: the Helper read every Protected Process of
     /// the newest replayed Sample.
     helper: bool,
+    /// What the Monitor asked the reader to read. Replayed Samples keep their
+    /// Wi-Fi details, their sockets and their Processes' download and upload
+    /// speeds only while they are watched, as the real Platform reads them
+    /// only then.
+    watching: Watches,
     expected_changes: usize,
     location_requests: usize,
     helper_socket_reads: usize,
@@ -235,8 +233,6 @@ impl FakePlatform {
                 samples: samples.into_iter(),
                 replayed: Arc::clone(&replayed),
                 while_reading: Box::new(|| {}),
-                watching_wifi: false,
-                watching_traffic: false,
                 helper_sockets: Value::Unavailable(Unavailable::NeedsHelper),
                 helper_traffic: Vec::new().into_iter(),
             }),
@@ -374,6 +370,14 @@ impl FakePlatform {
         self.replayed().expected_changes
     }
 
+    /// The reads the Monitor asked this Platform to make on every Sample. Those
+    /// that go to the Helper are never in it, because the Monitor asks for
+    /// each one: [`FakePlatform::helper_socket_reads`] and
+    /// [`FakePlatform::helper_traffic_reads`] count them.
+    pub fn watching(&self) -> Watches {
+        self.replayed().watching
+    }
+
     /// How many times this Platform was asked for Location permission.
     pub fn location_requests(&self) -> usize {
         self.replayed().location_requests
@@ -479,8 +483,9 @@ impl FakeReader {
 }
 
 impl SampleReader for FakeReader {
-    /// Returns the next recorded Sample, without its Wi-Fi details and its
-    /// Processes' download and upload speeds while they are not watched.
+    /// Returns the next recorded Sample, without its Wi-Fi details, its sockets
+    /// and its Processes' download and upload speeds while they are not
+    /// watched.
     ///
     /// # Panics
     ///
@@ -490,10 +495,14 @@ impl SampleReader for FakeReader {
             .samples
             .next()
             .expect("the FakePlatform has replayed every recorded Sample");
-        if !self.watching_wifi {
+        let watching = self.replayed().watching;
+        if !watching.wifi {
             sample.network.wifi = Value::Unavailable(Unavailable::NeedsEarlierSample);
         }
-        if !self.watching_traffic
+        if !watching.ports {
+            sample.sockets = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        }
+        if !watching.process_traffic
             && let Value::Available(processes) = &mut sample.processes
         {
             for process in processes {
@@ -524,11 +533,23 @@ impl SampleReader for FakeReader {
     }
 
     fn watch_wifi(&mut self, watch: bool) {
-        self.watching_wifi = watch;
+        self.replayed().watching.wifi = watch;
     }
 
     fn watch_process_traffic(&mut self, watch: bool) {
-        self.watching_traffic = watch;
+        self.replayed().watching.process_traffic = watch;
+    }
+
+    fn watch_sensors(&mut self, watch: bool) {
+        self.replayed().watching.sensors = watch;
+    }
+
+    fn watch_processes(&mut self, watch: bool) {
+        self.replayed().watching.processes = watch;
+    }
+
+    fn watch_sockets(&mut self, watch: bool) {
+        self.replayed().watching.ports = watch;
     }
 
     fn request_location_permission(&mut self) {

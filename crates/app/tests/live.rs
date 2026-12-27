@@ -15,8 +15,8 @@ use chibechi_core::{
     ActionCheck, ActionError, ActionResult, ActionTarget, App, BatteryDetail, ClusterKind,
     CpuDetail, DataMode, DiskMetric, Environment, Exposure, GpuMetric, IDLE_AFTER,
     IDLE_READ_INTERVAL, InterfaceKind, LaunchdService, ListeningPort, LocationPermission,
-    MemoryMetric, Monitor, NetworkName, NetworkSpeed, NetworkTotal, OpenFileKind, Platform, Point,
-    Ports, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume,
+    MemoryMetric, Monitor, NetworkName, NetworkSpeed, NetworkTotal, OnShow, OpenFileKind, Platform,
+    Point, Ports, Process, ProcessAction, ProcessColumn, ProcessSort, ProcessView, ProgramVolume,
     Protocol, Sample, SampleReader, Sensor, Signal, SortOrder, Subject, TableRow, TcpState, Tile,
     TimeRange, Unavailable, Value, apps, check_action, check_app_action, process_table,
 };
@@ -698,6 +698,46 @@ fn a_process_that_uses_the_cpu_is_read_on_every_sample() {
         assert_eq!(process.idle_read_at, None);
         let cpu = *process.cpu_percent.available().unwrap();
         assert!(cpu > 1.0, "{cpu}% CPU");
+    }
+}
+
+#[test]
+fn with_the_window_closed_only_the_reads_of_a_page_stop() {
+    let busy = Child::start(Command::new("/bin/sh").args(["-c", "while :; do :; done"]));
+    let mut monitor = Monitor::new(MacPlatform::new());
+    for page in [
+        OnShow::Processes,
+        OnShow::Network,
+        OnShow::Ports,
+        OnShow::Sensors,
+    ] {
+        monitor.watch(page.watches());
+        monitor.take_sample();
+        monitor.watch(OnShow::Nothing.watches());
+        // macOS adds CPU ticks in bursts up to about a second apart.
+        thread::sleep(Duration::from_secs(1));
+        monitor.take_sample();
+
+        // What only a page shows stops, and says so.
+        assert_eq!(monitor.ports(), Err(Unavailable::NeedsEarlierSample));
+        assert_eq!(monitor.wifi(), Err(Unavailable::NeedsEarlierSample));
+        let sample = monitor.newest_sample().unwrap();
+        assert!(sample.sensors.slow_read_at.is_some(), "{page:?}");
+        // What History and the Diagnosis use is in this Sample all the same.
+        for tile in [Tile::Cpu, Tile::Memory, Tile::Disk] {
+            for shown in monitor.tile(tile) {
+                assert!(shown.value.available().is_some(), "{page:?}: {shown:?}");
+            }
+        }
+        assert!(sample.thermal_state.available().is_some());
+        let processes = monitor.processes().unwrap();
+        let busy = processes.iter().find(|p| p.pid == busy.pid()).unwrap();
+        assert_eq!(busy.idle_read_at, None);
+        assert!(*busy.cpu_percent.available().unwrap() > 1.0);
+        assert_eq!(
+            busy.download_bytes_per_second,
+            Value::Unavailable(Unavailable::NotWatched)
+        );
     }
 }
 
