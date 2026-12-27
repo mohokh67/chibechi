@@ -11,3 +11,4 @@ Rules that no linter or formatter checks. `AGENTS.md` has the layout and the mac
 - The Helper trusts nothing the app checked. A new request takes the least input possible, refuses unknown fields, checks the caller on the Helper's side, has a size limit that a test checks, and keeps nothing between requests.
 - Say in a `// SAFETY:` comment why each `unsafe` block is sound.
 - A test uses the public API and has a name that says the rule it checks. It touches only Processes, sockets and files it made itself, and never reaches the internet.
+- Judge a change to CPU cost by cycles, with both builds running at the same time (`sample_costs`), never by CPU percent alone.

@@ -13,6 +13,7 @@ mod ioreport;
 mod launchd;
 mod memory;
 mod network;
+mod process_list;
 mod processes;
 mod protected_traffic;
 mod sensors;
@@ -25,7 +26,7 @@ use std::time::{Duration, SystemTime};
 
 use chibechi_core::{
     ActionError, ActionTarget, DetailFields, HelperSockets, HelperTraffic, LaunchdDefinitions,
-    Platform, ProcessAction, Sample, Timestamp, Value,
+    Platform, Process, ProcessAction, Sample, Timestamp, Value,
 };
 use chibechi_helper::Client;
 use mach2::mach_init::mach_host_self;
@@ -101,24 +102,23 @@ impl Drop for MacPlatform {
     }
 }
 
-/// Hears how much CPU time the sampling thread spent on each part of a
-/// Sample.
-type Spent<'a> = Option<&'a mut dyn FnMut(&'static str, Duration)>;
+/// Hears of each part of a Sample as soon as it is read.
+type Heard<'a> = Option<&'a mut dyn FnMut(&'static str)>;
 
 impl MacPlatform {
-    /// Takes a Sample like [`Platform::sample`], and calls `spent` with the
-    /// CPU time this thread spent reading each part of it. For measuring what
-    /// a Sample costs (`examples/sample_costs.rs`).
-    pub fn sample_timed(&mut self, spent: &mut dyn FnMut(&'static str, Duration)) -> Sample {
-        self.read(Some(spent))
+    /// Takes a Sample like [`Platform::sample`], and calls `part_read` with
+    /// the name of each part right after reading it. For measuring what each
+    /// part costs (`examples/sample_costs.rs`).
+    pub fn sample_in_parts(&mut self, part_read: &mut dyn FnMut(&'static str)) -> Sample {
+        self.read(Some(part_read))
     }
 
-    fn read(&mut self, mut spent: Spent<'_>) -> Sample {
+    fn read(&mut self, mut heard: Heard<'_>) -> Sample {
         let timestamp = Timestamp::from(SystemTime::now());
-        let cpu = timed("CPU", &mut spent, || self.cpu.read(self.host));
-        let gpu = timed("GPU", &mut spent, || self.gpu.read());
-        let disk = timed("Disk", &mut spent, || self.disk.read());
-        let sensors = timed("Sensors", &mut spent, || {
+        let cpu = part("CPU", &mut heard, || self.cpu.read(self.host));
+        let gpu = part("GPU", &mut heard, || self.gpu.read());
+        let disk = part("Disk", &mut heard, || self.disk.read());
+        let sensors = part("Sensors", &mut heard, || {
             self.sensors
                 .read(cpu.power_watts.clone(), gpu.power_watts.clone())
         });
@@ -128,25 +128,22 @@ impl MacPlatform {
             gpu,
             disk,
             sensors,
-            battery: timed("Battery", &mut spent, battery::read),
-            processes: timed("Processes", &mut spent, || self.processes.read(timestamp)),
-            memory: timed("Memory", &mut spent, || self.memory.read(self.host)),
-            network: timed("Network", &mut spent, || self.network.read()),
-            thermal_state: timed("Thermal state", &mut spent, thermal::read),
-            sockets: timed("Sockets", &mut spent, || self.sockets.read()),
+            battery: part("Battery", &mut heard, battery::read),
+            processes: part("Processes", &mut heard, || self.processes.read(timestamp)),
+            memory: part("Memory", &mut heard, || self.memory.read(self.host)),
+            network: part("Network", &mut heard, || self.network.read()),
+            thermal_state: part("Thermal state", &mut heard, thermal::read),
+            sockets: part("Sockets", &mut heard, || self.sockets.read()),
         }
     }
 }
 
-/// Runs `read`, and tells `spent`, if there is one, how much CPU time this
-/// thread spent in it.
-fn timed<T>(part: &'static str, spent: &mut Spent<'_>, read: impl FnOnce() -> T) -> T {
-    let Some(spent) = spent else {
-        return read();
-    };
-    let started = thread_cpu_time();
+/// Runs `read`, then tells `heard`, if there is one, that `name` is read.
+fn part<T>(name: &'static str, heard: &mut Heard<'_>, read: impl FnOnce() -> T) -> T {
     let value = read();
-    spent(part, thread_cpu_time().saturating_sub(started));
+    if let Some(heard) = heard {
+        heard(name);
+    }
     value
 }
 
@@ -164,6 +161,10 @@ pub fn thread_cpu_time() -> Duration {
 impl Platform for MacPlatform {
     fn sample(&mut self) -> Sample {
         self.read(None)
+    }
+
+    fn reuse_processes(&mut self, processes: Vec<Process>) {
+        self.processes.reuse(processes);
     }
 
     fn process_detail(&mut self, target: ActionTarget) -> Option<DetailFields> {
