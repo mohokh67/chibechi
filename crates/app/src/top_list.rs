@@ -16,6 +16,7 @@ use gpui_component::{
 
 use crate::app_icon;
 use crate::limited_mode;
+use crate::main_window::update_main_window;
 use crate::metric_view::plain_words_tooltip;
 use crate::process_detail_page;
 use crate::surface;
@@ -28,6 +29,11 @@ const NOT_RANKED: &str = "not-ranked";
 
 /// The link after that line.
 const INSTALL_LINK: &str = "top-install-helper";
+
+/// The "Show all" link of the list by `resource`, for the tests.
+pub fn show_all_selector(resource: Resource) -> String {
+    format!("show-all-{}", resource.metric().name)
+}
 
 /// A card with the Processes of the newest Sample that use the most of
 /// `resource`, largest first, and how many could not be ranked.
@@ -173,9 +179,33 @@ fn ranked(
                     })
             },
         ))
+        .child(show_all(resource, mode.is_some()))
         .children(idle_note)
         .children(not_ranked)
         .into_any_element()
+}
+
+/// The link from the list by `resource` to every Process, in the same order.
+/// `live` says whether the list is of the newest Sample.
+fn show_all(resource: Resource, live: bool) -> impl IntoElement {
+    let name = resource.metric().name;
+    // In a row, so that the link is only as wide as its text.
+    h_flex().child(
+        Button::new("show-all")
+            .link()
+            .small()
+            .label("Show all")
+            .accessibility_label(format!("Show all Processes by {name}"))
+            .tooltip(format!(
+                "Opens the Processes page, sorted by {name}, largest first."
+            ))
+            .debug_selector(move || show_all_selector(resource))
+            .on_click(move |_, window, cx| {
+                update_main_window(window, cx, |main_window, window, cx| {
+                    main_window.show_all(resource, live, window, cx);
+                });
+            }),
+    )
 }
 
 /// How much of `resource` the `index`th `process` uses, as the card shows it:
@@ -285,7 +315,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_not_ranked_line_and_its_link_stay_in_the_card(cx: &mut TestAppContext) {
+    fn the_links_and_the_not_ranked_line_stay_in_the_card(cx: &mut TestAppContext) {
         cx.update(gpui_component::init);
         for (resource, _) in RESOURCES {
             for width in [NARROW, WIDE] {
@@ -293,7 +323,12 @@ mod tests {
                 let card = cx.debug_bounds("card").unwrap();
                 let line = cx.debug_bounds(NOT_RANKED).unwrap();
                 let link = cx.debug_bounds(INSTALL_LINK);
+                let show_all = cx.debug_bounds(show_all_selector(resource).leak()).unwrap();
 
+                assert!(
+                    fits(show_all, card),
+                    "{resource:?}: {show_all:?} in {card:?}"
+                );
                 assert!(fits(line, card), "{resource:?}: {line:?} in {card:?}");
                 assert_eq!(link.is_some(), resource.column().read_by_helper());
                 let Some(link) = link else { continue };
@@ -319,8 +354,8 @@ mod tests {
         });
         let cx = show(Resource::Download, NARROW, cx);
 
-        // The first stop is the ranked Process.
-        for _ in 0..2 {
+        // The first stops are the ranked Process and "Show all".
+        for _ in 0..3 {
             cx.update(|window, cx| window.focus_next(cx));
         }
         // A control counts as pressed when the key goes up again.
