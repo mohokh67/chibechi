@@ -144,4 +144,16 @@ mod tests {
 
         assert_eq!(*drawn.borrow(), ["Limited Mode"]);
     }
+
+    #[gpui::test]
+    fn a_part_is_drawn_each_time_while_a_screen_reader_is_on(cx: &mut TestAppContext) {
+        let (host, drawn, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        drawn.borrow_mut().clear();
+
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+
+        assert_eq!(*drawn.borrow(), ["Limited Mode"]);
+    }
 }

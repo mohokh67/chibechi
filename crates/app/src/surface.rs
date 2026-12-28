@@ -5,7 +5,7 @@ use gpui::{
     App, Div, ElementId, FontWeight, InteractiveElement, ParentElement, Pixels, SharedString,
     Stateful, Styled, TitlebarOptions, WindowOptions, div, point, px,
 };
-use gpui_component::{ActiveTheme, StyledExt, TitleBar, v_flex};
+use gpui_component::{ActiveTheme, StyledExt, TitleBar, live_region::LiveRegion, v_flex};
 
 use crate::assets::DARK_TITLE_FONT;
 
@@ -44,10 +44,21 @@ pub fn title_bar(text: impl Into<SharedString>, cx: &App) -> TitleBar {
     bar().pl(AFTER_WINDOW_BUTTONS).child(title(text, cx))
 }
 
-/// The title of a page or window. Its typeface is not in the theme, which has
-/// no place for it.
+/// The title of a window.
 pub fn title(text: impl Into<SharedString>, cx: &App) -> Div {
-    let title = div().truncate().child(text.into());
+    title_style(div().child(text.into()), cx)
+}
+
+/// The title of the page on show. A screen reader says it each time it
+/// changes, whatever has the focus.
+pub fn page_title(text: impl Into<SharedString>, cx: &App) -> LiveRegion {
+    title_style(LiveRegion::new("page-title", text), cx)
+}
+
+/// Makes `title` look like a title. Its typeface is not in the theme, which
+/// has no place for it.
+fn title_style<T: Styled>(title: T, cx: &App) -> T {
+    let title = title.truncate();
     if cx.theme().is_dark() {
         title.font_family(DARK_TITLE_FONT).text_2xl()
     } else {

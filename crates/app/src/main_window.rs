@@ -5,9 +5,9 @@ use chibechi_core::{
 };
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
-    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Point, Render, Size,
-    StyleRefinement, Styled, Subscription, Window, WindowBounds, WindowOptions, deferred, div, px,
-    size, transparent_black,
+    InteractiveElement, IntoElement, Menu, MenuItem, ParentElement, Pixels, Point, Render, Role,
+    Size, StatefulInteractiveElement, StyleRefinement, Styled, Subscription, Window, WindowBounds,
+    WindowOptions, deferred, div, px, size, transparent_black,
 };
 use gpui_component::{
     ActiveTheme, Root, WindowExt, h_flex,
@@ -391,11 +391,7 @@ impl MainWindow {
             .update(cx, |sidebar, cx| sidebar.show(content, cx));
         let detail_open = self.detail_open(cx);
         let content = ToolbarContent {
-            title: if detail_open {
-                "Process Detail"
-            } else {
-                self.page.name()
-            },
+            title: self.title(cx),
             range: self.time.picked(),
             // Process Detail shows only what is happening now.
             live_only: detail_open || self.page.live_only(),
@@ -645,6 +641,15 @@ impl MainWindow {
         self.process_detail.read(cx).process().is_some()
     }
 
+    /// The name of what is on show under the toolbar.
+    fn title(&self, cx: &App) -> &'static str {
+        if self.detail_open(cx) {
+            "Process Detail"
+        } else {
+            self.page.name()
+        }
+    }
+
     /// Opens Process Detail of `process` in place of the page, which stops
     /// reading until it shows again.
     pub fn open_detail(&mut self, process: Process, cx: &mut Context<Self>) {
@@ -798,6 +803,11 @@ impl Render for MainWindow {
                     .children(version_check::notice(cx))
                     .child(
                         div()
+                            // Named, or a screen reader that finds the focus
+                            // here says nothing of the page.
+                            .id("page")
+                            .role(Role::Group)
+                            .aria_label(self.title(cx))
                             .track_focus(&self.body_focus)
                             .flex_1()
                             .min_h_0()
@@ -1164,6 +1174,42 @@ mod tests {
         assert_eq!(on_show(cx), OnShow::OutOfView);
         cx.simulate_window_visibility_change(window.into(), WindowVisibility::Visible);
         assert_eq!(on_show(cx), OnShow::Network);
+    }
+
+    /// The value of `property` of the element `id` in what a screen reader
+    /// gets of the window, or `None` when it gets no such element.
+    fn heard(id: &str, property: &str, cx: &mut VisualTestContext) -> Option<String> {
+        cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        let element = format!(r#""element_id": "Name(\"{id}\")""#);
+        let property = format!(r#""{property}": ""#);
+        let (_, node) = tree.split_once(&element)?;
+        let (_, value) = node.split_once(&property)?;
+        Some(value.split_once('"')?.0.to_owned())
+    }
+
+    #[gpui::test]
+    fn a_screen_reader_gets_the_name_of_each_page_that_opens(cx: &mut TestAppContext) {
+        start(cx);
+        let window = show(Page::Overview, cx);
+        let (_, main_window) = cx.update(|cx| windows::find::<MainWindow>(cx).unwrap());
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_accessibility_activation();
+        assert_eq!(heard("page-title", "value", cx).unwrap(), "Overview");
+
+        for page in Page::ALL {
+            // As a click on the sidebar does, which moves no focus here.
+            main_window.update(cx, |this, cx| this.open_page(page, cx));
+            assert_eq!(heard("page-title", "value", cx).unwrap(), page.name());
+            assert_eq!(heard("page-title", "role", cx).unwrap(), "Status");
+        }
+
+        for page in Page::ALL {
+            // As its shortcut does, which puts the focus in the page.
+            show(page, cx);
+            assert_eq!(heard("page-title", "value", cx).unwrap(), page.name());
+            assert_eq!(heard("page", "label", cx).unwrap(), page.name());
+        }
     }
 
     /// Lets the window draw until nothing in it asks for one more frame, and
