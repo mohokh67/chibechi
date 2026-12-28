@@ -126,8 +126,7 @@ jobs:
 
       # Only the scripts, the bundle files and the font licenses of the tagged
       # commit (LICENSE comes with any sparse checkout): this job builds
-      # nothing. Checked out before anything from the build job
-      # arrives.
+      # nothing. Checked out before anything from the build job arrives.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false

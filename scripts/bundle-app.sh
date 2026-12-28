@@ -117,7 +117,8 @@ cp -c "$binaries/chibechi" "$app/Contents/MacOS/chibechi"
 cp -c "$binaries/chibechi-helper" "$app/Contents/MacOS/chibechi-helper"
 cp bundle/helper-launchd.plist "$app/Contents/Library/LaunchDaemons/$helper_label.plist"
 # The fonts are built into the app, and their license asks that every copy
-# comes with its text. Each font license is named <typeface>-OFL.txt.
+# comes with its text. Each font project's license is named <project>-OFL.txt
+# (Geist's covers Geist Mono too).
 cp LICENSE crates/app/fonts/*-OFL.txt "$app/Contents/Resources/Licenses/"
 
 # Sign the Helper first, then the app that seals it. The Helper is a bare
