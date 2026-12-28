@@ -1,5 +1,5 @@
 //! Process Detail: the deep view of one Process. It opens in place of the
-//! page from a Processes table row, a top 5 list or its own parent/child
+//! page from a Processes table row, a top list or its own parent/child
 //! tree, and ChiBeChi reads it only while it shows, for that one Process.
 
 use std::rc::Rc;
@@ -16,7 +16,7 @@ use gpui::{
     prelude::FluentBuilder, px, uniform_list,
 };
 use gpui_component::{
-    ActiveTheme, IconName, Root, Selectable, Sizable, StyledExt,
+    ActiveTheme, IconName, Selectable, Sizable, StyledExt,
     button::{Button, ButtonGroup, ButtonVariants},
     h_flex,
     scroll::ScrollableElement,
@@ -26,7 +26,7 @@ use gpui_component::{
 use crate::app_icon;
 use crate::keyboard;
 use crate::limited_mode;
-use crate::main_window::MainWindow;
+use crate::main_window::update_main_window;
 use crate::metric_view::{plain_words_tooltip, value_row};
 use crate::palette::open_to_network_row;
 use crate::ports_page::{CUT_SHORT, LIMITED_MODE, PortColumn, Row};
@@ -58,20 +58,6 @@ fn close(window: &mut Window, cx: &mut App) {
         main_window.close_detail(cx);
         main_window.focus_page(window, cx);
     });
-}
-
-fn update_main_window(
-    window: &mut Window,
-    cx: &mut App,
-    update: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>),
-) {
-    let main_window = window
-        .root::<Root>()
-        .flatten()
-        .and_then(|root| root.read(cx).view().clone().downcast::<MainWindow>().ok());
-    if let Some(main_window) = main_window {
-        main_window.update(cx, |main_window, cx| update(main_window, window, cx));
-    }
 }
 
 /// A part of Process Detail, which the user picks.

@@ -4,7 +4,8 @@ use chibechi_core::{MemoryMetric, Metric, Monitor, Platform, Point, Resource, Ti
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::{h_flex, scroll::ScrollableElement, v_flex};
 
-use crate::{metric_view, top_list};
+use crate::metric_view;
+use crate::top_list::{self, Rows};
 
 /// The Memory page: memory pressure over time, the memory categories, swap
 /// on live charts, and the Processes that use the most memory.
@@ -37,7 +38,12 @@ pub fn render(
         .child(pressure)
         .child(h_flex().flex_wrap().gap_4().children(categories))
         .children(swap)
-        .child(top_list::render(Resource::Memory, monitor, cx))
+        .child(top_list::render(
+            Resource::Memory,
+            Rows::Picked,
+            monitor,
+            cx,
+        ))
         .overflow_y_scrollbar()
 }
 

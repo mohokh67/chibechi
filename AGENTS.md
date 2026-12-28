@@ -16,7 +16,7 @@ Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/ag
 
 ## Crates
 
-- `crates/core` (`chibechi-core`): Sample, the Platform trait, `FakePlatform`, `Monitor` (takes Samples, records them to History when made with `Monitor::with_history`, answers chart queries for a `TimeRange` and gives the newest Sample's Processes), `History` (`src/history.rs`), `Metric` (`src/metric.rs`) and the Process queries (`src/process.rs`: `process_rows` for the table, `top_processes` for the top 5 lists, `ProcessColumn` for headers, cell text and sorting). No UI, no macOS calls.
+- `crates/core` (`chibechi-core`): Sample, the Platform trait, `FakePlatform`, `Monitor` (takes Samples, records them to History when made with `Monitor::with_history`, answers chart queries for a `TimeRange` and gives the newest Sample's Processes), `History` (`src/history.rs`), `Metric` (`src/metric.rs`) and the Process queries (`src/process.rs`: `process_rows` for the table, `top_processes` for the top lists, `ProcessColumn` for headers, cell text and sorting). No UI, no macOS calls.
 - `crates/app` (`chibechi`): the gpui UI (`main.rs`) and `MacPlatform`, the real Platform (`src/platform.rs`). `MacPlatform` sits in the library so tests and examples can use it.
 
 ## Rules for every change

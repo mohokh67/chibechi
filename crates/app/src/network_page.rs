@@ -12,7 +12,8 @@ use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
 use crate::metric_view::{self, plain_words_tooltip};
 use crate::surface::{self, card, card_title, section_title};
-use crate::{top_list, wifi_section};
+use crate::top_list::{self, Rows};
+use crate::wifi_section;
 
 /// The width of each value column of the Network Interfaces table.
 const VALUE_WIDTH: f32 = 116.;
@@ -49,7 +50,7 @@ pub fn render(
         div()
             .flex_1()
             .min_w(px(280.))
-            .child(top_list::render(resource, monitor, cx))
+            .child(top_list::render(resource, Rows::Picked, monitor, cx))
     });
 
     v_flex()

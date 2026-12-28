@@ -407,7 +407,7 @@ mod tests {
 
     /// How strongly gpui-component draws the ring around a focused control
     /// (its private `FOCUS_RING_OPACITY`). A control with no border, such as a
-    /// row of a top 5 list or a "?" button, shows nothing else.
+    /// row of a top list or a "?" button, shows nothing else.
     const RING_OPACITY: f32 = 0.5;
 
     /// The gpui-component themes as ChiBeChi shows them.

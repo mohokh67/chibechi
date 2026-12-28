@@ -10,6 +10,7 @@ use gpui_component::{h_flex, scroll::ScrollableElement, v_flex};
 use crate::metric_view;
 use crate::surface::section_title;
 use crate::time_range::TimeRangeView;
+use crate::top_list::Rows;
 
 /// The CPU page: total CPU load over the picked time range, each cluster's
 /// per-core load and clock speed, the user/system split, the load average
@@ -51,7 +52,7 @@ pub fn render(
         )
         .child(load_average(monitor, cx))
         .child(detail(time, CpuDetail::Power))
-        .child(time.top_list(Resource::Cpu, monitor, cx))
+        .child(time.top_list(Resource::Cpu, Rows::Picked, monitor, cx))
         .overflow_y_scrollbar()
 }
 

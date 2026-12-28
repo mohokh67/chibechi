@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use chibechi_core::{
-    ActionReport, ActionRequest, DataMode, OnShow, Process, Tile, TimeRange, Timestamp,
+    ActionReport, ActionRequest, DataMode, OnShow, Process, Resource, Tile, TimeRange, Timestamp,
 };
 use gpui::{
     Action, AnyElement, AnyWindowHandle, App, AppContext, Context, Entity, FocusHandle,
@@ -292,6 +292,22 @@ fn open_on(page: Page, cx: &mut App) {
     cx.activate(true);
 }
 
+/// Runs `update` on the main window from a click in `window`, which is that
+/// window.
+pub fn update_main_window(
+    window: &mut Window,
+    cx: &mut App,
+    update: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>),
+) {
+    let main_window = window
+        .root::<Root>()
+        .flatten()
+        .and_then(|root| root.read(cx).view().clone().downcast::<MainWindow>().ok());
+    if let Some(main_window) = main_window {
+        main_window.update(cx, |main_window, cx| update(main_window, window, cx));
+    }
+}
+
 impl MainWindow {
     fn new(page: Page, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let diagnosis_page = cx.new(|_| DiagnosisPage::new());
@@ -513,6 +529,28 @@ impl MainWindow {
         // Fill the page now, as after a Sample.
         self.show_page(cx);
         cx.notify();
+    }
+
+    /// Shows on the Processes page all the Processes of a top list by
+    /// `resource`, in the order of that list. A `live` list goes on live, also
+    /// when a past range is picked: the pages that are live only do not show
+    /// that range, and History has no values of most of their resources to
+    /// sort by. A list from History keeps its range and moment.
+    pub fn show_all(
+        &mut self,
+        resource: Resource,
+        live: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if live {
+            self.time.set_range(TimeRange::Live);
+        }
+        self.processes_page.update(cx, |page, cx| {
+            page.show_all_by(resource.column(), window, cx);
+        });
+        self.open_page(Page::Processes, cx);
+        self.focus_page(window, cx);
     }
 
     fn set_range(&mut self, range: TimeRange, cx: &mut Context<Self>) {
@@ -823,13 +861,17 @@ mod tests {
     use std::cell::RefCell;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use chibechi_core::{CLOSED_INTERVAL, Unavailable, UpdateRate, read_sample_file};
+    use chibechi_core::{
+        CLOSED_INTERVAL, ProcessSort, SortOrder, Unavailable, UpdateRate, read_sample_file,
+    };
     use gpui::{
-        Entity, Modifiers, TestAppContext, VisualTestContext, WindowHandle, WindowVisibility, point,
+        Entity, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, TestAppContext, VisualTestContext,
+        WindowHandle, WindowVisibility, point,
     };
 
     use super::*;
     use crate::sampler::HistoryFolder;
+    use crate::top_list::show_all_selector;
 
     /// Starts what the main window needs. It samples this Mac, as the app
     /// does, and saves nothing and asks nobody.
@@ -1079,6 +1121,173 @@ mod tests {
                 (TimeRange::OneHour, range)
             );
         });
+    }
+
+    /// Where the "Show all" link of the top list by `resource` is, in a window
+    /// high enough for every list of a page. `None` when the page has none.
+    fn show_all_link(
+        resource: Resource,
+        window: WindowHandle<Root>,
+        cx: &mut TestAppContext,
+    ) -> Option<Point<Pixels>> {
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(size(px(1280.), px(4000.)));
+        cx.run_until_parked();
+        let link = cx.debug_bounds(show_all_selector(resource).leak())?;
+        Some(link.center())
+    }
+
+    fn click_show_all(resource: Resource, window: WindowHandle<Root>, cx: &mut TestAppContext) {
+        let link = show_all_link(resource, window, cx).unwrap();
+        VisualTestContext::from_window(window.into(), cx)
+            .simulate_click(link, Modifiers::default());
+        cx.run_until_parked();
+    }
+
+    /// The page on show, the column the Processes page sorts by, and whether
+    /// its table has the focus.
+    fn shown(window: WindowHandle<Root>, cx: &mut TestAppContext) -> (Page, ProcessSort, bool) {
+        window
+            .update(cx, |root, window, cx| {
+                let main_window = root.view().clone().downcast::<MainWindow>().unwrap();
+                let this = main_window.read(cx);
+                let processes = this.processes_page.read(cx);
+                let focus = processes.table_focus(cx).unwrap();
+                (this.page, processes.sort(cx), focus.is_focused(window))
+            })
+            .unwrap()
+    }
+
+    fn largest_first(resource: Resource) -> ProcessSort {
+        ProcessSort {
+            column: resource.column(),
+            order: SortOrder::Descending,
+        }
+    }
+
+    #[gpui::test]
+    fn show_all_opens_the_processes_page_from_every_top_list(cx: &mut TestAppContext) {
+        start(cx);
+        for (page, resource) in [
+            (Page::Overview, Resource::Cpu),
+            (Page::Memory, Resource::Memory),
+            (Page::Cpu, Resource::Cpu),
+            (Page::Gpu, Resource::Gpu),
+            (Page::Disk, Resource::DiskRead),
+            (Page::Disk, Resource::DiskWrite),
+            (Page::Network, Resource::Download),
+            (Page::Network, Resource::Upload),
+        ] {
+            let window = show(page, cx);
+            click_show_all(resource, window, cx);
+            assert_eq!(
+                shown(window, cx),
+                (Page::Processes, largest_first(resource), true),
+                "{resource:?} from {page:?}"
+            );
+            // It has the reads of the page, such as those of network use.
+            assert_eq!(on_show(cx), OnShow::Processes);
+        }
+    }
+
+    #[gpui::test]
+    fn return_on_show_all_opens_the_processes_page(cx: &mut TestAppContext) {
+        start(cx);
+        let window = show(Page::Gpu, cx);
+        {
+            let cx = &mut VisualTestContext::from_window(window.into(), cx);
+            // The link is the last Tab stop of this page.
+            cx.update(|window, cx| {
+                window.blur(cx);
+                window.focus_prev(cx);
+            });
+            let keystroke = Keystroke::parse("enter").unwrap();
+            cx.simulate_event(KeyDownEvent {
+                keystroke: keystroke.clone(),
+                is_held: false,
+                prefer_character_input: false,
+            });
+            cx.simulate_event(KeyUpEvent { keystroke });
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            shown(window, cx),
+            (Page::Processes, largest_first(Resource::Gpu), true)
+        );
+    }
+
+    #[gpui::test]
+    fn show_all_keeps_a_picked_moment_and_a_live_list_stays_live(cx: &mut TestAppContext) {
+        let folder = HistoryFolder::new("show-all");
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+        // By PID, "large" is first; by CPU use, "busy" is.
+        let samples: Vec<String> = [2, 1]
+            .map(|hours| now - Duration::from_secs(hours * 60 * 60))
+            .map(|time| {
+                format!(
+                    r#"{{"timestamp":{},"processes":{{"available":[
+                    {{"pid":1,"name":"large","user":"alice","cpu_percent":{{"available":1.0}},
+                      "memory_bytes":{{"available":9000.0}}}},
+                    {{"pid":2,"name":"busy","user":"alice","cpu_percent":{{"available":90.0}},
+                      "memory_bytes":{{"available":1000.0}}}}]}}}}"#,
+                    time.as_millis()
+                )
+                .replace('\n', "")
+            })
+            .into();
+        let samples = read_sample_file(samples.join("\n").as_bytes()).unwrap();
+        let moment = samples[0].timestamp;
+        let mut history = folder.open();
+        for sample in &samples {
+            history.record(sample, || None).unwrap();
+        }
+        start_with(|cx| sampler::init_with_history(history, cx), cx);
+        let range = TimeRange::TwentyFourHours;
+        let window = show(Page::Overview, cx);
+        let (_, main_window) = cx.update(|cx| windows::find::<MainWindow>(cx).unwrap());
+
+        // With no moment picked there is no list, so there is nothing to show
+        // all of.
+        main_window.update(cx, |this, cx| this.set_range(range, cx));
+        cx.run_until_parked();
+        assert_eq!(show_all_link(Resource::Cpu, window, cx), None);
+
+        main_window.update(cx, |this, cx| this.pick_moment(moment, cx));
+        cx.run_until_parked();
+        for page in [Page::Overview, Page::Cpu] {
+            show(page, cx);
+            click_show_all(Resource::Cpu, window, cx);
+            assert_eq!(
+                shown(window, cx),
+                (Page::Processes, largest_first(Resource::Cpu), true)
+            );
+            main_window.update(cx, |this, cx| {
+                assert_eq!(this.time.picked(), range);
+                assert_eq!(past(this), (range, time_range::moment_text(moment)));
+                let names = this.processes_page.read(cx).names(cx);
+                assert_eq!(names, ["busy", "large"]);
+            });
+        }
+
+        // The lists of these pages show what happens now, whatever is picked.
+        for (page, resource) in [(Page::Memory, Resource::Memory), (Page::Gpu, Resource::Gpu)] {
+            show(page, cx);
+            main_window.update(cx, |this, cx| {
+                this.set_range(range, cx);
+                this.pick_moment(moment, cx);
+            });
+            click_show_all(resource, window, cx);
+            assert_eq!(
+                shown(window, cx),
+                (Page::Processes, largest_first(resource), true)
+            );
+            main_window.update(cx, |this, cx| {
+                assert_eq!(this.time.picked(), TimeRange::Live);
+                assert_eq!(this.time.range(), TimeRange::Live);
+                let names = this.processes_page.read(cx).names(cx);
+                assert!(names.len() > 2, "{names:?}");
+            });
+        }
     }
 
     #[gpui::test]
