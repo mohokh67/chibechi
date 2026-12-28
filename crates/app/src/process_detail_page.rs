@@ -1,5 +1,5 @@
 //! Process Detail: the deep view of one Process. It opens in place of the
-//! page from a Processes table row, a top 5 list or its own parent/child
+//! page from a Processes table row, a top list or its own parent/child
 //! tree, and ChiBeChi reads it only while it shows, for that one Process.
 
 use std::rc::Rc;

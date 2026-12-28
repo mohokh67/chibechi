@@ -10,8 +10,8 @@ use chibechi_core::{
     CLOSED_INTERVAL, Cpu, Disk, FakePlatform, Gpu, HISTORY_SIZE_CAP, History, HistoryReader,
     InterfaceKind, Level, Memory, MemoryPressure, Monitor, Network, NetworkInterface, Point,
     Process, QueryError, RANGE_POINTS, Resource, Sample, SavedFinding, SavedOverview, Sensor,
-    Sensors, SharedMonitor, TimeRange, Timestamp, Unavailable, Value, app_bundles_of,
-    top_processes,
+    Sensors, SharedMonitor, TimeRange, Timestamp, TopListLength, Unavailable, Value,
+    app_bundles_of, top_processes,
 };
 
 /// 2025-12-23 00:00:00 UTC, the start of a minute.
@@ -2106,6 +2106,53 @@ fn a_moment_picked_on_a_range_shows_the_top_processes_saved_for_its_minute() {
         Monitor::new(FakePlatform::new(vec![])).processes_at(at(three_am)),
         Err(QueryError::NoHistory)
     );
+}
+
+/// History keeps one list of a minute's top Processes by CPU and by memory, and
+/// does not say which of the two a Process is in it for. So the longest top
+/// list must still show the top Processes of its own resource only.
+#[test]
+fn every_length_of_a_top_list_shows_the_top_of_its_own_resource_for_a_past_minute() {
+    let folder = TempFolder::new("top-list-lengths");
+    // Process 1 uses the most CPU and the least memory, Process 60 the other
+    // way round, so no Process is in both top lists.
+    let processes: Vec<Process> = (1..=60)
+        .map(|pid| own_process(pid, f64::from(61 - pid), f64::from(pid) * 1e6))
+        .collect();
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(0, cpu(50.0), processes),
+            // The next minute has 3 Processes, and CPU use for 2 of them.
+            sample(
+                MINUTE,
+                cpu(50.0),
+                vec![
+                    own_process(1, 5.0, 1e9),
+                    own_process(2, 80.0, 2e9),
+                    protected_process(3),
+                ],
+            ),
+            sample(2 * MINUTE, cpu(5.0), vec![]),
+        ],
+    );
+    let top = |minute: u64, resource, length: TopListLength| -> Vec<u32> {
+        let saved = monitor.processes_at(at(minute * MINUTE)).unwrap();
+        top_processes(&saved, resource, length.rows())
+            .processes
+            .iter()
+            .map(|process| process.pid)
+            .collect()
+    };
+
+    for length in TopListLength::ALL {
+        let rows = length.rows() as u32;
+        let by_cpu: Vec<u32> = (1..=rows).collect();
+        let by_memory: Vec<u32> = (61 - rows..=60).rev().collect();
+        assert_eq!(top(0, Resource::Cpu, length), by_cpu);
+        assert_eq!(top(0, Resource::Memory, length), by_memory);
+        assert_eq!(top(1, Resource::Cpu, length), [2, 1]);
+    }
 }
 
 /// The pages show an App's icon by this bundle path, on a past range too.

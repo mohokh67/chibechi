@@ -45,6 +45,9 @@ pub struct Settings {
     pub onboarding_seen: bool,
     /// Whether ChiBeChi looks light or dark. By default it follows the Mac.
     pub appearance: Appearance,
+    /// How many Processes the top lists show. One choice for the lists of
+    /// every resource; the Overview keeps the default.
+    pub top_list_length: TopListLength,
 }
 
 impl Default for Settings {
@@ -59,6 +62,7 @@ impl Default for Settings {
             look_up_host_names: false,
             onboarding_seen: false,
             appearance: Appearance::default(),
+            top_list_length: TopListLength::default(),
         }
     }
 }
@@ -129,6 +133,44 @@ impl fmt::Display for Appearance {
             Appearance::Light => "Light",
             Appearance::Dark => "Dark",
         })
+    }
+}
+
+/// How many Processes a top list shows at most. A longer list costs more CPU
+/// time, because it is drawn again at each Sample, so the shortest is the
+/// default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TopListLength {
+    #[default]
+    Five,
+    Ten,
+    /// As many as History saves for each resource of a minute. A longer list
+    /// would miss Processes for a past moment.
+    Twenty,
+}
+
+impl TopListLength {
+    /// Every length a top list offers, shortest first.
+    pub const ALL: [TopListLength; 3] = [
+        TopListLength::Five,
+        TopListLength::Ten,
+        TopListLength::Twenty,
+    ];
+
+    /// The number of Processes.
+    pub fn rows(self) -> usize {
+        match self {
+            TopListLength::Five => 5,
+            TopListLength::Ten => 10,
+            TopListLength::Twenty => 20,
+        }
+    }
+}
+
+impl fmt::Display for TopListLength {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.rows().fmt(f)
     }
 }
 

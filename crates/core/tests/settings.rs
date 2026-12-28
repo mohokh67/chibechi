@@ -1,11 +1,14 @@
 //! Settings through the core API: the appearance, the update rates on offer,
 //! the version check, open at login, record mode and host-name switches, each
-//! page's "Hide System Processes" toggle, the answer to the onboarding screen
-//! and the settings file that keeps the user's choices between launches.
+//! page's "Hide System Processes" toggle, the length of the top lists, the answer
+//! to the onboarding screen and the settings file that keeps the user's choices
+//! between launches.
 
 use std::time::Duration;
 
-use chibechi_core::{Appearance, Settings, UpdateRate, read_settings_file, write_settings_file};
+use chibechi_core::{
+    Appearance, Settings, TopListLength, UpdateRate, read_settings_file, write_settings_file,
+};
 
 #[test]
 fn chibechi_follows_the_macs_appearance_by_default() {
@@ -104,6 +107,7 @@ fn a_settings_file_without_an_update_rate_reads_as_1_second() {
 fn a_damaged_settings_file_is_an_error_not_a_guess() {
     assert!(read_settings_file(&b"{\"update_rate\": \"often\"}"[..]).is_err());
     assert!(read_settings_file(&b"{\"appearance\": \"sepia\"}"[..]).is_err());
+    assert!(read_settings_file(&b"{\"top_list_length\": \"thousand\"}"[..]).is_err());
     assert!(read_settings_file(&b"not json"[..]).is_err());
 }
 
@@ -265,4 +269,43 @@ fn an_answered_onboarding_screen_stays_answered_after_saving() {
     write_settings_file(&mut file, &settings).unwrap();
 
     assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+}
+
+#[test]
+fn a_top_list_shows_5_processes_by_default_and_10_or_20_on_request() {
+    assert_eq!(Settings::default().top_list_length.rows(), 5);
+    assert_eq!(TopListLength::ALL.map(TopListLength::rows), [5, 10, 20]);
+}
+
+#[test]
+fn a_saved_top_list_length_reads_back_unchanged() {
+    for top_list_length in TopListLength::ALL {
+        let settings = Settings {
+            top_list_length,
+            ..Settings::default()
+        };
+        let mut file = Vec::new();
+        write_settings_file(&mut file, &settings).unwrap();
+
+        assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+    }
+}
+
+#[test]
+fn a_settings_file_from_before_the_top_list_length_reads_as_5_and_keeps_its_choices() {
+    let settings = read_settings_file(
+        &br#"{"update_rate": "five_seconds", "appearance": "dark", "onboarding_seen": true}"#[..],
+    )
+    .unwrap();
+
+    assert_eq!(
+        settings,
+        Settings {
+            update_rate: UpdateRate::FiveSeconds,
+            appearance: Appearance::Dark,
+            onboarding_seen: true,
+            ..Settings::default()
+        }
+    );
+    assert_eq!(settings.top_list_length.rows(), 5);
 }

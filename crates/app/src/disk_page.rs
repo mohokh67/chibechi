@@ -7,8 +7,9 @@ use chibechi_core::{
 use gpui::{AnyElement, App, InteractiveElement, IntoElement, ParentElement, Styled, div, px};
 use gpui_component::{ActiveTheme, h_flex, scroll::ScrollableElement, v_flex};
 
+use crate::metric_view;
 use crate::surface::{card_title, section_title};
-use crate::{metric_view, top_list};
+use crate::top_list::{self, Rows};
 
 /// The Disk page: read and write speed on live charts, the space on each
 /// volume, SSD health, and the Processes that read and write the most.
@@ -27,7 +28,7 @@ pub fn render(
         div()
             .flex_1()
             .min_w(px(280.))
-            .child(top_list::render(resource, monitor, cx))
+            .child(top_list::render(resource, Rows::Picked, monitor, cx))
     });
 
     v_flex()
