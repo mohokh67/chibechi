@@ -23,6 +23,12 @@ use crate::surface;
 /// How many Processes a resource page shows.
 const TOP_COUNT: usize = 5;
 
+/// The line that says how many Processes could not be ranked, for the tests.
+const NOT_RANKED: &str = "not-ranked";
+
+/// The link after that line.
+const INSTALL_LINK: &str = "top-install-helper";
+
 /// A card with the Processes of the newest Sample that use the most of
 /// `resource`, largest first, and how many could not be ranked.
 pub fn render(resource: Resource, monitor: &Monitor<impl Platform>, cx: &App) -> impl IntoElement {
@@ -107,15 +113,24 @@ fn ranked(
             "Processes"
         };
         h_flex()
-            .gap_3()
+            // In a narrow card the link goes below the text, and the text wraps.
+            .flex_wrap()
+            .gap_x_3()
             .text_sm()
             .text_color(cx.theme().muted_foreground)
-            .child(format!(
-                "Not ranked: {} {processes} whose {} is unavailable",
-                top.unranked, metric.name
-            ))
+            .child(
+                div()
+                    .debug_selector(|| NOT_RANKED.into())
+                    .min_w_0()
+                    .child(format!(
+                        "Not ranked: {} {processes} whose {} is unavailable",
+                        top.unranked, metric.name
+                    )),
+            )
             .children(links.then(|| {
-                limited_mode::install_link("top-install-helper", "Install Helper").small()
+                limited_mode::install_link(INSTALL_LINK, "Install Helper")
+                    .small()
+                    .debug_selector(|| INSTALL_LINK.into())
             }))
     });
     // Also as text, because the keyboard cannot hover the grey value.
@@ -175,5 +190,149 @@ fn value(resource: Resource, process: &Process, index: usize, cx: &App) -> AnyEl
             .tooltip(plain_words_tooltip(note))
             .into_any_element(),
         None => surface::value(value, cx).into_any_element(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use chibechi_core::{FakePlatform, read_sample_file};
+    use gpui::{
+        Bounds, Context, KeyDownEvent, KeyUpEvent, Keystroke, Pixels, Render, TestAppContext,
+        VisualTestContext, Window, px,
+    };
+
+    use super::*;
+    use crate::InstallHelper;
+
+    /// The least width a page gives the card.
+    const NARROW: Pixels = px(280.);
+    /// About its width on a page with one list, in a window of the first size.
+    const WIDE: Pixels = px(1000.);
+
+    /// How far a focus ring reaches out of its control.
+    const FOCUS_RING: Pixels = px(3.);
+
+    /// Every resource with a card, and its field in a Sample file.
+    const RESOURCES: [(Resource, &str); 7] = [
+        (Resource::Cpu, "cpu_percent"),
+        (Resource::Memory, "memory_bytes"),
+        (Resource::Gpu, "gpu_percent"),
+        (Resource::DiskRead, "disk_read_bytes_per_second"),
+        (Resource::DiskWrite, "disk_write_bytes_per_second"),
+        (Resource::Download, "download_bytes_per_second"),
+        (Resource::Upload, "upload_bytes_per_second"),
+    ];
+
+    /// A Monitor in Limited Mode: one Process has every value, and 1,000
+    /// need the Helper for theirs.
+    fn limited_mode_monitor() -> Monitor<FakePlatform> {
+        let process = |pid: u32, value: &str| {
+            let values = RESOURCES
+                .map(|(_, field)| format!(r#""{field}":{value}"#))
+                .join(",");
+            format!(r#"{{"pid":{pid},"name":"worker","user":"alice",{values}}}"#)
+        };
+        let hidden = r#"{"unavailable":"needs_helper"}"#;
+        let processes: Vec<String> = std::iter::once(process(1, r#"{"available":1.0}"#))
+            .chain((2..=1_001).map(|pid| process(pid, hidden)))
+            .collect();
+        let sample = format!(
+            r#"{{"timestamp":0,"processes":{{"available":[{}]}}}}"#,
+            processes.join(",")
+        );
+        let samples = read_sample_file(sample.as_bytes()).unwrap();
+        let mut monitor = Monitor::new(FakePlatform::new(samples));
+        monitor.watch_process_traffic(true);
+        monitor.take_sample();
+        monitor
+    }
+
+    /// A window with one card, `width` wide.
+    struct Host {
+        resource: Resource,
+        width: Pixels,
+        monitor: Monitor<FakePlatform>,
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            // The window gives its whole height to the outer box, not to the card.
+            div().child(
+                div()
+                    .w(self.width)
+                    .debug_selector(|| "card".into())
+                    .child(render(self.resource, &self.monitor, cx)),
+            )
+        }
+    }
+
+    fn show(resource: Resource, width: Pixels, cx: &mut TestAppContext) -> &mut VisualTestContext {
+        let (_, cx) = cx.add_window_view(|_, _| Host {
+            resource,
+            width,
+            monitor: limited_mode_monitor(),
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    /// Whether `inner` with its focus ring is inside `card`.
+    fn fits(inner: Bounds<Pixels>, card: Bounds<Pixels>) -> bool {
+        inner.dilate(FOCUS_RING).is_contained_within(&card)
+    }
+
+    #[gpui::test]
+    fn the_not_ranked_line_and_its_link_stay_in_the_card(cx: &mut TestAppContext) {
+        cx.update(gpui_component::init);
+        for (resource, _) in RESOURCES {
+            for width in [NARROW, WIDE] {
+                let cx = show(resource, width, cx);
+                let card = cx.debug_bounds("card").unwrap();
+                let line = cx.debug_bounds(NOT_RANKED).unwrap();
+                let link = cx.debug_bounds(INSTALL_LINK);
+
+                assert!(fits(line, card), "{resource:?}: {line:?} in {card:?}");
+                assert_eq!(link.is_some(), resource.column().read_by_helper());
+                let Some(link) = link else { continue };
+                assert!(fits(link, card), "{resource:?}: {link:?} in {card:?}");
+                // With room for both, the link stays on the line.
+                assert_eq!(
+                    link.top() < line.bottom(),
+                    width == WIDE,
+                    "{resource:?}: {link:?} after {line:?}"
+                );
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_link_of_a_narrow_card(cx: &mut TestAppContext) {
+        // Stands in for the install step, so nothing is installed.
+        let asked = Rc::new(Cell::new(0));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            let asked = asked.clone();
+            cx.on_action(move |_: &InstallHelper, _| asked.set(asked.get() + 1));
+        });
+        let cx = show(Resource::Download, NARROW, cx);
+
+        // The first stop is the ranked Process.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+        }
+        // A control counts as pressed when the key goes up again.
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+
+        assert_eq!(asked.get(), 1);
     }
 }
