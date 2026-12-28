@@ -14,6 +14,11 @@
 //! Samples wait in memory and go to the file together, once in each
 //! [`WRITE_EVERY`]. Every query counts the waiting ones too.
 //!
+//! Quit saves the minute in progress, and with it the running averages of
+//! every metric and Process in it. When ChiBeChi starts again in that minute,
+//! it goes on with them, so the minute is saved as if ChiBeChi never quit.
+//! They leave the file when that minute ends.
+//!
 //! The queries are on a [`HistoryReader`], which sees History as it was at
 //! one moment. A read of 30 days takes many milliseconds, so it must not
 //! keep anyone from recording the next Sample.
@@ -29,6 +34,7 @@ use std::time::Duration;
 use rusqlite::types::{Value as SqlValue, ValueRef};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params, params_from_iter};
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 
 use crate::diagnosis::rank;
 use crate::{
@@ -58,7 +64,7 @@ const WAITS_AT_MOST: Duration = Duration::from_secs(60 * 60);
 /// The version of the table layout, kept in the file's `user_version`. A
 /// change to the tables needs a new version and a migration in
 /// [`MIGRATIONS`].
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 /// The tables of layout 1: `samples` holds every Sample, `minutes` the
 /// 1-minute averages, and `minute_processes` the top Processes of each
@@ -97,7 +103,13 @@ const SCHEMA: &str = "
 /// CPU load, and the Level and title of the top Finding at the minute's end
 /// (NULL when there was none). Minutes saved before read those metrics as
 /// [`Unavailable::NotRecorded`].
-const MIGRATIONS: [&str; 1] = ["
+///
+/// Layout 3 adds `minute_at_quit`: the running averages of the minute in
+/// progress at Quit ([`MinuteAverages`] as JSON), so that ChiBeChi goes on
+/// with them when it starts again in that minute. It has one row at most, and
+/// none once that minute has ended.
+const MIGRATIONS: [&str; 2] = [
+    "
     ALTER TABLE minutes ADD COLUMN memory_pressure ANY;
     ALTER TABLE minutes ADD COLUMN memory_used ANY;
     ALTER TABLE minutes ADD COLUMN gpu_load ANY;
@@ -109,7 +121,11 @@ const MIGRATIONS: [&str; 1] = ["
     ALTER TABLE minutes ADD COLUMN system_power ANY;
     ALTER TABLE minutes ADD COLUMN finding_level INTEGER;
     ALTER TABLE minutes ADD COLUMN finding_title TEXT;
-"];
+",
+    "
+    CREATE TABLE minute_at_quit (averages TEXT NOT NULL) STRICT;
+",
+];
 
 /// A metric of the whole Mac that History saves as 1-minute averages: the
 /// values the Overview's tiles show. Total CPU load is also saved for every
@@ -286,11 +302,14 @@ impl History {
                 )));
             }
         }
+        // The minute ChiBeChi quit in goes on. When the first Sample is of
+        // another minute, it is saved again as it is.
+        let minute = minute_at_quit(&connection)?;
         Ok(Self {
             connection,
             path: path.to_owned(),
             size_cap,
-            minute: None,
+            minute,
             waiting: BTreeMap::new(),
             written: None,
             newest: None,
@@ -362,12 +381,18 @@ impl History {
     /// Saves the waiting Samples, and the averages and top Processes of the
     /// minute in progress, from the Samples it has so far, without a Finding.
     /// Call it before ChiBeChi quits, so that no Sample is lost and that
-    /// minute keeps its average after its Samples are deleted.
+    /// minute keeps its average after its Samples are deleted. The next
+    /// [`History::open`] goes on with that minute.
     pub fn save_minute_in_progress(&mut self) -> Result<(), HistoryError> {
-        let minute = self.minute.take();
-        self.write(|transaction| match minute {
-            Some(minute) => save_minute(transaction, minute, None),
-            None => Ok(()),
+        let Some(minute) = self.minute.take() else {
+            return Ok(self.write(|_| Ok(()))?);
+        };
+        let averages =
+            serde_json::to_string(&minute).map_err(|error| HistoryError(error.to_string()))?;
+        self.write(|transaction| {
+            save_minute(transaction, minute, None)?;
+            transaction.execute("INSERT INTO minute_at_quit VALUES (?1)", [averages])?;
+            Ok(())
         })?;
         Ok(())
     }
@@ -617,31 +642,12 @@ impl HistoryReader {
         )?;
         let processes = statement
             .query_map(params![start_of_minute(millis(moment))], |row| {
-                // History keeps no PID version, so a Process from it can
-                // never be the target of a Process Action.
+                let path = read_text(row.get_ref(3)?);
                 Ok(Process {
-                    pid: row.get(0)?,
-                    pid_version: Value::default(),
-                    name: row.get(1)?,
-                    user: row.get(2)?,
-                    protected: Value::default(),
-                    volume: Value::default(),
-                    path: read_text(row.get_ref(3)?),
-                    suspended: Value::default(),
-                    parent_pid: Value::default(),
-                    responsible_pid: Value::default(),
-                    started_at: Value::default(),
                     cpu_percent: read_number(row.get_ref(4)?),
                     memory_bytes: read_number(row.get_ref(5)?),
-                    gpu_percent: Value::default(),
-                    disk_read_bytes_per_second: Value::default(),
-                    disk_write_bytes_per_second: Value::default(),
                     threads: read_number(row.get_ref(6)?),
-                    download_bytes_per_second: Value::default(),
-                    upload_bytes_per_second: Value::default(),
-                    // Each value is an average of the minute's reads.
-                    idle_read_at: None,
-                    gpu_read_less_often: false,
+                    ..saved_process(row.get(0)?, row.get(1)?, row.get(2)?, path)
                 })
             })?
             .collect::<Result<_, _>>()?;
@@ -649,7 +655,41 @@ impl HistoryReader {
     }
 }
 
-/// The running averages of one minute's Samples.
+/// A Process from the file, without its averages. The minutes keep no PID
+/// version, so a Process from them can never be the target of a Process
+/// Action.
+fn saved_process(pid: u32, name: String, user: String, path: Value<String>) -> Process {
+    Process {
+        pid,
+        pid_version: Value::default(),
+        name,
+        user,
+        protected: Value::default(),
+        volume: Value::default(),
+        path,
+        suspended: Value::default(),
+        parent_pid: Value::default(),
+        responsible_pid: Value::default(),
+        started_at: Value::default(),
+        cpu_percent: Value::default(),
+        memory_bytes: Value::default(),
+        gpu_percent: Value::default(),
+        disk_read_bytes_per_second: Value::default(),
+        disk_write_bytes_per_second: Value::default(),
+        threads: Value::default(),
+        download_bytes_per_second: Value::default(),
+        upload_bytes_per_second: Value::default(),
+        // Each value is an average of the minute's reads.
+        idle_read_at: None,
+        gpu_read_less_often: false,
+    }
+}
+
+/// The running averages of one minute's Samples. They go to the file as they
+/// are when ChiBeChi quits before the minute ends: an average alone does not
+/// say how many reads it is of, and a Process outside the top 20 so far can
+/// be in it at the minute's end.
+#[derive(Serialize, Deserialize)]
 struct MinuteAverages {
     start: i64,
     /// Each [`SavedMetric`]'s average, in the order of [`SavedMetric::ALL`].
@@ -659,8 +699,10 @@ struct MinuteAverages {
 }
 
 /// One Process's averages over the Samples of a minute it appears in.
+#[derive(Serialize, Deserialize)]
 struct ProcessAverages {
     /// The Process as first seen in the minute, for its name, user and path.
+    #[serde(with = "process_identity")]
     process: Process,
     cpu: Average,
     memory: Average,
@@ -731,9 +773,39 @@ impl ProcessAverages {
     }
 }
 
+/// Which Process [`ProcessAverages`] are of, as it goes to the file at Quit:
+/// what tells it from another Process, and what `minute_processes` shows.
+mod process_identity {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use super::saved_process;
+    use crate::{Process, Value};
+
+    pub fn serialize<S: Serializer>(process: &Process, serializer: S) -> Result<S::Ok, S::Error> {
+        let Process {
+            pid,
+            pid_version,
+            name,
+            user,
+            path,
+            ..
+        } = process;
+        (pid, pid_version, name, user, path).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Process, D::Error> {
+        let (pid, pid_version, name, user, path): (_, Value<u32>, _, _, _) =
+            Deserialize::deserialize(deserializer)?;
+        Ok(Process {
+            pid_version,
+            ..saved_process(pid, name, user, path)
+        })
+    }
+}
+
 /// The average of the available values among those added. Unavailable
 /// values are left out, never counted as 0.
-#[derive(Default)]
+#[derive(Default, Serialize, Deserialize)]
 struct Average {
     sum: f64,
     count: u32,
@@ -763,9 +835,19 @@ impl Average {
     }
 }
 
-/// Saves a finished minute: its averages, the Level and title of
-/// `top_finding`, and the top Processes for each resource (each Process
-/// once, even when it tops several).
+/// The averages of the minute ChiBeChi quit in, or `None` when that minute
+/// has ended. Averages that cannot be read count as none: what Quit saved of
+/// that minute stays, unless ChiBeChi records in it again.
+fn minute_at_quit(connection: &Connection) -> rusqlite::Result<Option<MinuteAverages>> {
+    let averages: Option<String> = connection
+        .query_row("SELECT averages FROM minute_at_quit", [], |row| row.get(0))
+        .optional()?;
+    Ok(averages.and_then(|averages| serde_json::from_str(&averages).ok()))
+}
+
+/// Saves a minute: its averages, the Level and title of `top_finding`, and
+/// the top Processes for each resource (each Process once, even when it tops
+/// several). They replace all that Quit saved of a minute.
 fn save_minute(
     transaction: &Transaction,
     minute: MinuteAverages,
@@ -797,6 +879,14 @@ fn save_minute(
         ))?
         .execute(params_from_iter(values))?;
 
+    // A Process in the top 20 at Quit is not always in that of the whole
+    // minute.
+    transaction.execute(
+        "DELETE FROM minute_processes WHERE minute = ?1",
+        [minute.start],
+    )?;
+    transaction.execute("DELETE FROM minute_at_quit", [])?;
+
     let processes: Vec<Process> = minute
         .processes
         .into_values()
@@ -811,7 +901,7 @@ fn save_minute(
         }
     }
     let mut insert = transaction.prepare_cached(
-        "INSERT OR REPLACE INTO minute_processes
+        "INSERT INTO minute_processes
              (minute, pid, name, user, path, cpu, memory, threads)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
