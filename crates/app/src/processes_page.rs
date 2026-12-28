@@ -9,11 +9,11 @@ use chibechi_core::{
 };
 use gpui::{
     App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    IntoElement, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
     Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_component::{
-    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable,
+    ActiveTheme, Disableable, Icon, IconName, Selectable, Sizable, VirtualListScrollHandle,
     button::{Button, ButtonGroup},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -138,6 +138,53 @@ impl ProcessesPage {
         });
     }
 
+    /// Has the page show every Process, sorted by `column`, largest first. It
+    /// starts at the top with nothing selected and `column` in view. The view
+    /// and the choice about System Processes stay, and so do the open rows
+    /// when there was no search.
+    pub fn show_all_by(
+        &mut self,
+        column: ProcessColumn,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // It sends no `InputEvent::Change`, so the rows forget the text below.
+        self.search
+            .update(cx, |search, cx| search.set_value("", window, cx));
+        self.table.update(cx, |table, cx| {
+            table.clear_selection(cx);
+            let columns = 0..ProcessColumn::ALL.len();
+            let widths = columns
+                .filter_map(|column| table.col_width(column))
+                .collect();
+            update_rows(table, cx, |rows| {
+                if !rows.search.is_empty() {
+                    rows.search.clear();
+                    rows.toggled.clear();
+                }
+                rows.sort = ProcessSort {
+                    column,
+                    order: SortOrder::Descending,
+                };
+                rows.widths = widths;
+            });
+            // The table asks for the columns again, and with them the sorted
+            // one and the widths.
+            table.refresh(cx);
+            table.scroll_to_row(0, cx);
+            // With a new handle the table finds the place of the column when it
+            // is drawn, not from the width it had when it was last on show.
+            table.horizontal_scroll_handle = VirtualListScrollHandle::new();
+            if let Some(index) = ProcessColumn::ALL.iter().position(|&c| c == column) {
+                table.scroll_to_col(index, cx);
+            }
+        });
+        // It finds the place while it draws the rows, after its header, and
+        // asks for no other frame, so the header would follow only with the
+        // next Sample.
+        window.on_next_frame(|window, _| window.on_next_frame(|window, _| window.refresh()));
+    }
+
     /// Shows the Processes of the newest Sample, or why they are unavailable,
     /// and the `mode` ChiBeChi runs in.
     pub fn show(
@@ -215,6 +262,24 @@ impl ProcessesPage {
                 toggle(table, &subject, cx);
             }
         });
+    }
+
+    /// How the rows are sorted.
+    #[cfg(test)]
+    pub fn sort(&self, cx: &App) -> ProcessSort {
+        self.table.read(cx).delegate().sort
+    }
+
+    /// The names of the rows, from the top.
+    #[cfg(test)]
+    pub fn names(&self, cx: &App) -> Vec<String> {
+        let rows = &self.table.read(cx).delegate().rows;
+        rows.iter()
+            .filter_map(|row| {
+                let name = ProcessColumn::Name.subject_text(&row.subject);
+                name.available().cloned()
+            })
+            .collect()
     }
 
     /// Shows the result of the newest Process Action.
@@ -361,6 +426,9 @@ struct ProcessTable {
     /// Whether System Processes are left out of the rows.
     hide_system_processes: bool,
     sort: ProcessSort,
+    /// How wide each column was when the table last asked for them anew, or
+    /// nothing while each has its first width.
+    widths: Vec<Pixels>,
     /// The rows the user opened or closed, against how rows start.
     toggled: Vec<Subject>,
     /// The rows the table shows, in order: the open rows show the rows under
@@ -380,6 +448,7 @@ impl Default for ProcessTable {
             search: String::new(),
             hide_system_processes: false,
             sort: FIRST_SORT,
+            widths: Vec::new(),
             toggled: Vec::new(),
             rows: Vec::new(),
             matches: 0,
@@ -537,13 +606,14 @@ impl TableDelegate for ProcessTable {
                 | ProcessColumn::Threads
                 | ProcessColumn::Pid
         );
+        let sort = match self.sort.order {
+            _ if column != self.sort.column => ColumnSort::Default,
+            SortOrder::Ascending => ColumnSort::Ascending,
+            SortOrder::Descending => ColumnSort::Descending,
+        };
         Column::new(column.name(), column.name())
-            .width(px(width))
-            .sort(if column == FIRST_SORT.column {
-                ColumnSort::Descending
-            } else {
-                ColumnSort::Default
-            })
+            .width(self.widths.get(col_ix).copied().unwrap_or(px(width)))
+            .sort(sort)
             .when(numeric, Column::text_right)
             .when(column == ProcessColumn::Name, Column::fixed_left)
     }
@@ -585,6 +655,7 @@ impl TableDelegate for ProcessTable {
             .id(("column-name", col_ix))
             .w_full()
             .truncate()
+            .debug_selector(|| column.name().into())
             .child(column.name())
             .tooltip(plain_words_tooltip(column.summary()))
     }
@@ -717,4 +788,209 @@ fn is_suspended(subject: &Subject) -> bool {
         .processes()
         .iter()
         .all(|process| process.suspended == Value::Available(true))
+}
+
+#[cfg(test)]
+mod tests {
+    use chibechi_core::{Resource, Settings, read_sample_file};
+    use gpui::{Bounds, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, size};
+    use gpui_component::Root;
+
+    use super::*;
+
+    /// Every resource with a top list, and its field in a Sample file.
+    const RESOURCES: [(Resource, &str); 7] = [
+        (Resource::Cpu, "cpu_percent"),
+        (Resource::Memory, "memory_bytes"),
+        (Resource::Gpu, "gpu_percent"),
+        (Resource::DiskRead, "disk_read_bytes_per_second"),
+        (Resource::DiskWrite, "disk_write_bytes_per_second"),
+        (Resource::Download, "download_bytes_per_second"),
+        (Resource::Upload, "upload_bytes_per_second"),
+    ];
+
+    /// The names of three Processes, by how much each uses of the resource
+    /// at `index` of [`RESOURCES`], largest first. No two resources next to
+    /// each other have the same order.
+    fn largest_users(index: usize) -> [&'static str; 3] {
+        let mut names = ["a", "b", "c"];
+        names.rotate_left(index % 3);
+        names
+    }
+
+    /// Those three, after "hidden", whose values are unavailable, and before
+    /// 100 that use nothing.
+    fn processes() -> Vec<Process> {
+        let process = |pid: usize, name: &str, value: &dyn Fn(usize) -> String| {
+            let values: Vec<String> = RESOURCES
+                .iter()
+                .enumerate()
+                .map(|(index, (_, field))| format!(r#""{field}":{}"#, value(index)))
+                .collect();
+            format!(
+                r#"{{"pid":{pid},"name":"{name}","user":"alice",{}}}"#,
+                values.join(",")
+            )
+        };
+        let mut all = vec![process(1, "hidden", &|_| {
+            r#"{"unavailable":"needs_helper"}"#.into()
+        })];
+        for (pid, name) in [(2, "a"), (3, "b"), (4, "c")] {
+            all.push(process(pid, name, &|index| {
+                let place = largest_users(index).iter().position(|n| *n == name);
+                format!(r#"{{"available":{}.0}}"#, 30 - 10 * place.unwrap())
+            }));
+        }
+        all.extend((5..105).map(|pid| process(pid, "idle", &|_| r#"{"available":0.0}"#.into())));
+        let sample = format!(
+            r#"{{"timestamp":0,"processes":{{"available":[{}]}}}}"#,
+            all.join(",")
+        );
+        let samples = read_sample_file(sample.as_bytes()).unwrap();
+        samples[0].processes.available().unwrap().clone()
+    }
+
+    /// The page with [`processes`], in the smallest window without its sidebar
+    /// and toolbar.
+    fn show(cx: &mut TestAppContext) -> (Entity<ProcessesPage>, &mut VisualTestContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::init_unsaved(cx);
+        });
+        let mut page = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ProcessesPage::new(window, cx));
+            page = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let page = page.unwrap();
+        cx.simulate_resize(size(px(660.), px(508.)));
+        page.update(cx, |page, cx| {
+            page.show(Ok(&processes()), DataMode::FullData, cx);
+        });
+        cx.run_until_parked();
+        (page, cx)
+    }
+
+    fn show_all_by(
+        column: ProcessColumn,
+        page: &Entity<ProcessesPage>,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.update(|window, cx| {
+            page.update(cx, |page, cx| page.show_all_by(column, window, cx));
+        });
+        cx.run_until_parked();
+        // The header follows two frames later.
+        for _ in 0..2 {
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+
+    /// Whether the header of `column` is between the Name column, which stays
+    /// in place, and the right side of the page.
+    fn is_in_view(column: ProcessColumn, cx: &mut VisualTestContext) -> bool {
+        let header =
+            |column: ProcessColumn, cx: &mut VisualTestContext| cx.debug_bounds(column.name());
+        let name = header(ProcessColumn::Name, cx).unwrap();
+        let right = cx.update(|window, _| window.viewport_size().width);
+        header(column, cx).is_some_and(|header: Bounds<Pixels>| {
+            header.left() >= name.right() && header.right() <= right
+        })
+    }
+
+    #[gpui::test]
+    fn show_all_sorts_by_the_value_of_each_list_with_its_column_in_view(cx: &mut TestAppContext) {
+        let (page, cx) = show(cx);
+        assert!(!is_in_view(ProcessColumn::Upload, cx));
+
+        // Also from right to left, and in every view.
+        let there_and_back = (0..RESOURCES.len()).chain((0..RESOURCES.len()).rev());
+        for (index, view) in there_and_back.zip(ProcessView::ALL.into_iter().cycle()) {
+            let column = RESOURCES[index].0.column();
+            page.update(cx, |page, cx| page.set_view(view, cx));
+            show_all_by(column, &page, cx);
+
+            let names = page.read_with(cx, |page, cx| page.names(cx));
+            assert_eq!(names[..3], largest_users(index), "{column:?} in {view:?}");
+            assert_eq!(names.last().unwrap(), "hidden", "{column:?} in {view:?}");
+            assert!(is_in_view(column, cx), "{column:?}");
+            page.read_with(cx, |page, cx| {
+                let rows = page.table.read(cx).delegate();
+                assert_eq!(rows.view, view);
+                for (index, other) in ProcessColumn::ALL.into_iter().enumerate() {
+                    let sort = if other == column {
+                        ColumnSort::Descending
+                    } else {
+                        ColumnSort::Default
+                    };
+                    assert_eq!(rows.column(index, cx).sort, Some(sort), "{other:?}");
+                }
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn show_all_keeps_the_width_the_user_gave_a_column(cx: &mut TestAppContext) {
+        let (page, cx) = show(cx);
+        let width = |cx: &mut VisualTestContext| {
+            page.read_with(cx, |page, cx| page.table.read(cx).col_width(0).unwrap())
+        };
+        let first = width(cx);
+        // The handle is on the right side of the header's cell, after the
+        // space around the page.
+        let header = cx.debug_bounds(ProcessColumn::Name.name()).unwrap();
+        let handle = point(px(24.) + first - px(2.), header.center().y);
+        let none = Modifiers::default();
+        cx.simulate_mouse_down(handle, MouseButton::Left, none);
+        for moved in [10., 40.] {
+            let to = handle + point(px(moved), px(0.));
+            cx.simulate_mouse_move(to, MouseButton::Left, none);
+        }
+        cx.simulate_mouse_up(handle, MouseButton::Left, none);
+        let wider = width(cx);
+        assert!(wider > first, "{wider:?} after {first:?}");
+
+        show_all_by(ProcessColumn::Upload, &page, cx);
+
+        assert_eq!(width(cx), wider);
+        assert!(is_in_view(ProcessColumn::Upload, cx));
+    }
+
+    #[gpui::test]
+    fn show_all_clears_the_search_and_keeps_what_the_user_set(cx: &mut TestAppContext) {
+        let (page, cx) = show(cx);
+        cx.update(|window, cx| {
+            settings::update(cx, |settings: &mut Settings| {
+                settings.processes_page_hides_system_processes = true;
+            });
+            page.update(cx, |page, cx| {
+                page.set_view(ProcessView::Flat, cx);
+                page.focus_search(window, cx);
+            });
+        });
+        cx.simulate_input("idle");
+        cx.run_until_parked();
+        page.update(cx, |page, cx| {
+            assert_eq!(page.names(cx).len(), 100);
+            page.table.update(cx, |table, cx| {
+                table.set_selected_row(90, cx);
+                table.scroll_to_row(90, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        show_all_by(ProcessColumn::Memory, &page, cx);
+
+        page.read_with(cx, |page, cx| {
+            assert_eq!(page.search.read(cx).value(), "");
+            assert_eq!(page.names(cx).len(), 104);
+            let table = page.table.read(cx);
+            assert_eq!(table.selected_row(), None);
+            assert_eq!(table.visible_range().rows().start, 0);
+            assert_eq!(table.delegate().view, ProcessView::Flat);
+            assert!(table.delegate().hide_system_processes);
+        });
+    }
 }
