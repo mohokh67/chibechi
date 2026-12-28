@@ -864,7 +864,7 @@ impl Average {
 
 /// The averages of the minute ChiBeChi quit in, or `None` when that minute
 /// has ended. Averages that cannot be read count as none: what Quit saved of
-/// that minute stays, unless ChiBeChi records in it again.
+/// that minute then stays as it is.
 fn minute_at_quit(connection: &Connection) -> rusqlite::Result<Option<MinuteAverages>> {
     let averages: Option<String> = connection
         .query_row("SELECT averages FROM minute_at_quit", [], |row| row.get(0))
