@@ -46,8 +46,8 @@ impl Rows {
     }
 }
 
-/// A card's title, its menu and its rows, each followed by the name of the
-/// metric, for the tests.
+/// A card's title, its menu (with the number it shows) and its rows, each
+/// followed by the name of the metric, for the tests.
 const TITLE: &str = "top-list-title";
 const LENGTH_MENU: &str = "top-list-length";
 const ROW: &str = "top-list-row";
@@ -188,7 +188,7 @@ fn length_menu(resource: Resource, current: TopListLength) -> impl IntoElement {
         .dropdown_caret(true)
         .accessibility_label(format!("{NAME}: {current}"))
         .tooltip("How many Processes the top lists show, on every page but the Overview.")
-        .debug_selector(move || format!("{LENGTH_MENU} {}", resource.metric().name))
+        .debug_selector(move || format!("{LENGTH_MENU} {current} {}", resource.metric().name))
         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
             let menu = menu.accessibility_label(NAME);
             TopListLength::ALL.into_iter().fold(menu, |menu, length| {
@@ -425,8 +425,12 @@ mod tests {
         cx.update(|cx| {
             gpui_component::init(cx);
             settings::init_unsaved(cx);
-            settings::update(cx, |settings| settings.top_list_length = length);
         });
+        pick(length, cx);
+    }
+
+    fn pick(length: TopListLength, cx: &mut TestAppContext) {
+        cx.update(|cx| settings::update(cx, |settings| settings.top_list_length = length));
     }
 
     fn picked(cx: &mut VisualTestContext) -> TopListLength {
@@ -465,6 +469,13 @@ mod tests {
     fn part(name: &str, resource: Resource, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
         // gpui takes only a name that lives as long as the program.
         cx.debug_bounds(format!("{name} {}", resource.metric().name).leak())
+    }
+
+    /// Where the menu of the card of `resource` is, if it is there and shows
+    /// the picked number.
+    fn menu(resource: Resource, cx: &mut VisualTestContext) -> Option<Bounds<Pixels>> {
+        let name = format!("{LENGTH_MENU} {}", picked(cx));
+        part(&name, resource, cx)
     }
 
     /// The Processes that the card of `resource` lists.
@@ -553,7 +564,7 @@ mod tests {
     fn a_card_lists_the_picked_number_or_all_when_fewer_can_be_ranked(cx: &mut TestAppContext) {
         start(TopListLength::default(), cx);
         for length in TopListLength::ALL {
-            cx.update(|cx| settings::update(cx, |settings| settings.top_list_length = length));
+            pick(length, cx);
             for ranked in [30, 7] {
                 let (_, cx) = show(Resource::Memory, NARROW, ranked, cx);
                 let expected = length.rows().min(ranked as usize);
@@ -581,7 +592,7 @@ mod tests {
             // Also with the minute in it, the title leaves room for the menu.
             let card = cx.debug_bounds("card").unwrap();
             let title = part(TITLE, Resource::Cpu, cx).unwrap();
-            let menu = part(LENGTH_MENU, Resource::Cpu, cx).unwrap();
+            let menu = menu(Resource::Cpu, cx).unwrap();
             assert!(fits(menu, card), "{menu:?} in {card:?}");
             assert!(title.right() <= menu.left(), "{title:?} before {menu:?}");
         }
@@ -591,13 +602,13 @@ mod tests {
     fn every_part_of_a_card_stays_in_it_at_every_length(cx: &mut TestAppContext) {
         start(TopListLength::default(), cx);
         for length in TopListLength::ALL {
-            cx.update(|cx| settings::update(cx, |settings| settings.top_list_length = length));
+            pick(length, cx);
             for (resource, _) in RESOURCES {
                 for width in [NARROW, WIDE] {
                     let (_, cx) = show(resource, width, 30, cx);
                     let card = cx.debug_bounds("card").unwrap();
                     let title = part(TITLE, resource, cx).unwrap();
-                    let menu = part(LENGTH_MENU, resource, cx).unwrap();
+                    let menu = menu(resource, cx).unwrap();
                     let rows = rows(resource, cx);
                     assert_eq!(rows.len(), length.rows());
                     assert!(title.right() <= menu.left(), "{title:?} before {menu:?}");
@@ -638,6 +649,24 @@ mod tests {
             // At once, with no Sample in between.
             assert_eq!(rows(Resource::Cpu, cx).len(), expected.rows());
             assert_eq!(focused(cx), menu_button);
+        }
+    }
+
+    #[gpui::test]
+    fn a_pick_shows_at_once_in_every_card_of_a_page(cx: &mut TestAppContext) {
+        start(TopListLength::Five, cx);
+        let page: Draw = Box::new(|monitor, cx| {
+            disk_page::render(monitor, Duration::from_secs(1), cx).into_any_element()
+        });
+        let (_, cx) = show_drawing(WIDE, 30, page, cx);
+        // As a pick in the menu of either card does.
+        for length in [TopListLength::Twenty, TopListLength::Ten] {
+            pick(length, cx);
+            cx.run_until_parked();
+            for resource in [Resource::DiskRead, Resource::DiskWrite] {
+                assert_eq!(rows(resource, cx).len(), length.rows(), "{resource:?}");
+                assert!(menu(resource, cx).is_some(), "{resource:?} at {length}");
+            }
         }
     }
 
@@ -710,17 +739,17 @@ mod tests {
 
         start(TopListLength::default(), cx);
         for length in TopListLength::ALL {
-            cx.update(|cx| settings::update(cx, |settings| settings.top_list_length = length));
+            pick(length, cx);
             for (page, resources) in pages {
                 let (_, cx) = show_drawing(WIDE, 30, Box::new(page), cx);
                 for resource in resources {
                     assert_eq!(rows(*resource, cx).len(), length.rows(), "{resource:?}");
-                    assert!(part(LENGTH_MENU, *resource, cx).is_some(), "{resource:?}");
+                    assert!(menu(*resource, cx).is_some(), "{resource:?}");
                 }
             }
             let (_, cx) = show_drawing(WIDE, 30, Box::new(overview), cx);
             assert_eq!(rows(Resource::Cpu, cx).len(), 5);
-            assert_eq!(part(LENGTH_MENU, Resource::Cpu, cx), None);
+            assert_eq!(menu(Resource::Cpu, cx), None);
         }
     }
 }
