@@ -314,6 +314,20 @@ impl File {
             .map(|millis: rusqlite::Result<i64>| millis.unwrap() as u64 / 1000 - START)
             .collect()
     }
+    /// The start of each saved minute, in seconds after [`START`], and its
+    /// average of total CPU load.
+    fn minutes(&self) -> Vec<(u64, f64)> {
+        let mut statement = self
+            .0
+            .prepare("SELECT minute, total_cpu FROM minutes ORDER BY minute")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .map(|(minute, load)| (minute as u64 / 1000 - START, load))
+            .collect()
+    }
 }
 
 /// Makes every write of a Sample to the file fail.
@@ -797,19 +811,6 @@ fn a_crash_after_a_restart_keeps_what_quit_saved_of_the_minute() {
 
 #[test]
 fn a_clock_set_back_before_a_restart_loses_no_minute_saved_at_quit() {
-    let minutes = |folder: &TempFolder| -> Vec<(u64, f64)> {
-        let file = File::open(folder);
-        let mut statement = file
-            .0
-            .prepare("SELECT minute, total_cpu FROM minutes ORDER BY minute")
-            .unwrap();
-        statement
-            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))
-            .unwrap()
-            .map(|row| row.unwrap())
-            .map(|(minute, load)| (minute as u64 / 1000 - START, load))
-            .collect()
-    };
     let at_load = |seconds, load| sample(seconds, cpu(load), vec![]);
     let last = 2 * MINUTE;
 
@@ -822,7 +823,7 @@ fn a_clock_set_back_before_a_restart_loses_no_minute_saved_at_quit() {
             vec![at_load(last + 20, 40.0), at_load(last + MINUTE, 5.0)],
         ],
     );
-    assert_eq!(minutes(&folder), vec![(last, 20.0)]);
+    assert_eq!(File::open(&folder).minutes(), vec![(last, 20.0)]);
 
     // Back to an earlier minute.
     let folder = TempFolder::new("restart-clock-earlier");
@@ -833,7 +834,291 @@ fn a_clock_set_back_before_a_restart_loses_no_minute_saved_at_quit() {
             vec![at_load(0, 40.0), at_load(MINUTE, 50.0)],
         ],
     );
-    assert_eq!(minutes(&folder), vec![(0, 40.0), (last, 10.0)]);
+    assert_eq!(File::open(&folder).minutes(), vec![(0, 40.0), (last, 10.0)]);
+}
+
+/// A Sample in which total CPU load and the one Process both use `load`.
+fn at_load(seconds: u64, load: f64) -> Sample {
+    sample(seconds, cpu(load), vec![own_process(7, load, 1e9)])
+}
+
+/// What History saved of the minute that starts at `seconds` for the Process
+/// of [`at_load`].
+fn saved_load(monitor: &Monitor<FakePlatform>, seconds: u64) -> Vec<Process> {
+    monitor.processes_at(at(seconds)).unwrap()
+}
+
+#[test]
+fn a_clock_that_goes_back_over_the_start_of_a_minute_changes_neither_minute() {
+    let folder = TempFolder::new("clock-correction");
+    let mut samples: Vec<Sample> = (0..MINUTE).map(|seconds| at_load(seconds, 10.0)).collect();
+    samples.extend([
+        // The next minute starts, then the clock goes back one second.
+        at_load(MINUTE, 80.0),
+        at_load(MINUTE - 1, 90.0),
+        at_load(MINUTE + 1, 20.0),
+        at_load(MINUTE + 2, 20.0),
+        at_load(2 * MINUTE, 5.0),
+    ]);
+
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+
+    // The second minute has its first Sample too.
+    assert_eq!(
+        File::open(&folder).minutes(),
+        vec![(0, 10.0), (MINUTE, 40.0)]
+    );
+    assert_eq!(saved_load(&monitor, 0), vec![own_process(7, 10.0, 1e9)]);
+    assert_eq!(
+        saved_load(&monitor, MINUTE),
+        vec![own_process(7, 40.0, 1e9)]
+    );
+}
+
+#[test]
+fn a_clock_that_goes_back_into_a_minute_never_recorded_keeps_both_minutes_whole() {
+    let folder = TempFolder::new("clock-correction-first");
+    // The first Sample after a start or a wake, then the clock goes back.
+    let samples = vec![
+        at_load(MINUTE, 80.0),
+        at_load(MINUTE - 1, 90.0),
+        at_load(MINUTE + 1, 20.0),
+        at_load(MINUTE + 2, 20.0),
+        at_load(2 * MINUTE, 5.0),
+    ];
+
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+
+    assert_eq!(
+        File::open(&folder).minutes(),
+        vec![(0, 90.0), (MINUTE, 40.0)]
+    );
+    assert_eq!(
+        saved_load(&monitor, MINUTE),
+        vec![own_process(7, 40.0, 1e9)]
+    );
+}
+
+#[test]
+fn a_clock_set_back_an_hour_keeps_the_saved_minutes_and_fills_the_others() {
+    let folder = TempFolder::new("clock-hour");
+    let hour = 60 * MINUTE;
+    let every_half_minute = |from: u64, to: u64, load: f64| {
+        (from..to)
+            .step_by(30)
+            .map(move |seconds| at_load(seconds, load))
+    };
+    // ChiBeChi did not run from minute 20 to minute 30. The clock goes back
+    // to minute 10 in the first half of the minute after the hour.
+    let samples = every_half_minute(0, 20 * MINUTE, 10.0)
+        .chain(every_half_minute(30 * MINUTE, hour + 30, 10.0))
+        .chain(every_half_minute(10 * MINUTE, hour, 90.0))
+        .chain(every_half_minute(hour + 30, hour + 2 * MINUTE, 30.0))
+        .chain([at_load(hour + 2 * MINUTE, 5.0)]);
+
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples.collect());
+
+    let expected: Vec<(u64, f64)> = (0..=61)
+        .map(|minute| {
+            let load = match minute {
+                20..30 => 90.0,
+                60 => 20.0,
+                61 => 30.0,
+                _ => 10.0,
+            };
+            (minute * MINUTE, load)
+        })
+        .collect();
+    assert_eq!(File::open(&folder).minutes(), expected);
+    for (minute, load) in expected {
+        assert_eq!(
+            saved_load(&monitor, minute),
+            vec![own_process(7, load, 1e9)]
+        );
+    }
+}
+
+#[test]
+fn a_clock_set_back_two_days_deletes_nothing() {
+    let folder = TempFolder::new("clock-days");
+    let mut samples = vec![at_load(0, 10.0), at_load(MINUTE, 10.0)];
+    samples.extend((0..5).map(|minute| at_load(2 * DAY + minute * MINUTE, 10.0)));
+    let file = |folder: &TempFolder| {
+        let file = File::open(folder);
+        (file.minutes(), file.samples())
+    };
+    quit(record(folder.open(HISTORY_SIZE_CAP), samples));
+    let (minutes, samples) = file(&folder);
+
+    // Through the two saved minutes and one more.
+    let again = [0, MINUTE, 2 * MINUTE, 3 * MINUTE].map(|seconds| at_load(seconds + 1, 90.0));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), again.to_vec());
+
+    let (minutes_after, samples_after) = file(&folder);
+    assert!(minutes.iter().all(|minute| minutes_after.contains(minute)));
+    assert!(samples.iter().all(|sample| samples_after.contains(sample)));
+    assert!(minutes_after.contains(&(2 * MINUTE, 90.0)));
+    // The past ranges end at the clock's new time.
+    let chart = monitor.total_cpu(TimeRange::OneHour).unwrap();
+    assert_eq!(chart.last().unwrap().timestamp, at(3 * MINUTE));
+}
+
+#[test]
+fn a_past_range_counts_each_minute_once_while_the_clock_is_behind() {
+    let folder = TempFolder::new("clock-range");
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            at_load(0, 10.0),
+            at_load(MINUTE, 40.0),
+            at_load(2 * MINUTE, 70.0),
+            // In a saved minute again: it shows what was saved of it, and the
+            // minute after "now" is not in the range.
+            at_load(MINUTE + 1, 90.0),
+        ],
+    );
+
+    let average = |monitor: &Monitor<FakePlatform>| {
+        monitor.saved_overview(TimeRange::OneHour).unwrap().tiles[0][0]
+            .value
+            .clone()
+    };
+    assert_eq!(average(&monitor), cpu(25.0));
+}
+
+#[test]
+fn a_restart_while_the_clock_is_behind_goes_on_with_the_minute_it_left() {
+    let folder = TempFolder::new("clock-restart");
+    let monitor = record_runs(
+        &folder,
+        vec![
+            vec![
+                at_load(0, 10.0),
+                at_load(MINUTE, 80.0),
+                // Quit in a saved minute, before the clock is back.
+                at_load(MINUTE - 1, 90.0),
+            ],
+            vec![at_load(MINUTE - 1, 90.0), at_load(MINUTE + 1, 20.0)],
+            // Quit in the minute in progress, and the clock goes back before
+            // the restart.
+            vec![
+                at_load(MINUTE - 1, 90.0),
+                at_load(MINUTE + 2, 20.0),
+                at_load(2 * MINUTE, 5.0),
+            ],
+        ],
+    );
+
+    assert_eq!(
+        File::open(&folder).minutes(),
+        vec![(0, 10.0), (MINUTE, 40.0)]
+    );
+    assert_eq!(saved_load(&monitor, 0), vec![own_process(7, 10.0, 1e9)]);
+    assert_eq!(
+        saved_load(&monitor, MINUTE),
+        vec![own_process(7, 40.0, 1e9)]
+    );
+}
+
+#[test]
+fn a_minute_saved_in_part_that_ended_keeps_that_part() {
+    let folder = TempFolder::new("clock-part");
+    // Quit in the first minute, a start in the third, then the clock goes
+    // back into the first.
+    let _monitor = record_runs(
+        &folder,
+        vec![
+            vec![at_load(0, 10.0), at_load(1, 10.0)],
+            vec![
+                at_load(2 * MINUTE, 20.0),
+                at_load(3 * MINUTE, 20.0),
+                at_load(30, 90.0),
+                at_load(4 * MINUTE, 20.0),
+            ],
+        ],
+    );
+
+    assert_eq!(
+        File::open(&folder).minutes(),
+        vec![(0, 10.0), (2 * MINUTE, 20.0), (3 * MINUTE, 20.0)]
+    );
+}
+
+#[test]
+fn a_minute_saved_with_no_value_takes_the_values_of_its_second_time() {
+    let folder = TempFolder::new("clock-unavailable");
+    let _monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            sample(0, Value::Unavailable(Unavailable::NotReported), vec![]),
+            at_load(MINUTE, 20.0),
+            at_load(1, 30.0),
+            at_load(MINUTE + 1, 20.0),
+            at_load(2 * MINUTE, 20.0),
+        ],
+    );
+
+    assert_eq!(
+        File::open(&folder).minutes(),
+        vec![(0, 30.0), (MINUTE, 20.0)]
+    );
+}
+
+#[test]
+fn a_clock_that_was_ahead_and_is_set_right_records_from_then_on() {
+    let folder = TempFolder::new("clock-ahead");
+    let ahead = 20 * DAY;
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![
+            at_load(ahead, 10.0),
+            at_load(ahead + MINUTE, 10.0),
+            at_load(0, 30.0),
+            at_load(MINUTE, 40.0),
+            at_load(2 * MINUTE, 50.0),
+        ],
+    ));
+
+    // Quit saves the minute the clock left too.
+    assert_eq!(
+        File::open(&folder).minutes(),
+        vec![
+            (0, 30.0),
+            (MINUTE, 40.0),
+            (2 * MINUTE, 50.0),
+            (ahead, 10.0),
+            (ahead + MINUTE, 10.0),
+        ]
+    );
+}
+
+#[test]
+fn a_finding_goes_to_the_minute_it_was_found_in_after_the_clock_went_back() {
+    let folder = TempFolder::new("clock-finding");
+    let hour = 60 * MINUTE;
+    // High memory pressure, which is a Finding once it lasts 30 seconds.
+    let pressure = |seconds| {
+        mac_sample(seconds, |sample| {
+            sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+        })
+    };
+    // The clock leaves a minute after its first Sample, and jumps forward
+    // past it at the end of an earlier minute that has a Finding.
+    let mut samples = vec![mac_sample(hour, |_| {})];
+    samples.extend((0..MINUTE).map(pressure));
+    samples.push(pressure(hour + MINUTE));
+
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
+
+    let with_finding = "SELECT count(*) FROM minutes WHERE finding_title IS NOT NULL";
+    let file = File::open(&folder);
+    assert_eq!(file.number("SELECT count(*) FROM minutes"), 2);
+    assert_eq!(file.number(with_finding), 1);
+    let finding = monitor
+        .saved_overview(TimeRange::TwentyFourHours)
+        .unwrap()
+        .finding;
+    assert_eq!(finding.unwrap().last, at(0));
 }
 
 #[test]

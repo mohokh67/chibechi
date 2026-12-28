@@ -19,6 +19,11 @@
 //! it goes on with them, so the minute is saved as if ChiBeChi never quit.
 //! They leave the file when that minute ends.
 //!
+//! A minute ends when a Sample of a later minute comes, and what is saved of
+//! it then stays. When the clock goes back, the minute it left goes on once the
+//! clock gets there again. A Sample in a minute that ended before is still
+//! saved itself, but counts for no average.
+//!
 //! The queries are on a [`HistoryReader`], which sees History as it was at
 //! one moment. A read of 30 days takes many milliseconds, so it must not
 //! keep anyone from recording the next Sample.
@@ -28,6 +33,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -267,9 +273,10 @@ pub struct History {
     /// Where the file is, for the readers.
     path: PathBuf,
     size_cap: u64,
-    /// The averages of the minute in progress. It is saved when the first
-    /// Sample of a later minute comes.
-    minute: Option<MinuteAverages>,
+    /// The averages of each minute that has not ended, by its start: the
+    /// minute in progress and, after the clock went back, the later one it
+    /// left. A minute is saved when the first Sample of a later one comes.
+    unfinished: BTreeMap<i64, MinuteAverages>,
     /// Total CPU load of each Sample that is not in the file yet, by its
     /// time in milliseconds.
     waiting: BTreeMap<i64, Value<f64>>,
@@ -309,7 +316,7 @@ impl History {
             connection,
             path: path.to_owned(),
             size_cap,
-            minute,
+            unfinished: minute.map(|m| (m.start, m)).into_iter().collect(),
             waiting: BTreeMap::new(),
             written: None,
             newest: None,
@@ -322,7 +329,8 @@ impl History {
     /// top Processes and top Finding of the minute before, then deletes data
     /// past its age and past the size cap, all in the same write.
     /// `top_finding` gives the top Finding at the end of that minute; it runs
-    /// only then.
+    /// only then. A Sample in a minute that ended before, because the clock
+    /// went back, leaves what was saved of that minute as it is.
     ///
     /// After a write that failed, the Samples keep waiting (for
     /// [`WAITS_AT_MOST`]) and the next Sample tries again.
@@ -333,31 +341,42 @@ impl History {
     ) -> Result<(), HistoryError> {
         let now = millis(sample.timestamp);
         let minute_start = start_of_minute(now);
-        self.newest = Some(sample.timestamp);
+        // The top Finding is of the Sample before, so of its minute.
+        let found_in = self
+            .newest
+            .replace(sample.timestamp)
+            .map(|newest| start_of_minute(millis(newest)));
         self.waiting
             .insert(now, sample.cpu.total_load_percent.clone());
-        let finished = match &mut self.minute {
-            Some(minute) if minute.start == minute_start => {
-                minute.add(sample);
-                None
-            }
-            _ => self
-                .minute
-                .replace(MinuteAverages::new(minute_start, sample)),
+        let ended = if self.finishes_minute(sample) {
+            let later = self.unfinished.split_off(&minute_start);
+            mem::replace(&mut self.unfinished, later)
+        } else {
+            BTreeMap::new()
         };
+        if let Some(minute) = self.unfinished.get_mut(&minute_start) {
+            minute.add(sample);
+        } else if !has_values(&self.connection, minute_start) {
+            self.unfinished
+                .insert(minute_start, MinuteAverages::new(minute_start, sample));
+        }
         let stretch = Some(start_of(now, span_millis(WRITE_EVERY)));
-        if finished.is_none() && self.written == stretch {
+        let newest_ended = ended.last_key_value().map(|(&start, _)| start);
+        if newest_ended.is_none() && self.written == stretch {
             return Ok(());
         }
         let size_cap = self.size_cap;
         let written = self.write(|transaction| {
-            let Some(finished) = finished else {
+            let Some(newest_ended) = newest_ended else {
                 return Ok(());
             };
-            let finished_start = finished.start;
-            save_minute(transaction, finished, top_finding().as_ref())?;
+            let finding = top_finding();
+            for (start, minute) in ended {
+                let finding = finding.as_ref().filter(|_| found_in == Some(start));
+                save_minute(transaction, minute, finding)?;
+            }
             delete_old_data(transaction, now)?;
-            keep_under_size_cap(transaction, size_cap, finished_start)
+            keep_under_size_cap(transaction, size_cap, newest_ended)
         });
         match written {
             Ok(()) => self.written = stretch,
@@ -369,29 +388,36 @@ impl History {
         Ok(written?)
     }
 
-    /// Whether recording `sample` finishes the minute in progress, so
-    /// [`History::record`] asks for the top Finding.
+    /// Whether recording `sample` finishes a minute, so [`History::record`]
+    /// asks for the top Finding.
     pub(crate) fn finishes_minute(&self, sample: &Sample) -> bool {
         let minute_start = start_of_minute(millis(sample.timestamp));
-        self.minute
-            .as_ref()
-            .is_some_and(|minute| minute.start != minute_start)
+        self.unfinished
+            .first_key_value()
+            .is_some_and(|(&start, _)| start < minute_start)
     }
 
     /// Saves the waiting Samples, and the averages and top Processes of the
     /// minute in progress, from the Samples it has so far, without a Finding.
     /// Call it before ChiBeChi quits, so that no Sample is lost and that
     /// minute keeps its average after its Samples are deleted. The next
-    /// [`History::open`] goes on with that minute.
+    /// [`History::open`] goes on with that minute. The minute the clock left
+    /// when it went back is saved too, and goes on only when no earlier one is
+    /// in progress.
     pub fn save_minute_in_progress(&mut self) -> Result<(), HistoryError> {
-        let Some(minute) = self.minute.take() else {
-            return Ok(self.write(|_| Ok(()))?);
-        };
-        let averages =
-            serde_json::to_string(&minute).map_err(|error| HistoryError(error.to_string()))?;
+        let unfinished = mem::take(&mut self.unfinished);
+        let averages = unfinished
+            .first_key_value()
+            .map(|(_, minute)| serde_json::to_string(minute))
+            .transpose()
+            .map_err(|error| HistoryError(error.to_string()))?;
         self.write(|transaction| {
-            save_minute(transaction, minute, None)?;
-            transaction.execute("INSERT INTO minute_at_quit VALUES (?1)", [averages])?;
+            for minute in unfinished.into_values() {
+                save_minute(transaction, minute, None)?;
+            }
+            if let Some(averages) = averages {
+                transaction.execute("INSERT INTO minute_at_quit VALUES (?1)", [averages])?;
+            }
             Ok(())
         })?;
         Ok(())
@@ -430,9 +456,9 @@ impl History {
         Ok(HistoryReader {
             connection,
             waiting: self.waiting.clone(),
-            minute: self.minute.as_ref().map(|minute| {
+            minute: self.unfinished.first_key_value().map(|(&start, minute)| {
                 let averages = minute.metrics.each_ref().map(Average::value);
-                (minute.start, Averages(averages))
+                (start, Averages(averages))
             }),
             newest: self.newest,
         })
@@ -448,7 +474,8 @@ pub struct HistoryReader {
     /// In a transaction, which keeps the file as it was.
     connection: Connection,
     waiting: BTreeMap<i64, Value<f64>>,
-    /// The start of the minute in progress and its averages so far.
+    /// The start of the minute in progress and its averages so far. While the
+    /// clock is back in a minute that ended before, the later one it left.
     minute: Option<(i64, Averages)>,
     /// "Now" for the past ranges: the time of the newest Sample, or `None`
     /// before the first one since ChiBeChi started.
@@ -837,12 +864,27 @@ impl Average {
 
 /// The averages of the minute ChiBeChi quit in, or `None` when that minute
 /// has ended. Averages that cannot be read count as none: what Quit saved of
-/// that minute stays, unless ChiBeChi records in it again.
+/// that minute then stays as it is.
 fn minute_at_quit(connection: &Connection) -> rusqlite::Result<Option<MinuteAverages>> {
     let averages: Option<String> = connection
         .query_row("SELECT averages FROM minute_at_quit", [], |row| row.get(0))
         .optional()?;
     Ok(averages.and_then(|averages| serde_json::from_str(&averages).ok()))
+}
+
+/// Whether the file has a value of a metric for the minute that starts at
+/// `start`. A minute that cannot be read counts as one without.
+fn has_values(connection: &Connection, start: i64) -> bool {
+    let sql = format!("SELECT {} FROM minutes WHERE minute = ?1", metric_columns());
+    let has_values = connection.prepare_cached(&sql).and_then(|mut statement| {
+        statement.query_row([start], |row| {
+            Ok((0..SavedMetric::ALL.len()).any(|index| {
+                row.get_ref(index)
+                    .is_ok_and(|value| read_number(value).available().is_some())
+            }))
+        })
+    });
+    has_values.unwrap_or(false)
 }
 
 /// Saves a minute: its averages, the Level and title of `top_finding`, and
