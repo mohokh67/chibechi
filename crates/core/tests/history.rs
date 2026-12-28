@@ -512,9 +512,328 @@ fn a_minute_saved_at_quit_and_in_progress_again_counts_once() {
     let monitor = record(folder.open(HISTORY_SIZE_CAP), samples_at(6..=9));
 
     let overview = monitor.saved_overview(TimeRange::OneHour).unwrap();
-    assert_eq!(overview.tiles[0][0].value, cpu(7.5));
+    assert_eq!(overview.tiles[0][0].value, cpu(4.5));
     let chart = monitor.total_cpu(TimeRange::TwentyFourHours).unwrap();
-    assert_eq!(chart.last().unwrap().value, cpu(7.5));
+    assert_eq!(chart.last().unwrap().value, cpu(4.5));
+}
+
+/// Records each of `runs` with a ChiBeChi of its own, which quits before the
+/// next one starts. The last one still runs.
+fn record_runs(folder: &TempFolder, runs: Vec<Vec<Sample>>) -> Monitor<FakePlatform> {
+    let mut running = None;
+    for samples in runs {
+        if let Some(monitor) = running.take() {
+            quit(monitor);
+        }
+        running = Some(record(folder.open(HISTORY_SIZE_CAP), samples));
+    }
+    running.unwrap()
+}
+
+/// The first Sample of the minute after [`START`]'s. It ends that minute and
+/// has no value itself, so a range shows that minute alone.
+fn next_minute() -> Sample {
+    sample(MINUTE, Value::default(), vec![])
+}
+
+#[test]
+fn a_minute_with_a_restart_in_it_averages_all_its_samples() {
+    let folder = TempFolder::new("restart-average");
+    let at_load = |seconds, load, gpu| {
+        mac_sample(seconds, |sample| {
+            sample.cpu.total_load_percent = cpu(load);
+            sample.gpu.load_percent = gpu;
+            sample.disk.read_bytes_per_second = Value::Unavailable(Unavailable::NotReported);
+        })
+    };
+    let no_gpu = || Value::Unavailable(Unavailable::NotReported);
+    let monitor = record_runs(
+        &folder,
+        vec![
+            vec![
+                at_load(0, 10.0, Value::Available(40.0)),
+                at_load(1, 10.0, no_gpu()),
+                at_load(2, 10.0, no_gpu()),
+            ],
+            vec![at_load(30, 90.0, Value::Available(80.0)), next_minute()],
+        ],
+    );
+
+    let tiles = saved_tiles(&monitor, TimeRange::OneHour);
+    // Three Samples of 10% and one of 90%.
+    assert_eq!(tiles[0], ("Total CPU load", cpu(30.0)));
+    // One read before the restart and one after it: an unavailable value
+    // counts for nothing.
+    assert_eq!(tiles[3], ("GPU load", Value::Available(60.0)));
+    assert_eq!(tiles[4].0, "Disk read speed");
+    assert_eq!(tiles[4].1.available(), None);
+}
+
+/// A minute of Samples in which every saved metric and 60 Processes change
+/// all the time. Processes start and end, change places in the top 20, and
+/// one PID goes to another Process.
+fn eventful_minute() -> Vec<Sample> {
+    (0..MINUTE)
+        .map(|seconds| {
+            // Whole numbers, so that sums have no rounding to compare.
+            let value = |step: u64| Value::Available((seconds * step % 97) as f64);
+            mac_sample(seconds, |sample| {
+                sample.cpu.total_load_percent = value(7);
+                sample.memory.wired_bytes = value(11);
+                sample.memory.pressure = Value::Available(if seconds < 20 {
+                    MemoryPressure::Normal
+                } else {
+                    MemoryPressure::Warning
+                });
+                sample.gpu.load_percent = if seconds % 3 == 0 {
+                    value(13)
+                } else {
+                    Value::Unavailable(Unavailable::NotReported)
+                };
+                sample.disk.write_bytes_per_second = value(17);
+                sample.sensors.chip_temperature = value(19);
+                sample.sensors.slow_read_at = Some(at(seconds - seconds % 5));
+                let processes = (1..=60).filter(|pid| (seconds + u64::from(*pid)) % 50 > 9);
+                sample.processes = Value::Available(
+                    processes
+                        .map(|pid| {
+                            let used = |step: u64| (seconds * step * u64::from(pid) % 101) as f64;
+                            let mut process = own_process(pid, used(3), used(5));
+                            let reused = pid % 10 == 0 && seconds >= 25;
+                            process.pid_version = Value::Available(if reused { 2 } else { 1 });
+                            if reused {
+                                process.name = format!("new-{pid}");
+                            }
+                            process
+                        })
+                        .chain([protected_process(1000)])
+                        .collect(),
+                );
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn restarts_in_a_minute_change_nothing_that_is_saved_of_it() {
+    let saved = |test: &str, quits_at: &[usize]| {
+        let folder = TempFolder::new(test);
+        let mut runs = Vec::new();
+        let mut samples = eventful_minute();
+        for &quit_at in quits_at.iter().rev() {
+            runs.insert(0, samples.split_off(quit_at));
+        }
+        runs.insert(0, samples);
+        runs.last_mut().unwrap().push(next_minute());
+        let monitor = record_runs(&folder, runs);
+        (
+            saved_tiles(&monitor, TimeRange::OneHour)
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect::<Vec<_>>(),
+            monitor.processes_at(at(0)).unwrap(),
+        )
+    };
+    let (tiles, processes) = saved("no-restart", &[]);
+    assert!(processes.len() > 20, "{}", processes.len());
+
+    for (test, quits_at) in [
+        ("one-restart", &[30][..]),
+        ("early-restart", &[1]),
+        ("late-restart", &[59]),
+        ("many-restarts", &[3, 20, 21, 40, 55]),
+    ] {
+        let (tiles_after, processes_after) = saved(test, quits_at);
+        assert_eq!(tiles_after, tiles, "{test}");
+        assert_eq!(processes_after, processes, "{test}");
+    }
+}
+
+#[test]
+fn a_minute_with_a_restart_in_it_keeps_the_top_processes_of_the_whole_minute() {
+    let folder = TempFolder::new("restart-processes");
+    // 20 Processes that use more than the ones below, for the whole minute.
+    let steady = || (1..=20).map(|pid| own_process(pid, 50.0, 5e9));
+    let with = |others: Vec<Process>| steady().chain(others).collect::<Vec<_>>();
+    let version = |process: Process, version: u32| Process {
+        pid_version: Value::Available(version),
+        ..process
+    };
+    let named = |process: Process, name: &str| Process {
+        name: name.into(),
+        ..process
+    };
+    let before = with(vec![
+        // Not in the top 20 before the restart, in it after.
+        version(own_process(100, 0.0, 1e6), 1),
+        // The other way round: not in the top 20 of the whole minute.
+        version(own_process(101, 90.0, 1e6), 1),
+        // Its PID goes to another Process.
+        named(version(own_process(102, 90.0, 9e9), 1), "ended"),
+        // Only before the restart.
+        own_process(103, 70.0, 1e6),
+    ]);
+    let after = with(vec![
+        version(own_process(100, 120.0, 1e6), 1),
+        version(own_process(101, 0.0, 1e6), 1),
+        named(version(own_process(102, 60.0, 6e9), 2), "started"),
+        // Only after the restart.
+        own_process(104, 80.0, 1e6),
+    ]);
+    let monitor = record_runs(
+        &folder,
+        vec![
+            vec![sample(0, cpu(10.0), before)],
+            vec![sample(30, cpu(10.0), after), next_minute()],
+        ],
+    );
+
+    let saved = monitor.processes_at(at(0)).unwrap();
+
+    let others: Vec<Process> = saved
+        .into_iter()
+        .filter(|process| process.pid > 20)
+        .collect();
+    assert_eq!(
+        others,
+        vec![
+            own_process(100, 60.0, 1e6),
+            named(own_process(102, 60.0, 6e9), "started"),
+            own_process(103, 70.0, 1e6),
+            own_process(104, 80.0, 1e6),
+        ]
+    );
+}
+
+#[test]
+fn a_restart_in_a_later_minute_leaves_the_minute_saved_at_quit_as_it_is() {
+    let folder = TempFolder::new("restart-later");
+    // High memory pressure, which is a Finding once it lasts 30 seconds.
+    let samples = |seconds: std::ops::Range<u64>, load: f64| -> Vec<Sample> {
+        seconds
+            .map(|seconds| {
+                mac_sample(seconds, |sample| {
+                    sample.cpu.total_load_percent = cpu(load);
+                    sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+                    sample.processes = Value::Available(vec![own_process(100, load, 1e9)]);
+                })
+            })
+            .collect()
+    };
+    let monitor = record_runs(
+        &folder,
+        vec![
+            samples(0..40, 10.0),
+            samples(3 * MINUTE..4 * MINUTE + 1, 70.0),
+        ],
+    );
+
+    let file = File::open(&folder);
+    assert_eq!(file.number("SELECT count(*) FROM minutes"), 2);
+    assert_eq!(
+        monitor.processes_at(at(0)).unwrap(),
+        vec![own_process(100, 10.0, 1e9)]
+    );
+    // Quit saves no Finding, and those of a later minute are not of this one.
+    let first = START * 1000;
+    assert_eq!(
+        file.number(&format!(
+            "SELECT count(*) FROM minutes
+             WHERE minute = {first} AND total_cpu = 10.0 AND finding_title IS NULL"
+        )),
+        1
+    );
+    let finding = monitor.saved_overview(TimeRange::OneHour).unwrap().finding;
+    assert_eq!(finding.unwrap().last, at(3 * MINUTE));
+}
+
+#[test]
+fn a_minute_with_a_restart_in_it_gets_its_finding_when_it_ends() {
+    let folder = TempFolder::new("restart-finding");
+    let samples = |seconds: std::ops::Range<u64>| -> Vec<Sample> {
+        seconds
+            .map(|seconds| {
+                mac_sample(seconds, |sample| {
+                    sample.memory.pressure = Value::Available(MemoryPressure::Warning);
+                })
+            })
+            .collect()
+    };
+    let monitor = record_runs(&folder, vec![samples(0..10), samples(12..MINUTE + 1)]);
+
+    let finding = monitor.saved_overview(TimeRange::OneHour).unwrap().finding;
+    let finding = finding.expect("the minute ended with a Finding");
+    assert_eq!((finding.minutes, finding.last), (1, at(0)));
+}
+
+#[test]
+fn a_crash_after_a_restart_keeps_what_quit_saved_of_the_minute() {
+    let folder = TempFolder::new("restart-crash");
+    let at_load = |seconds, load| sample(seconds, cpu(load), vec![own_process(7, load, 1e9)]);
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![at_load(0, 10.0), at_load(1, 10.0)],
+    ));
+    // This one crashes, so nothing saves the averages with its Samples.
+    drop(record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![at_load(10, 50.0)],
+    ));
+
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![at_load(20, 40.0), next_minute()],
+    );
+
+    assert_eq!(
+        saved_tiles(&monitor, TimeRange::OneHour)[0],
+        ("Total CPU load", cpu(20.0))
+    );
+    assert_eq!(
+        monitor.processes_at(at(0)).unwrap(),
+        vec![own_process(7, 20.0, 1e9)]
+    );
+}
+
+#[test]
+fn a_clock_set_back_before_a_restart_loses_no_minute_saved_at_quit() {
+    let minutes = |folder: &TempFolder| -> Vec<(u64, f64)> {
+        let file = File::open(folder);
+        let mut statement = file
+            .0
+            .prepare("SELECT minute, total_cpu FROM minutes ORDER BY minute")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get(1)?)))
+            .unwrap()
+            .map(|row| row.unwrap())
+            .map(|(minute, load)| (minute as u64 / 1000 - START, load))
+            .collect()
+    };
+    let at_load = |seconds, load| sample(seconds, cpu(load), vec![]);
+    let last = 2 * MINUTE;
+
+    // Back to an earlier second of the same minute.
+    let folder = TempFolder::new("restart-clock-minute");
+    let _monitor = record_runs(
+        &folder,
+        vec![
+            vec![at_load(last + 30, 10.0), at_load(last + 40, 10.0)],
+            vec![at_load(last + 20, 40.0), at_load(last + MINUTE, 5.0)],
+        ],
+    );
+    assert_eq!(minutes(&folder), vec![(last, 20.0)]);
+
+    // Back to an earlier minute.
+    let folder = TempFolder::new("restart-clock-earlier");
+    let _monitor = record_runs(
+        &folder,
+        vec![
+            vec![at_load(last + 30, 10.0), at_load(last + 40, 10.0)],
+            vec![at_load(0, 40.0), at_load(MINUTE, 50.0)],
+        ],
+    );
+    assert_eq!(minutes(&folder), vec![(0, 40.0), (last, 10.0)]);
 }
 
 #[test]
@@ -1549,4 +1868,111 @@ fn a_history_file_of_layout_1_keeps_its_minutes_and_gains_the_overview_metrics()
     let tiles = saved_tiles(&monitor, TimeRange::OneHour);
     assert_eq!(tiles[0], ("Total CPU load", cpu(35.0)));
     assert_eq!(tiles[3], ("GPU load", Value::Available(30.0)));
+}
+
+/// What layout 2 adds to [`LAYOUT_1`].
+const LAYOUT_2: &str = "
+    ALTER TABLE minutes ADD COLUMN memory_pressure ANY;
+    ALTER TABLE minutes ADD COLUMN memory_used ANY;
+    ALTER TABLE minutes ADD COLUMN gpu_load ANY;
+    ALTER TABLE minutes ADD COLUMN disk_read ANY;
+    ALTER TABLE minutes ADD COLUMN disk_write ANY;
+    ALTER TABLE minutes ADD COLUMN download ANY;
+    ALTER TABLE minutes ADD COLUMN upload ANY;
+    ALTER TABLE minutes ADD COLUMN chip_temperature ANY;
+    ALTER TABLE minutes ADD COLUMN system_power ANY;
+    ALTER TABLE minutes ADD COLUMN finding_level INTEGER;
+    ALTER TABLE minutes ADD COLUMN finding_title TEXT;
+    PRAGMA user_version = 2;
+";
+
+#[test]
+fn a_history_file_of_layout_2_keeps_its_data_and_goes_on_after_a_restart() {
+    let folder = TempFolder::new("layout-2");
+    let connection = rusqlite::Connection::open(folder.history_file()).unwrap();
+    connection.execute_batch(LAYOUT_1).unwrap();
+    connection.execute_batch(LAYOUT_2).unwrap();
+    let start = START * 1000;
+    connection
+        .execute_batch(&format!(
+            "INSERT INTO samples VALUES ({start}, 20.0);
+             INSERT INTO minutes (minute, total_cpu, gpu_load, finding_level, finding_title)
+                 VALUES ({start}, 20.0, 40.0, 1, 'Memory pressure is high');
+             INSERT INTO minute_processes
+                 VALUES ({start}, 7, 'process-7', 'alice',
+                         '/Applications/Process 7.app/Contents/MacOS/p7', 5.0, 1e9, 4.0);"
+        ))
+        .unwrap();
+    drop(connection);
+
+    let at_load = |seconds, load| sample(seconds, cpu(load), vec![]);
+    let monitor = record_runs(
+        &folder,
+        vec![
+            vec![at_load(MINUTE, 40.0)],
+            vec![at_load(MINUTE + 30, 80.0), at_load(2 * MINUTE, 100.0)],
+        ],
+    );
+
+    assert_eq!(
+        all_total_cpu(&history(&monitor))[0],
+        point(0, cpu(20.0)),
+        "the Sample of the old file"
+    );
+    let tiles = saved_tiles(&monitor, TimeRange::OneHour);
+    // Minutes of 20%, 60% and 100%.
+    assert_eq!(tiles[0], ("Total CPU load", cpu(60.0)));
+    assert_eq!(tiles[3], ("GPU load", Value::Available(40.0)));
+    assert_eq!(
+        monitor.processes_at(at(0)).unwrap(),
+        vec![own_process(7, 5.0, 1e9)]
+    );
+    let finding = monitor.saved_overview(TimeRange::OneHour).unwrap().finding;
+    assert_eq!(finding.unwrap().title, "Memory pressure is high");
+}
+
+#[test]
+fn the_averages_quit_leaves_for_a_restart_go_when_their_minute_ends() {
+    let folder = TempFolder::new("quit-averages");
+    let left = "SELECT count(*) FROM minute_at_quit";
+    let process = || vec![own_process(7, 1.0, 1e9)];
+
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![sample(0, cpu(10.0), process())],
+    ));
+    assert_eq!(File::open(&folder).number(left), 1);
+    // A second Quit in that minute replaces them.
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![sample(5, cpu(10.0), process())],
+    ));
+    assert_eq!(File::open(&folder).number(left), 1);
+
+    let _monitor = record(folder.open(HISTORY_SIZE_CAP), vec![next_minute()]);
+    assert_eq!(File::open(&folder).number(left), 0);
+}
+
+#[test]
+fn averages_from_quit_that_cannot_be_read_do_not_stop_history() {
+    let folder = TempFolder::new("damaged-quit-averages");
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![sample(0, cpu(10.0), vec![])],
+    ));
+    File::open(&folder)
+        .0
+        .execute("UPDATE minute_at_quit SET averages = '{}'", [])
+        .unwrap();
+
+    let monitor = record(
+        folder.open(HISTORY_SIZE_CAP),
+        vec![sample(MINUTE, cpu(30.0), vec![])],
+    );
+
+    // What Quit saved of the minute itself is still there.
+    assert_eq!(
+        saved_tiles(&monitor, TimeRange::OneHour)[0],
+        ("Total CPU load", cpu(20.0))
+    );
 }
