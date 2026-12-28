@@ -124,8 +124,9 @@ jobs:
             exit 1
           fi
 
-      # Only the scripts and the bundle files of the tagged commit: this job
-      # builds nothing. Checked out before anything from the build job
+      # Only the scripts, the bundle files and the font licenses of the tagged
+      # commit (LICENSE comes with any sparse checkout): this job builds
+      # nothing. Checked out before anything from the build job
       # arrives.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -134,6 +135,7 @@ jobs:
             scripts
             bundle
             packaging
+            crates/app/fonts
 
       # The build job ran dependency code, so nothing it made goes into the
       # workspace: every path below is a new folder in the runner's temp.

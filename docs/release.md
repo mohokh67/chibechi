@@ -9,7 +9,7 @@ build (no secrets, read-only token)
   pack dist/ as binaries.tar, pass its SHA-256 to the next job, upload it as an artifact
 
 release (environment "release", needs build, runs no cargo)
-  check the secrets; check out only scripts/, bundle/ and packaging/ of the tagged commit
+  check the secrets; check out only scripts/, bundle/, packaging/, crates/app/fonts/ and the files at the root of the tagged commit
   take the version from the tag, not from the build job
   download the artifact into a new temp folder outside the workspace; it must hold binaries.tar only
   check its SHA-256, unpack only chibechi, chibechi-helper and version into another new temp folder
