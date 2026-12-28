@@ -19,7 +19,7 @@
 - `FakePlatform::with_detail(target, fields)` sets what `process_detail` returns; a running Process without it gets `DetailFields::default()` (every field `NotRecorded`). `detail_reads()` lists every read, so tests prove nothing is read for a Process that ended, got its PID reused or has no PID version.
 - Ports tests build their sockets in code (`crates/core/tests/ports.rs`); never commit a recorded socket list, which shows where the user's Mac connects. The live Ports tests open their own listeners and connections and call `watch_ports(true)` first.
 - App grouping, the three views and App actions are tested in `crates/core/tests/apps.rs`. The live App Quit test acts only on an App it builds and opens itself (`TestApp`, a stay-open AppleScript App from `osacompile -s`, ended on drop). Its quit handler leaves a file, which a signal would not, so the test proves the quit Apple event arrived.
-- History tests (`crates/core/tests/history.rs`) record through `Monitor::with_history` to a real SQLite file in a temp folder, with Samples built in code at chosen timestamps, so 30 days take a few Samples.
+- History tests (`crates/core/tests/history.rs`) record through `Monitor::with_history` to a real SQLite file in a temp folder, with Samples built in code at chosen timestamps, so 30 days take a few Samples. After a jump of the time, old data is deleted only once an hour is recorded: put `hour_before` in front of the Sample that has to delete it.
 - Wi-Fi tests (`crates/core/tests/wifi.rs`) build their Samples in code, with documentation addresses (192.0.2.0/24, 2001:db8::/32). The live Wi-Fi test never prints the Wi-Fi details it reads.
 
 ## App tests
