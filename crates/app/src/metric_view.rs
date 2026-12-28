@@ -15,8 +15,9 @@ use gpui::{
     MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
     canvas, div, px, relative,
 };
+use gpui_base::{PlotTheme, Spring};
 use gpui_component::{
-    ActiveTheme, Sizable, StyledExt,
+    ActiveTheme, Sizable, StyledExt, Theme,
     button::{Button, ButtonVariants},
     chart::LineChart,
     h_flex,
@@ -561,6 +562,22 @@ fn line<T: Datum>(
         .appear(false)
         .name(metric.name)
         .tooltip_value(move |datum: &T, _| value_and_level(&metric, &datum.point().value).into())
+}
+
+/// Sets whether the line and the dot that mark the value under the pointer glide
+/// to the next value, on every chart, or are there at once. They glide at first,
+/// and again after each change of the theme.
+pub fn set_glide(glide: bool, cx: &mut App) {
+    if glide {
+        // Puts gpui-component's own motion back.
+        Theme::sync_base(cx);
+    } else {
+        // Not `Spring::with_travel(false)`: the chart's tooltip sets that itself.
+        let at_once = Spring::new(Duration::ZERO);
+        let theme = gpui_base::Theme::global_mut(cx);
+        let motion = theme.plot.motion().clone().with_pointer(at_once);
+        theme.plot = PlotTheme::new().with_motion(motion);
+    }
 }
 
 /// The box a chart draws in.

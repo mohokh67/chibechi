@@ -15,9 +15,9 @@ chibechi-helper = { path = "crates/helper" }
 gpui = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9" }
 gpui_platform = { git = "https://github.com/zed-industries/gpui", rev = "531fd5df2f7fb9c6f8406f885c5254dfa5755ba9", default-features = false, features = ["font-kit", "runtime_shaders"] }
 gpui-component = { git = "https://github.com/longbridge/gpui-kit", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f" }
-# The base of gpui-component, for its scroll-to-the-focused-control wrapper,
-# which gpui-component does not export. Same repository and rev, so it adds
-# nothing to the build.
+# The base of gpui-component, for its scroll-to-the-focused-control wrapper and
+# the motion of its charts, which gpui-component does not export. Same
+# repository and rev, so it adds nothing to the build.
 gpui-base = { git = "https://github.com/longbridge/gpui-kit", rev = "9c586e3a6ee147841a75aed97a33dcc8f47a870f" }
 # gpui-component's icons. gpui-component leaves out their data, so without this
 # every icon draws nothing. Same repository and rev as gpui-component.
