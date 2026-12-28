@@ -442,21 +442,24 @@ impl HistoryReader {
     }
 
     /// Total CPU load from `from` to `to`, oldest first: every Sample
-    /// recorded in that time, waiting or in the file, and before the oldest
-    /// one in the file, 1-minute averages. A 1-minute average is timed at the
-    /// start of its minute.
+    /// recorded in that time, waiting or in the file, and before the minute of
+    /// the oldest one in the file, 1-minute averages. A 1-minute average is
+    /// timed at the start of its minute.
     pub fn total_cpu(&self, from: Timestamp, to: Timestamp) -> Result<Vec<Point>, HistoryError> {
         let mut statement = self.connection.prepare_cached(
+            // Only a minute that ended before the oldest Sample shows its
+            // average: a later one still has its Samples, because they are
+            // deleted by whole minutes.
             "SELECT minute, total_cpu FROM minutes
                  WHERE minute BETWEEN ?1 AND ?2
-                     AND minute < ifnull((SELECT min(timestamp) FROM samples), ?2 + 1)
+                     AND minute <= ifnull((SELECT min(timestamp) FROM samples) - ?3, ?2)
              UNION ALL
              SELECT timestamp, total_cpu FROM samples WHERE timestamp BETWEEN ?1 AND ?2
              ORDER BY 1",
         )?;
         let (from, to) = (millis(from), millis(to));
         let mut points: Vec<Point> = statement
-            .query_map(params![from, to], |row| {
+            .query_map(params![from, to, MINUTE_MILLIS], |row| {
                 Ok(Point {
                     timestamp: timestamp(row.get(0)?),
                     value: read_number(row.get_ref(1)?),

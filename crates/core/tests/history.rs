@@ -518,6 +518,97 @@ fn a_minute_saved_at_quit_and_in_progress_again_counts_once() {
 }
 
 #[test]
+fn a_new_files_first_minute_shows_once_after_a_restart() {
+    let folder = TempFolder::new("first-minute-restart");
+    // The first Sample ever comes 25 s into its minute.
+    let minute = 2 * 60 * MINUTE;
+    let before = minute + 25..=minute + 34;
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        samples_at(before.clone()),
+    ));
+
+    let reopened = folder.open(HISTORY_SIZE_CAP);
+    assert_eq!(
+        all_total_cpu(&reopened.reader().unwrap()),
+        points_at(before.clone())
+    );
+
+    // ChiBeChi records again in the same minute, so the average in the file
+    // is of only some of the minute's Samples.
+    let after = minute + 45..=minute + 54;
+    let monitor = record(reopened, samples_at(after.clone()));
+    assert_eq!(
+        all_total_cpu(&history(&monitor)),
+        points_at(before.chain(after))
+    );
+    let load = |seconds: f64| cpu(minute as f64 + seconds);
+    assert_eq!(
+        monitor.total_cpu(TimeRange::OneHour).unwrap(),
+        range_points(
+            minute + 50 - (RANGE_POINTS as u64 - 1) * 10,
+            10,
+            // No point before the first Sample.
+            &[
+                (RANGE_POINTS - 4, load(27.0)),
+                (RANGE_POINTS - 3, load(32.0)),
+                (RANGE_POINTS - 2, load(47.0)),
+                (RANGE_POINTS - 1, load(52.0)),
+            ]
+        )
+    );
+}
+
+#[test]
+fn a_new_files_first_minute_shows_once_after_it_ends() {
+    let folder = TempFolder::new("first-minute-end");
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples_at(25..=65));
+
+    assert_eq!(all_total_cpu(&history(&monitor)), points_at(25..=65));
+}
+
+#[test]
+fn averages_end_where_the_samples_left_after_24_hours_begin() {
+    let folder = TempFolder::new("border");
+    let at_30_percent = |seconds: &[u64]| -> Vec<Sample> {
+        seconds
+            .iter()
+            .map(|&seconds| sample(seconds, cpu(30.0), vec![]))
+            .collect()
+    };
+    let times = |history: &HistoryReader| -> Vec<Timestamp> {
+        let points = all_total_cpu(history);
+        assert!(points.iter().all(|point| point.value == cpu(30.0)));
+        points.iter().map(|point| point.timestamp).collect()
+    };
+    // Quit and start again in the middle of the third minute.
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        at_30_percent(&[10, 40, 70, 100, 130, 140]),
+    ));
+    let mut monitor = Monitor::with_history(
+        FakePlatform::new(at_30_percent(&[160, 170, DAY + 150, DAY + 190])),
+        folder.open(HISTORY_SIZE_CAP),
+    );
+
+    for _ in 0..3 {
+        monitor.take_sample();
+    }
+    // Only the first two minutes are past 24 hours.
+    assert_eq!(
+        times(&history(&monitor)),
+        [0, 60, 130, 140, 160, 170, DAY + 150].map(at)
+    );
+    // A minute later the third minute is too.
+    monitor.take_sample();
+    assert_eq!(
+        times(&history(&monitor)),
+        [0, 60, 120, DAY + 150, DAY + 190].map(at)
+    );
+    assert_eq!(monitor.history_error(), None);
+}
+
+#[test]
 fn a_history_that_cannot_be_read_says_so() {
     let folder = TempFolder::new("reader-error");
     let monitor = record(folder.open(HISTORY_SIZE_CAP), samples_at(0..=5));
