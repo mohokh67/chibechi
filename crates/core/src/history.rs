@@ -11,6 +11,11 @@
 //! Past its size cap, the oldest minutes go first. "Now" is always the
 //! newest Sample's timestamp, never the clock.
 //!
+//! A clock that is far ahead looks the same as a Mac that was off for that
+//! long. So after a jump of the time, however far, no age counts to the new
+//! time until an hour is recorded there ([`SETTLES_AFTER`]). The size cap
+//! holds meanwhile.
+//!
 //! Samples wait in memory and go to the file together, once in each
 //! [`WRITE_EVERY`]. Every query counts the waiting ones too.
 //!
@@ -56,6 +61,10 @@ pub const HISTORY_SIZE_CAP: u64 = 500_000_000;
 const DETAIL_SPAN: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long History keeps 1-minute averages and the top Processes.
 const AVERAGE_SPAN: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// How much ChiBeChi records after a jump of the time before ages count to
+/// the new time. A clock that is ahead for less than this makes no data too
+/// old. After a real break, old data stays until this much is recorded.
+const SETTLES_AFTER: Duration = Duration::from_secs(60 * 60);
 /// How many Processes History keeps for each resource, each minute.
 const TOP_COUNT: usize = 20;
 const MINUTE_MILLIS: i64 = 60_000;
@@ -964,8 +973,11 @@ fn save_minute(
 
 /// Deletes Samples older than [`DETAIL_SPAN`] (whole minutes only, so a
 /// minute is either every Sample or one average) and averages older than
-/// [`AVERAGE_SPAN`].
+/// [`AVERAGE_SPAN`], both counted back from [`settled_time`].
 fn delete_old_data(transaction: &Transaction, now: i64) -> rusqlite::Result<()> {
+    let Some(now) = settled_time(transaction, now)? else {
+        return Ok(());
+    };
     let detail_from = start_of_minute(now - span_millis(DETAIL_SPAN));
     let average_from = now - span_millis(AVERAGE_SPAN);
     transaction.execute("DELETE FROM samples WHERE timestamp < ?1", [detail_from])?;
@@ -975,6 +987,25 @@ fn delete_old_data(transaction: &Transaction, now: i64) -> rusqlite::Result<()> 
         [average_from],
     )?;
     Ok(())
+}
+
+/// The time that ages count back from: [`SETTLES_AFTER`] after the start of
+/// the 60th newest minute in the file, and never after `now`. While ChiBeChi
+/// records without a break that is the start of the minute in progress. After
+/// a jump of the time it goes on from before the jump, a minute for each
+/// minute recorded, and reaches `now` with the 60th. `None` while the file
+/// has fewer minutes. Minutes after `now`, from a clock that was ahead, do
+/// not count.
+fn settled_time(transaction: &Transaction, now: i64) -> rusqlite::Result<Option<i64>> {
+    let settles_after = span_millis(SETTLES_AFTER);
+    let oldest: Option<i64> = transaction
+        .prepare_cached(
+            "SELECT minute FROM minutes WHERE minute <= ?1
+             ORDER BY minute DESC LIMIT 1 OFFSET ?2",
+        )?
+        .query_row([now, settles_after / MINUTE_MILLIS - 1], |row| row.get(0))
+        .optional()?;
+    Ok(oldest.map(|oldest| now.min(oldest + settles_after)))
 }
 
 /// Deletes the oldest minute of data, again and again, until the file fits

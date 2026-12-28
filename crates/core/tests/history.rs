@@ -175,6 +175,26 @@ fn point(seconds: u64, value: Value<f64>) -> Point {
     }
 }
 
+/// What a past range shows of `samples` while History has every Sample.
+fn points_of(samples: &[Sample]) -> Vec<Point> {
+    samples
+        .iter()
+        .map(|sample| Point {
+            timestamp: sample.timestamp,
+            value: sample.cpu.total_load_percent.clone(),
+        })
+        .collect()
+}
+
+/// A Sample a minute for the hour before `seconds`. After a jump of the time,
+/// History deletes old data only once that much is recorded.
+fn hour_before(seconds: u64) -> Vec<Sample> {
+    (seconds - 60 * MINUTE..seconds)
+        .step_by(MINUTE as usize)
+        .map(|seconds| sample(seconds, cpu(30.0), vec![]))
+        .collect()
+}
+
 #[test]
 fn each_sample_is_saved_to_the_history_file_and_kept_after_a_restart() {
     let folder = TempFolder::new("saved");
@@ -208,42 +228,39 @@ fn each_sample_is_saved_to_the_history_file_and_kept_after_a_restart() {
 fn every_sample_is_kept_for_24_hours_then_only_its_1_minute_average() {
     let folder = TempFolder::new("downsampling");
     let later = DAY + 2 * MINUTE;
-    let samples = vec![
+    let hour = hour_before(later);
+    let mut samples = vec![
         sample(0, cpu(10.0), vec![]),
         sample(20, cpu(20.0), vec![]),
         // An unavailable value is left out of the average, not counted as 0.
         sample(30, Value::Unavailable(Unavailable::NeedsHelper), vec![]),
         sample(40, cpu(30.0), vec![]),
         sample(MINUTE, cpu(50.0), vec![]),
-        // 24 hours and 2 minutes later, both early minutes are past 24 hours.
-        sample(later, cpu(5.0), vec![]),
     ];
-    let mut monitor = Monitor::with_history(
-        FakePlatform::new(samples.clone()),
-        folder.open(HISTORY_SIZE_CAP),
-    );
+    let early = points_of(&samples);
+    samples.extend(hour.clone());
+    // 24 hours and 2 minutes later, both early minutes are past 24 hours.
+    samples.push(sample(later, cpu(5.0), vec![]));
+    let mut monitor =
+        Monitor::with_history(FakePlatform::new(samples), folder.open(HISTORY_SIZE_CAP));
 
     for _ in 0..5 {
         monitor.take_sample();
     }
-    let every_sample: Vec<Point> = samples[..5]
-        .iter()
-        .map(|sample| Point {
-            timestamp: sample.timestamp,
-            value: sample.cpu.total_load_percent.clone(),
-        })
-        .collect();
-    assert_eq!(all_total_cpu(&history(&monitor)), every_sample);
+    assert_eq!(all_total_cpu(&history(&monitor)), early);
 
-    monitor.take_sample();
-    assert_eq!(monitor.history_error(), None);
+    for _ in 0..=hour.len() {
+        monitor.take_sample();
+        assert_eq!(monitor.history_error(), None);
+    }
     assert_eq!(
         all_total_cpu(&history(&monitor)),
-        vec![
-            point(0, cpu(20.0)),
-            point(MINUTE, cpu(50.0)),
-            point(later, cpu(5.0)),
+        [
+            vec![point(0, cpu(20.0)), point(MINUTE, cpu(50.0))],
+            points_of(&hour),
+            vec![point(later, cpu(5.0))],
         ]
+        .concat()
     );
 }
 
@@ -262,22 +279,14 @@ fn the_minute_in_progress_at_quit_keeps_its_average_and_top_processes() {
 
     // ChiBeChi runs again a day later, so that minute is past 24 hours.
     let later = DAY + 2 * MINUTE;
-    let monitor = record(
-        folder.open(HISTORY_SIZE_CAP),
-        vec![
-            sample(later, cpu(5.0), vec![]),
-            sample(later + MINUTE, cpu(5.0), vec![]),
-        ],
-    );
+    let mut samples = hour_before(later);
+    samples.push(sample(later, cpu(5.0), vec![]));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples.clone());
     let history = history(&monitor);
 
     assert_eq!(
         all_total_cpu(&history),
-        vec![
-            point(0, cpu(20.0)),
-            point(later, cpu(5.0)),
-            point(later + MINUTE, cpu(5.0)),
-        ]
+        [vec![point(0, cpu(20.0))], points_of(&samples)].concat()
     );
     assert_eq!(
         history.processes_at(at(0)).unwrap(),
@@ -471,7 +480,9 @@ fn data_deleted_during_a_read_stays_in_it() {
     let mut samples: Vec<Sample> = (0..60)
         .map(|minute| sample(minute * MINUTE, cpu(minute as f64), processes()))
         .collect();
-    // So much later that its write deletes every minute above.
+    // So much later that the last write deletes every minute above.
+    let hour = hour_before(40 * DAY);
+    samples.extend(hour.clone());
     samples.push(sample(40 * DAY, cpu(5.0), vec![]));
     // The size cap holds only some of those minutes.
     let mut monitor = Monitor::with_history(FakePlatform::new(samples), folder.open(150_000));
@@ -490,12 +501,14 @@ fn data_deleted_during_a_read_stays_in_it() {
         oldest(&history(&monitor)) > oldest_before,
         "nothing was trimmed"
     );
-    monitor.take_sample();
+    for _ in 0..=hour.len() {
+        monitor.take_sample();
+        assert_eq!(monitor.history_error(), None);
+    }
 
-    assert_eq!(monitor.history_error(), None);
     assert_eq!(
         all_total_cpu(&history(&monitor)),
-        vec![point(40 * DAY, cpu(5.0))]
+        [points_of(&hour), vec![point(40 * DAY, cpu(5.0))]].concat()
     );
     assert_eq!(past(&during), before);
 }
@@ -1092,6 +1105,222 @@ fn a_clock_that_was_ahead_and_is_set_right_records_from_then_on() {
     );
 }
 
+/// One Sample in each of `minutes` minutes from `from` on, 15 seconds into
+/// it, so that it cannot be taken for the minute's average.
+fn each_minute(from: u64, minutes: u64) -> Vec<Sample> {
+    (0..minutes)
+        .map(|minute| at_load(from + minute * MINUTE + 15, 10.0))
+        .collect()
+}
+
+/// Records two hours up to day 20, then `wrong` from a clock that is ahead,
+/// then a few minutes at the right time. Checks that everything from before
+/// is still there, both in one run and with a restart at each change of the
+/// clock. An older minute has only its average left.
+fn assert_a_clock_ahead_deletes_nothing(test: &str, wrong: Vec<Sample>) {
+    let now = 20 * DAY;
+    let first = now - 120 * MINUTE;
+    let mut before = vec![at_load(0, 10.0)];
+    before.extend(each_minute(first, 120));
+    let runs = vec![before, wrong, each_minute(now, 3)];
+
+    for (name, runs) in [("run", vec![runs.concat()]), ("restarts", runs)] {
+        let folder = TempFolder::new(&format!("{test}-{name}"));
+        let monitor = record_runs(&folder, runs);
+
+        let starts: Vec<u64> = [0]
+            .into_iter()
+            .chain((first..now).step_by(MINUTE as usize))
+            .collect();
+        let mut minutes = File::open(&folder).minutes();
+        minutes.retain(|(minute, _)| *minute < now);
+        let averages: Vec<(u64, f64)> = starts.iter().map(|&start| (start, 10.0)).collect();
+        assert_eq!(minutes, averages, "{test}, {name}");
+        for &start in &starts {
+            assert_eq!(
+                saved_load(&monitor, start),
+                vec![own_process(7, 10.0, 1e9)],
+                "{test}, {name}, minute {start}"
+            );
+        }
+        // Every Sample of the last two hours, and each minute once.
+        let mut points = vec![point(0, cpu(10.0))];
+        points.extend(starts[1..].iter().map(|start| point(start + 15, cpu(10.0))));
+        assert_eq!(
+            history(&monitor).total_cpu(at(0), at(now - 1)).unwrap(),
+            points,
+            "{test}, {name}"
+        );
+    }
+}
+
+#[test]
+fn a_clock_far_ahead_for_less_than_an_hour_deletes_nothing() {
+    for days in [2, 40] {
+        let ahead = (20 + days) * DAY;
+        for minutes in [1, 5, 59] {
+            assert_a_clock_ahead_deletes_nothing(
+                &format!("clock-{days}-days-{minutes}"),
+                each_minute(ahead, minutes),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_clock_far_ahead_twice_deletes_nothing() {
+    let mut wrong = each_minute(60 * DAY, 5);
+    wrong.extend(each_minute(20 * DAY, 1));
+    wrong.extend(each_minute(61 * DAY, 5));
+
+    assert_a_clock_ahead_deletes_nothing("clock-twice", wrong);
+}
+
+#[test]
+fn a_clock_far_ahead_deletes_nothing_of_a_history_shorter_than_an_hour() {
+    let folder = TempFolder::new("clock-new-file");
+    let runs = vec![
+        each_minute(0, 5),
+        each_minute(40 * DAY, 5),
+        each_minute(5 * MINUTE, 3),
+    ];
+    let monitor = record_runs(&folder, runs);
+
+    let points: Vec<Point> = (0..8)
+        .map(|minute| point(minute * MINUTE + 15, cpu(10.0)))
+        .collect();
+    let recorded = history(&monitor).total_cpu(at(0), at(DAY)).unwrap();
+    assert_eq!(recorded, points);
+}
+
+#[test]
+fn an_hour_recorded_far_ahead_does_not_make_a_later_jump_count_at_once() {
+    let folder = TempFolder::new("clock-ahead-first");
+    let runs = vec![
+        each_minute(40 * DAY, 70),
+        each_minute(0, 5),
+        each_minute(2 * DAY, 2),
+        each_minute(5 * MINUTE, 1),
+    ];
+    let monitor = record_runs(&folder, runs);
+
+    let points: Vec<Point> = (0..6)
+        .map(|minute| point(minute * MINUTE + 15, cpu(10.0)))
+        .collect();
+    let recorded = history(&monitor).total_cpu(at(0), at(DAY)).unwrap();
+    assert_eq!(recorded, points);
+}
+
+#[test]
+fn after_a_month_without_chibechi_the_old_data_goes_once_an_hour_is_recorded() {
+    let folder = TempFolder::new("month-off");
+    let back = 40 * DAY;
+    quit(record(
+        folder.open(HISTORY_SIZE_CAP),
+        each_minute(0, 2 * 60),
+    ));
+    let after = each_minute(back, 61);
+    let mut monitor =
+        Monitor::with_history(FakePlatform::new(after), folder.open(HISTORY_SIZE_CAP));
+    let file = File::open(&folder);
+    let old = |table: &str, time: &str| {
+        let back = (START + back) * 1000;
+        file.number(&format!(
+            "SELECT count(*) FROM {table} WHERE {time} < {back}"
+        ))
+    };
+    let all_old = || {
+        [
+            old("samples", "timestamp"),
+            old("minutes", "minute"),
+            old("minute_processes", "minute"),
+        ]
+    };
+
+    // The 60th minute is saved when the Sample after it comes.
+    for _ in 0..60 {
+        monitor.take_sample();
+        assert_eq!(all_old(), [120, 120, 120]);
+    }
+    monitor.take_sample();
+
+    assert_eq!(monitor.history_error(), None);
+    assert_eq!(all_old(), [0, 0, 0]);
+}
+
+#[test]
+fn while_chibechi_records_all_the_time_the_ages_are_24_hours_and_30_days() {
+    let folder = TempFolder::new("ages");
+    let day_30 = 30 * DAY;
+    // The hour before day 30 is there when the first minutes get too old.
+    let hours = |from: u64, hours: u64| {
+        (0..hours * 60).map(move |minute| at_load(from + minute * MINUTE, 10.0))
+    };
+    let samples = hours(0, 25).chain(hours(day_30 - 60 * MINUTE, 2)).collect();
+    let mut monitor =
+        Monitor::with_history(FakePlatform::new(samples), folder.open(HISTORY_SIZE_CAP));
+    let file = File::open(&folder);
+    let oldest = |sql: &str| file.number(sql) as u64 / 1000 - START;
+
+    for minute in 0..25 * 60_u64 {
+        monitor.take_sample();
+        let kept_from = minute.saturating_sub(24 * 60) * MINUTE;
+        assert_eq!(
+            oldest("SELECT min(timestamp) FROM samples"),
+            kept_from,
+            "minute {minute}"
+        );
+    }
+    for minute in 0..120_u64 {
+        monitor.take_sample();
+        let kept_from = minute.saturating_sub(60) * MINUTE;
+        for table in ["minutes", "minute_processes"] {
+            assert_eq!(
+                oldest(&format!("SELECT min(minute) FROM {table}")),
+                kept_from,
+                "minute {minute}, {table}"
+            );
+        }
+    }
+    assert_eq!(monitor.history_error(), None);
+}
+
+#[test]
+fn history_stays_under_its_size_cap_while_the_clock_is_far_ahead_and_after() {
+    let folder = TempFolder::new("clock-size-cap");
+    let size_cap = 200_000;
+    let full = |from: u64, minutes: u64| {
+        (0..minutes).map(move |minute| sample(from + minute * MINUTE, cpu(10.0), large_processes()))
+    };
+    // A full file, then five minutes from a clock that is ahead.
+    let samples: Vec<Sample> = full(0, 60)
+        .chain(full(40 * DAY, 5))
+        .chain(full(60 * MINUTE, 5))
+        .collect();
+    let count = samples.len();
+    let mut monitor = Monitor::with_history(FakePlatform::new(samples), folder.open(size_cap));
+    let file = File::open(&folder);
+
+    let mut kept = Vec::new();
+    for _ in 0..count {
+        monitor.take_sample();
+        assert_eq!(monitor.history_error(), None);
+        let size = file
+            .number("SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()");
+        assert!(size as u64 <= size_cap, "{size} bytes");
+        kept.push(file.minutes().len());
+    }
+
+    // The cap takes about one old minute for each new one, never all of them.
+    assert!(kept[59] < 59, "the file was not full");
+    assert!(
+        kept[59..].iter().all(|&minutes| minutes + 1 >= kept[59]),
+        "{kept:?}"
+    );
+    let newest: Vec<u64> = file.minutes().iter().map(|(minute, _)| *minute).collect();
+    assert!(newest.contains(&(63 * MINUTE)));
+}
+
 #[test]
 fn a_finding_goes_to_the_minute_it_was_found_in_after_the_clock_went_back() {
     let folder = TempFolder::new("clock-finding");
@@ -1190,24 +1419,36 @@ fn averages_end_where_the_samples_left_after_24_hours_begin() {
         folder.open(HISTORY_SIZE_CAP),
         at_30_percent(&[10, 40, 70, 100, 130, 140]),
     ));
+    let hour = hour_before(DAY + 120);
+    let samples = [
+        at_30_percent(&[160, 170]),
+        hour.clone(),
+        at_30_percent(&[DAY + 150, DAY + 190]),
+    ];
     let mut monitor = Monitor::with_history(
-        FakePlatform::new(at_30_percent(&[160, 170, DAY + 150, DAY + 190])),
+        FakePlatform::new(samples.concat()),
         folder.open(HISTORY_SIZE_CAP),
     );
+    let around_the_hour = |before: &[u64], after: &[u64]| -> Vec<Timestamp> {
+        let before = before.iter().map(|&seconds| at(seconds));
+        let hour = hour.iter().map(|sample| sample.timestamp);
+        let after = after.iter().map(|&seconds| at(seconds));
+        before.chain(hour).chain(after).collect()
+    };
 
-    for _ in 0..3 {
+    for _ in 0..2 + hour.len() + 1 {
         monitor.take_sample();
     }
     // Only the first two minutes are past 24 hours.
     assert_eq!(
         times(&history(&monitor)),
-        [0, 60, 130, 140, 160, 170, DAY + 150].map(at)
+        around_the_hour(&[0, 60, 130, 140, 160, 170], &[DAY + 150])
     );
     // A minute later the third minute is too.
     monitor.take_sample();
     assert_eq!(
         times(&history(&monitor)),
-        [0, 60, 120, DAY + 150, DAY + 190].map(at)
+        around_the_hour(&[0, 60, 120], &[DAY + 150, DAY + 190])
     );
     assert_eq!(monitor.history_error(), None);
 }
@@ -1428,20 +1669,25 @@ fn a_sensor_counts_each_read_once_not_the_samples_that_keep_it() {
 fn one_minute_averages_are_deleted_after_30_days() {
     let folder = TempFolder::new("expiry");
     let later = 30 * DAY + 2 * MINUTE;
-    let monitor = record(
-        folder.open(HISTORY_SIZE_CAP),
-        vec![
-            sample(0, cpu(10.0), vec![own_process(100, 50.0, 1e9)]),
-            sample(MINUTE, cpu(20.0), vec![own_process(100, 50.0, 1e9)]),
-            sample(29 * DAY, cpu(30.0), vec![own_process(100, 50.0, 1e9)]),
-            sample(later, cpu(40.0), vec![own_process(100, 50.0, 1e9)]),
-        ],
-    );
+    let hour = hour_before(later);
+    let mut samples = vec![
+        sample(0, cpu(10.0), vec![own_process(100, 50.0, 1e9)]),
+        sample(MINUTE, cpu(20.0), vec![own_process(100, 50.0, 1e9)]),
+        sample(29 * DAY, cpu(30.0), vec![own_process(100, 50.0, 1e9)]),
+    ];
+    samples.extend(hour.clone());
+    samples.push(sample(later, cpu(40.0), vec![own_process(100, 50.0, 1e9)]));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
     let history = history(&monitor);
 
     assert_eq!(
         all_total_cpu(&history),
-        vec![point(29 * DAY, cpu(30.0)), point(later, cpu(40.0))]
+        [
+            vec![point(29 * DAY, cpu(30.0))],
+            points_of(&hour),
+            vec![point(later, cpu(40.0))],
+        ]
+        .concat()
     );
     assert_eq!(history.processes_at(at(0)).unwrap(), vec![]);
     assert_eq!(history.processes_at(at(MINUTE)).unwrap(), vec![]);
@@ -1456,23 +1702,24 @@ fn a_minute_with_no_available_value_keeps_it_unavailable_never_zero() {
     let folder = TempFolder::new("unavailable");
     let failed = || Value::Unavailable(Unavailable::MacOsError("host_statistics failed".into()));
     let later = DAY + 2 * MINUTE;
-    let monitor = record(
-        folder.open(HISTORY_SIZE_CAP),
-        vec![
-            sample(0, failed(), vec![]),
-            sample(30, failed(), vec![]),
-            sample(MINUTE, cpu(10.0), vec![]),
-            sample(later, failed(), vec![]),
-        ],
-    );
+    let hour = hour_before(later);
+    let mut samples = vec![
+        sample(0, failed(), vec![]),
+        sample(30, failed(), vec![]),
+        sample(MINUTE, cpu(10.0), vec![]),
+    ];
+    samples.extend(hour.clone());
+    samples.push(sample(later, failed(), vec![]));
+    let monitor = record(folder.open(HISTORY_SIZE_CAP), samples);
 
     assert_eq!(
         all_total_cpu(&history(&monitor)),
-        vec![
-            point(0, failed()),
-            point(MINUTE, cpu(10.0)),
-            point(later, failed())
+        [
+            vec![point(0, failed()), point(MINUTE, cpu(10.0))],
+            points_of(&hour),
+            vec![point(later, failed())],
         ]
+        .concat()
     );
 }
 
@@ -1517,20 +1764,24 @@ fn each_minute_keeps_the_top_20_processes_for_each_resource() {
     assert_eq!(saved, expected);
 }
 
-#[test]
-fn history_stays_under_its_size_cap_by_deleting_the_oldest_minutes_first() {
-    let folder = TempFolder::new("size-cap");
-    let size_cap = 200_000;
-    let minutes = 60;
-    // Long paths make each minute's top Processes take about 10 KB, so 60
-    // minutes do not fit in the cap.
-    let processes: Vec<Process> = (1..=40)
+/// Processes with paths so long that a minute's top Processes take about
+/// 10 KB, so 60 minutes do not fit in the size cap of a test.
+fn large_processes() -> Vec<Process> {
+    (1..=40)
         .map(|pid| {
             let mut process = own_process(pid, f64::from(pid), f64::from(pid) * 1e6);
             process.path = Value::Available(format!("/{}/p{pid}", "deep folder".repeat(20)));
             process
         })
-        .collect();
+        .collect()
+}
+
+#[test]
+fn history_stays_under_its_size_cap_by_deleting_the_oldest_minutes_first() {
+    let folder = TempFolder::new("size-cap");
+    let size_cap = 200_000;
+    let minutes = 60;
+    let processes = large_processes();
     let samples = (0..=minutes)
         .map(|minute| sample(minute * MINUTE, cpu(minute as f64), processes.clone()))
         .collect();
