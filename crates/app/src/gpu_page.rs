@@ -4,7 +4,8 @@ use chibechi_core::{GpuMetric, Monitor, Platform, Resource, TimeRange};
 use gpui::{App, InteractiveElement, IntoElement, ParentElement, Styled, div};
 use gpui_component::{scroll::ScrollableElement, v_flex};
 
-use crate::{metric_view, top_list};
+use crate::metric_view;
+use crate::top_list::{self, Rows};
 
 /// The GPU page: GPU load, clock speed and power on live charts, and the
 /// Processes that use the most GPU.
@@ -26,6 +27,6 @@ pub fn render(
         .p_6()
         .gap_4()
         .children(charts)
-        .child(top_list::render(Resource::Gpu, monitor, cx))
+        .child(top_list::render(Resource::Gpu, Rows::Picked, monitor, cx))
         .overflow_y_scrollbar()
 }

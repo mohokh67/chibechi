@@ -82,7 +82,9 @@ pub use sample::{
 pub use sample_times::{SampleTimes, read_is_due, shortest_gap};
 pub use sampling::SharedMonitor;
 pub use sensor::{Battery, BatteryDetail, Sensor, Sensors};
-pub use settings::{Appearance, Settings, UpdateRate, read_settings_file, write_settings_file};
+pub use settings::{
+    Appearance, Settings, TopListLength, UpdateRate, read_settings_file, write_settings_file,
+};
 pub use system_settings::SettingsPane;
 pub use thermal::{THERMAL_STATE, ThermalState};
 pub use version_check::{

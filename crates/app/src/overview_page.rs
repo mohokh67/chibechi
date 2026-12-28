@@ -23,6 +23,7 @@ use crate::main_window::{OpenPage, Page};
 use crate::metric_view;
 use crate::surface::{card, section_title};
 use crate::time_range::{TimeRangeView, moment_text};
+use crate::top_list::Rows;
 
 /// The parts of the Overview that take work to find: the summary, the tiles
 /// and the top Finding. `MainWindow` reads them again after each Sample
@@ -126,7 +127,7 @@ pub fn render(
                 })),
         )
         .child(time.chart(&TOTAL_CPU, |range| monitor.total_cpu(range), cx))
-        .child(time.top_list(Resource::Cpu, monitor, cx))
+        .child(time.top_list(Resource::Cpu, Rows::Default, monitor, cx))
         .children((range == TimeRange::Live).then(|| {
             muted(
                 format!(

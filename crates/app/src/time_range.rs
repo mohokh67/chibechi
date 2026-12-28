@@ -21,7 +21,8 @@ use gpui_component::{
 use jiff::tz::TimeZone;
 
 use crate::metric_view::{self, OnPick, RangePoint, plain_words_tooltip};
-use crate::{settings, surface, top_list};
+use crate::top_list::{self, Rows};
+use crate::{settings, surface};
 
 /// How long a range shows what it read from History before it reads it
 /// again: about once a minute, never for each Sample.
@@ -236,18 +237,20 @@ impl TimeRangeView {
         }
     }
 
-    /// A card with the top Processes by `resource`: those of the newest
-    /// Sample when Live, else those History saved for the picked moment.
+    /// A card with the top Processes by `resource`, as many as `rows` says:
+    /// those of the newest Sample when Live, else those History saved for the
+    /// picked moment.
     pub fn top_list(
         &self,
         resource: Resource,
+        rows: Rows,
         monitor: &Monitor<impl Platform>,
         cx: &App,
     ) -> AnyElement {
         if self.shown.is_none() {
-            top_list::render(resource, monitor, cx).into_any_element()
+            top_list::render(resource, rows, monitor, cx).into_any_element()
         } else {
-            top_list::render_saved(resource, self.saved_processes(), cx).into_any_element()
+            top_list::render_saved(resource, rows, self.saved_processes(), cx).into_any_element()
         }
     }
 
