@@ -6,11 +6,12 @@
 
 use std::fs::File;
 use std::io::BufReader;
+use std::time::{Duration, Instant};
 
 use chibechi_core::{
-    Disk, DiskMetric, FakePlatform, Level, Monitor, Point, Process, ProcessColumn, Resource,
-    SPACE_USED, Sample, SsdMetric, TimeRange, Unavailable, Value, Volume, read_sample_file,
-    top_processes, write_sample_line,
+    DataMode, Disk, DiskMetric, DiskTotals, FakePlatform, Level, Monitor, Point, Process,
+    ProcessColumn, Resource, SPACE_USED, Sample, SsdMetric, TimeRange, Unavailable, Value, Volume,
+    read_sample_file, top_processes, write_sample_line,
 };
 
 fn recorded_samples() -> Vec<Sample> {
@@ -176,6 +177,129 @@ fn top_processes_by_disk_rank_the_busiest_and_leave_hidden_ones_unranked() {
             .format(Resource::DiskWrite.value(top.processes[0])),
         "15.4 MB/s"
     );
+}
+
+const DISK_COLUMNS: [ProcessColumn; 2] = [ProcessColumn::DiskRead, ProcessColumn::DiskWrite];
+
+/// The first recorded Samples, with launchd as the Helper read it: it had
+/// read and written `totals` bytes at each Sample, one second apart.
+fn monitor_with_helper(totals: &[(u64, u64)]) -> Monitor<FakePlatform> {
+    let start = Instant::now();
+    let reads: Vec<DiskTotals> = (0..)
+        .zip(totals)
+        .map(|(second, &(read_bytes, written_bytes))| DiskTotals {
+            read_bytes,
+            written_bytes,
+            at: start + Duration::from_secs(second),
+        })
+        .collect();
+    let mut samples = recorded_samples();
+    samples.truncate(reads.len());
+    for (index, sample) in samples.iter_mut().enumerate() {
+        let Value::Available(processes) = &mut sample.processes else {
+            panic!("the recording has a Process list");
+        };
+        let launchd = processes.iter_mut().find(|p| p.name == "launchd").unwrap();
+        launchd.cpu_percent = Value::Available(0.5);
+        launchd.memory_bytes = Value::Available(30_000_000.0);
+        launchd.threads = Value::Available(4.0);
+        let earlier = index.checked_sub(1).map(|earlier| reads[earlier]);
+        (
+            launchd.disk_read_bytes_per_second,
+            launchd.disk_write_bytes_per_second,
+        ) = reads[index].speeds_since(earlier);
+    }
+    monitor_after(samples, totals.len())
+}
+
+fn launchd_disk_text(monitor: &Monitor<FakePlatform>) -> [Value<String>; 2] {
+    let launchd = find(monitor.processes().unwrap(), "launchd");
+    DISK_COLUMNS.map(|column| column.text(launchd))
+}
+
+#[test]
+fn with_the_helper_a_protected_process_shows_its_disk_speeds_from_the_second_read() {
+    let first = (7_000_000_000, 9_000_000_000);
+    let monitor = monitor_with_helper(&[first]);
+    assert_eq!(monitor.data_mode(), DataMode::FullData);
+    let unmeasured = || Value::Unavailable(Unavailable::NeedsEarlierSample);
+    assert_eq!(launchd_disk_text(&monitor), [unmeasured(), unmeasured()]);
+
+    let monitor = monitor_with_helper(&[first, (first.0 + 90_000_000, first.1 + 2_500_000)]);
+
+    assert_eq!(monitor.data_mode(), DataMode::FullData);
+    assert_eq!(
+        launchd_disk_text(&monitor),
+        [
+            Value::Available("90 MB/s".into()),
+            Value::Available("2.5 MB/s".into())
+        ]
+    );
+    // It ranks among the user's own Processes.
+    let top = top_processes(monitor.processes().unwrap(), Resource::DiskRead, 5);
+    let names: Vec<&str> = top.processes.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["launchd", "python3.13"]);
+    assert_eq!(top.unranked, 0);
+}
+
+#[test]
+fn with_the_helper_a_process_that_moves_no_data_shows_a_measured_0() {
+    let monitor = monitor_with_helper(&[(5_000, 8_000), (5_000, 8_000)]);
+
+    assert_eq!(
+        launchd_disk_text(&monitor),
+        ["0 bytes/s", "0 bytes/s"].map(|text| Value::Available(text.into()))
+    );
+}
+
+#[test]
+fn a_disk_total_that_goes_down_gives_no_speed_never_a_negative_or_huge_one() {
+    let monitor = monitor_with_helper(&[(5_000_000, 8_000_000), (4_999_999, 9_000_000)]);
+
+    assert_eq!(
+        launchd_disk_text(&monitor),
+        [
+            Value::Unavailable(Unavailable::NeedsEarlierSample),
+            Value::Available("1 MB/s".into())
+        ]
+    );
+
+    // It counts again from the lower total.
+    let monitor = monitor_with_helper(&[(5_000_000, 0), (0, 0), (3_000_000, 0)]);
+    assert_eq!(
+        launchd_disk_text(&monitor)[0],
+        Value::Available("3 MB/s".into())
+    );
+}
+
+#[test]
+fn two_disk_reads_at_the_same_moment_give_no_speed() {
+    let read = DiskTotals {
+        read_bytes: 1_000,
+        written_bytes: 1_000,
+        at: Instant::now(),
+    };
+    let unmeasured = || Value::Unavailable(Unavailable::NeedsEarlierSample);
+
+    assert_eq!(read.speeds_since(Some(read)), (unmeasured(), unmeasured()));
+}
+
+/// Both without a Helper and with an older one, which refuses the app's newer
+/// requests, the Platform gives "needs the Helper" for all it asked.
+#[test]
+fn without_a_helper_that_answers_disk_use_links_to_the_install_step_and_is_never_0() {
+    let monitor = monitor_after(recorded_samples(), 2);
+    let mode = monitor.data_mode();
+    assert_eq!(mode, DataMode::LimitedMode);
+
+    let launchd = find(monitor.processes().unwrap(), "launchd");
+    for column in DISK_COLUMNS {
+        let Value::Unavailable(reason) = column.text(launchd) else {
+            panic!("{column:?} shows a value");
+        };
+        assert_eq!(reason.text(), "Unavailable: needs the Helper");
+        assert!(mode.column_links_to_install(column, &reason), "{column:?}");
+    }
 }
 
 #[test]

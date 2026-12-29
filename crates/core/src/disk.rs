@@ -1,6 +1,8 @@
 //! The disk: the values a Sample keeps, the Metric of each one, and the
 //! Monitor queries the Disk page shows.
 
+use std::time::Instant;
+
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -73,6 +75,37 @@ pub struct Ssd {
     /// Bytes written to the drive over its whole life.
     #[serde(default)]
     pub data_written_bytes: Value<f64>,
+}
+
+/// How many bytes one Process has read from and written to disk since it
+/// started, as one read found them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DiskTotals {
+    pub read_bytes: u64,
+    pub written_bytes: u64,
+    /// When they were read.
+    pub at: Instant,
+}
+
+impl DiskTotals {
+    /// How many bytes the Process read and wrote each second since the
+    /// `earlier` read of the same Process. A total that is lower than before
+    /// gives no speed, and neither does a first read.
+    pub fn speeds_since(self, earlier: Option<DiskTotals>) -> (Value<f64>, Value<f64>) {
+        let speed = |count: fn(&DiskTotals) -> u64| {
+            earlier
+                .and_then(|earlier| {
+                    let seconds = self.at.duration_since(earlier.at).as_secs_f64();
+                    let moved = count(&self).checked_sub(count(&earlier))?;
+                    (seconds > 0.0).then(|| Value::Available(moved as f64 / seconds))
+                })
+                .unwrap_or(Value::Unavailable(Unavailable::NeedsEarlierSample))
+        };
+        (
+            speed(|totals| totals.read_bytes),
+            speed(|totals| totals.written_bytes),
+        )
+    }
 }
 
 /// A disk speed the Disk page shows over time.

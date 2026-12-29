@@ -45,7 +45,7 @@ pub use cpu::{
 };
 pub use data_mode::DataMode;
 pub use diagnosis::{Chart, Check, DIAGNOSIS_SPAN, Evidence, Finding, NextStep, TopUser};
-pub use disk::{Disk, DiskMetric, SPACE_USED, Ssd, SsdMetric, Volume};
+pub use disk::{Disk, DiskMetric, DiskTotals, SPACE_USED, Ssd, SsdMetric, Volume};
 pub use gpu::{Gpu, GpuMetric};
 pub use history::{HISTORY_SIZE_CAP, History, HistoryError, HistoryReader, SavedFinding};
 pub use labels::{ProgramVolume, SYSTEM_FOLDERS, without_system_processes};

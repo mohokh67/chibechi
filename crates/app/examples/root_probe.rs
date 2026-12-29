@@ -1,4 +1,4 @@
-//! Answers three questions about macOS that only root can answer, so a person
+//! Answers four questions about macOS that only root can answer, so a person
 //! runs it by hand:
 //!
 //! 1. Does root see the network use of Protected Processes through the
@@ -9,6 +9,8 @@
 //!    it checks that read without a signed Helper.
 //! 3. Does root see the environment of Apple's own programs while System
 //!    Integrity Protection (SIP) is on?
+//! 4. Does root get the disk totals of Protected Processes? This is the
+//!    Helper's own read too (`chibechi_helper::libproc::read_usage`).
 //!
 //! Build it as yourself, then run the program itself with sudo. Never use
 //! `sudo cargo`: it leaves files of root in `target`.
@@ -24,8 +26,8 @@
 //! It only reads, and prints only counts and macOS's error texts: no address,
 //! environment, user, program or command line.
 //!
-//! Both network parts read the same 10 seconds and count Processes in three
-//! groups, by the user each Process runs as: root, you (the user who ran
+//! The network and disk parts read the same 10 seconds and count Processes in
+//! three groups, by the user each Process runs as: root, you (the user who ran
 //! sudo), and anyone else. For ChiBeChi running as you, the Protected
 //! Processes are those of root and of anyone else, so only they answer the
 //! questions. `Process::protected` cannot tell them apart here: it compares
@@ -40,7 +42,7 @@ use std::time::Duration;
 use chibechi::platform::{MacPlatform, thread_cpu_time};
 use chibechi_core::{Monitor, Process, Unavailable, UpdateRate, Value};
 use chibechi_helper::detail::read_detail;
-use chibechi_helper::libproc::short_info;
+use chibechi_helper::libproc::{Usage, read_usage, short_info};
 use chibechi_helper::traffic::{TrafficList, read_traffic};
 
 /// How many times each part measures the network use, one per second.
@@ -59,7 +61,11 @@ fn main() {
     println!("SIP fully on: {}", yes_or_no(sip_on));
 
     let mut monitor = Monitor::new(MacPlatform::new());
-    let (framework, control) = measure(&mut monitor, &mut Owners::new(user));
+    let mut owners = Owners::new(user);
+    monitor.take_sample();
+    let usages_before = read_usages(&monitor);
+    let (framework, control) = measure(&mut monitor, &mut owners);
+    let disk = DiskUse::between(&usages_before, &read_usages(&monitor), &mut owners);
 
     println!("\n1. Network use through the NetworkStatistics framework, over {SAMPLES} s");
     framework.print();
@@ -101,6 +107,10 @@ fn main() {
     apple.print("Apple's own programs");
     other.print("other programs");
     println!("   Answer: {}", apple.answer(root, sip_on));
+
+    println!("\n4. Disk totals through the Helper's own read, same {SAMPLES} s");
+    disk.print();
+    println!("   Answer: {}", disk.answer(root, user));
 }
 
 /// The user who ran sudo, or `None` when root started this program itself.
@@ -137,6 +147,13 @@ enum Owner {
     You,
     AnyoneElse,
 }
+
+/// Every [`Owner`], and how the output names their Processes.
+const OWNERS: [(Owner, &str); 3] = [
+    (Owner::Root, "root's Processes"),
+    (Owner::You, "your Processes"),
+    (Owner::AnyoneElse, "anyone else's Processes"),
+];
 
 /// A Process, by PID and PID version (ADR 0004).
 type ProcessId = (u32, Option<u32>);
@@ -241,11 +258,7 @@ impl NetworkUse {
     }
 
     fn print(&self) {
-        for (owner, whose) in [
-            (Owner::Root, "root's Processes"),
-            (Owner::You, "your Processes"),
-            (Owner::AnyoneElse, "anyone else's Processes"),
-        ] {
+        for (owner, whose) in OWNERS {
             println!(
                 "   {whose}: {} seen with a socket, {} moved data",
                 self.with_sockets.count(owner),
@@ -261,7 +274,7 @@ impl NetworkUse {
         if !root {
             NEEDS_ROOT
         } else if user.is_none() {
-            "NOT CLEAR, root started this itself. Run it with sudo from your own account."
+            NEEDS_SUDO
         } else if self.moved.protected().next().is_some() {
             "YES, root gets byte counts of Protected Processes."
         } else if self.with_sockets.protected().next().is_some() {
@@ -270,6 +283,93 @@ impl NetworkUse {
             "NOT CLEAR, macOS gave an error."
         } else {
             "NO, root sees no socket of a Protected Process."
+        }
+    }
+}
+
+/// What the Helper's own read gives for each Process, or why it gives nothing.
+type Usages = HashMap<ProcessId, Result<Usage, Unavailable>>;
+
+/// Reads the usage of each Process in the newest Sample of `monitor`.
+fn read_usages(monitor: &Monitor<MacPlatform>) -> Usages {
+    monitor
+        .processes()
+        .expect("macOS lists the Processes")
+        .iter()
+        .map(|process| {
+            let id = (process.pid, process.pid_version.available().copied());
+            (id, read_usage(process.pid))
+        })
+        .collect()
+}
+
+/// Which Processes the Helper's own read gave disk totals for.
+#[derive(Default)]
+struct DiskUse {
+    given: Processes,
+    /// Those with a total above 0.
+    used: Processes,
+    /// Those with a total that grew between the two reads.
+    moved: Processes,
+    errors: BTreeMap<String, u32>,
+}
+
+impl DiskUse {
+    fn between(before: &Usages, after: &Usages, owners: &mut Owners) -> Self {
+        let mut disk = Self::default();
+        for (process, usage) in after {
+            // A Process with no owner has ended.
+            let Some(owner) = owners.of(*process) else {
+                continue;
+            };
+            let usage = match usage {
+                Ok(usage) => usage,
+                Err(reason) => {
+                    *disk.errors.entry(reason.to_string()).or_default() += 1;
+                    continue;
+                }
+            };
+            disk.given.0.insert((owner, *process));
+            if usage.disk_read_bytes + usage.disk_written_bytes > 0 {
+                disk.used.0.insert((owner, *process));
+            }
+            if let Some(Ok(earlier)) = before.get(process)
+                && (usage.disk_read_bytes > earlier.disk_read_bytes
+                    || usage.disk_written_bytes > earlier.disk_written_bytes)
+            {
+                disk.moved.0.insert((owner, *process));
+            }
+        }
+        disk
+    }
+
+    fn print(&self) {
+        for (owner, whose) in OWNERS {
+            println!(
+                "   {whose}: {} given, {} used the disk since they started, {} in this time",
+                self.given.count(owner),
+                self.used.count(owner),
+                self.moved.count(owner)
+            );
+        }
+        print_errors(&self.errors);
+    }
+
+    /// Whether root gets the disk totals of Protected Processes, when `user`
+    /// ran sudo.
+    fn answer(&self, root: bool, user: Option<u32>) -> &'static str {
+        if !root {
+            NEEDS_ROOT
+        } else if user.is_none() {
+            NEEDS_SUDO
+        } else if self.moved.protected().next().is_some() {
+            "YES, root gets the disk totals of Protected Processes, and they grow."
+        } else if self.used.protected().next().is_some() {
+            "NOT CLEAR, root gets totals of Protected Processes, but none grew. Run it again."
+        } else if self.given.protected().next().is_some() {
+            "NO, every total of a Protected Process is 0."
+        } else {
+            "NO, macOS gives root no usage of a Protected Process."
         }
     }
 }
@@ -377,6 +477,8 @@ impl Environments {
 }
 
 const NEEDS_ROOT: &str = "UNKNOWN, this needs root. Run the program again with sudo.";
+const NEEDS_SUDO: &str =
+    "NOT CLEAR, root started this itself. Run it with sudo from your own account.";
 
 /// Whether macOS says that System Integrity Protection is fully on.
 fn sip_is_on() -> bool {
