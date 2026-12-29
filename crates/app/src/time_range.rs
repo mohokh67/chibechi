@@ -356,7 +356,7 @@ pub fn toolbar(
 
     surface::bar()
         .px_6()
-        .child(surface::title(content.title, cx))
+        .child(surface::page_title(content.title, cx))
         // A double-click on the bar zooms the window, but not one on a button.
         .child(
             div()
