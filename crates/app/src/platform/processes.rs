@@ -8,9 +8,8 @@
 //! (CPU time, memory, disk I/O, threads), the responsible Process and the
 //! start time only for the user's own Processes. For a Process of another
 //! user those calls fail with EPERM, so ChiBeChi asks the Helper, which reads
-//! usage as root. A value the Helper does not give (such as disk I/O, the
-//! responsible Process or the start time) stays "needs the Helper" (Limited
-//! Mode, ADR 0002).
+//! usage as root. A value the Helper does not give (the responsible Process
+//! and the start time) stays "needs the Helper" (Limited Mode, ADR 0002).
 //!
 //! Each call costs kernel time, so the reader makes as few as it can. One
 //! call gives the short BSD info of every Process at once, and one tells which
@@ -39,11 +38,13 @@ use std::ptr;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use chibechi_core::{
-    IDLE_AFTER, IDLE_READ_INTERVAL, Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp, Unavailable,
-    Value, read_is_due, shortest_gap,
+    DiskTotals, IDLE_AFTER, IDLE_READ_INTERVAL, Process, ProgramVolume, SYSTEM_FOLDERS, Timestamp,
+    Unavailable, Value, read_is_due, shortest_gap,
 };
 use chibechi_helper::Client;
-use chibechi_helper::libproc::{Usage, os_error, pid_info, pid_info_at_version, short_info};
+use chibechi_helper::libproc::{
+    Usage, os_error, pid_info, pid_info_at_version, resource_usage, short_info,
+};
 pub(super) use chibechi_helper::libproc::{c_string, pid_version};
 use mach2::kern_return::KERN_SUCCESS;
 use mach2::mach_time::{mach_timebase_info, mach_timebase_info_data_t};
@@ -197,9 +198,17 @@ impl Known {
     /// [`IDLE_READ_INTERVAL`] ago. It stands only while it is the same
     /// Process running the same program ([`read_info`] checks).
     fn resting(&self, now: Instant) -> bool {
+        self.read_less_often().is_some_and(|used| !used.due(now))
+    }
+
+    /// The newest read of the Process's usage, if the Process is read only
+    /// once in [`IDLE_READ_INTERVAL`]: it is idle, and that read has all a
+    /// Sample keeps from it. The Helper reads its Processes on every Sample.
+    fn read_less_often(&self) -> Option<&Used> {
         self.usage
             .as_ref()
-            .is_ok_and(|used| used.read_less_often() && !used.due(now))
+            .ok()
+            .filter(|used| !self.refused && used.rusage.is_some() && used.idle())
     }
 }
 
@@ -211,7 +220,7 @@ struct Used {
     started_at: u64,
     cpu_ticks: u64,
     /// Its resource usage at the newest read, or `None` when macOS refused
-    /// it or the Helper read the usage.
+    /// it.
     rusage: Option<Rusage>,
     threads: Value<f64>,
     /// When `cpu_ticks` was read.
@@ -237,14 +246,6 @@ impl Used {
     /// count, because the Process may have worked in it.
     fn idle(&self) -> bool {
         self.read_at.duration_since(self.grew_at) >= shortest_gap(IDLE_AFTER)
-    }
-
-    /// Whether the Process is read only once in [`IDLE_READ_INTERVAL`]: it
-    /// is idle, and this read has all a Sample keeps from it. The
-    /// Helper's reads have no resource usage: it reads its Processes on
-    /// every Sample.
-    fn read_less_often(&self) -> bool {
-        self.rusage.is_some() && self.idle()
     }
 
     /// What the Process uses at `now` while this read still stands: its CPU
@@ -305,15 +306,12 @@ impl Values {
     }
 }
 
-/// A Process's memory footprint and the bytes it has read from and written
-/// to disk since it started, from one `proc_pid_rusage` call.
+/// A Process's memory footprint and disk totals, from one `proc_pid_rusage`
+/// call of this app or the Helper.
 #[derive(Clone, Copy)]
 struct Rusage {
     footprint_bytes: u64,
-    disk_read_bytes: u64,
-    disk_write_bytes: u64,
-    /// When it was read.
-    read_at: Instant,
+    disk: DiskTotals,
 }
 
 /// What a Process runs. It stays the same until the Process runs another
@@ -436,10 +434,7 @@ impl ProcessReader {
                     values
                 }
             };
-            let idle_read_at = match &known.usage {
-                Ok(used) if used.read_less_often() => Some(used.read_in),
-                _ => None,
-            };
+            let idle_read_at = known.read_less_often().map(|used| used.read_in);
             let (download, upload) = traffic.speeds(pid, brief.uid);
             row.suspended = Value::Available(brief.suspended);
             row.parent_pid = Value::Available(brief.parent_pid);
@@ -571,18 +566,27 @@ fn measure_helper(
     timestamp: Timestamp,
 ) -> (Values, Used) {
     let earlier = earlier.filter(|used| used.started_at == usage.started_at);
+    let disk = DiskTotals {
+        read_bytes: usage.disk_read_bytes,
+        written_bytes: usage.disk_written_bytes,
+        at: now,
+    };
+    let earlier_rusage = earlier.and_then(|used| used.rusage);
+    let (disk_read, disk_write) = disk.speeds_since(earlier_rusage.map(|r| r.disk));
     let values = Values {
         cpu_percent: clock.percent(earlier, usage.cpu_ticks, now),
         memory_bytes: Value::Available(usage.footprint_bytes as f64),
-        // The Helper's reply has no disk totals.
-        disk_read: Value::Unavailable(Unavailable::NeedsHelper),
-        disk_write: Value::Unavailable(Unavailable::NeedsHelper),
+        disk_read,
+        disk_write,
         threads: usage.threads.clone(),
     };
     let used = Used {
         started_at: usage.started_at,
         cpu_ticks: usage.cpu_ticks,
-        rusage: None,
+        rusage: Some(Rusage {
+            footprint_bytes: usage.footprint_bytes,
+            disk,
+        }),
         threads: usage.threads,
         read_at: now,
         read_in: timestamp,
@@ -773,11 +777,10 @@ impl Task {
                 (Ok(rusage), Value::Available(0.0), Value::Available(0.0))
             }
             _ => match Rusage::read(pid, now) {
-                Ok(rusage) => (
-                    Ok(rusage),
-                    rusage.per_second(earlier_rusage, |r| r.disk_read_bytes),
-                    rusage.per_second(earlier_rusage, |r| r.disk_write_bytes),
-                ),
+                Ok(rusage) => {
+                    let (read, write) = rusage.disk.speeds_since(earlier_rusage.map(|r| r.disk));
+                    (Ok(rusage), read, write)
+                }
                 Err(reason) => (
                     Err(reason.clone()),
                     Value::Unavailable(reason.clone()),
@@ -813,35 +816,15 @@ impl Rusage {
     /// memory only this Process uses, compressed memory included, as in
     /// Activity Monitor's Memory column) and its disk totals.
     fn read(pid: u32, now: Instant) -> Result<Self, Unavailable> {
-        // SAFETY: all zeros is a valid `rusage_info_v2`.
-        let mut usage: libc::rusage_info_v2 = unsafe { mem::zeroed() };
-        // SAFETY: `usage` is a `rusage_info_v2`, as RUSAGE_INFO_V2 expects.
-        let result = unsafe {
-            libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V2, (&raw mut usage).cast())
-        };
-        if result != 0 {
-            return Err(os_error("proc_pid_rusage"));
-        }
+        let usage = resource_usage(pid)?;
         Ok(Self {
             footprint_bytes: usage.ri_phys_footprint,
-            disk_read_bytes: usage.ri_diskio_bytesread,
-            disk_write_bytes: usage.ri_diskio_byteswritten,
-            read_at: now,
+            disk: DiskTotals {
+                read_bytes: usage.ri_diskio_bytesread,
+                written_bytes: usage.ri_diskio_byteswritten,
+                at: now,
+            },
         })
-    }
-
-    /// How much the total that `count` picks grew each second since the
-    /// `earlier` read of the same Process.
-    fn per_second(self, earlier: Option<Rusage>, count: impl Fn(&Rusage) -> u64) -> Value<f64> {
-        let Some(earlier) = earlier else {
-            return Value::Unavailable(Unavailable::NeedsEarlierSample);
-        };
-        let seconds = self.read_at.duration_since(earlier.read_at).as_secs_f64();
-        let (current, then) = (count(&self), count(&earlier));
-        if current < then || seconds <= 0.0 {
-            return Value::Unavailable(Unavailable::NeedsEarlierSample);
-        }
-        Value::Available((current - then) as f64 / seconds)
     }
 }
 
@@ -1006,6 +989,78 @@ fn look_up_user(uid: libc::uid_t) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const CLOCK: CpuClock = CpuClock {
+        nanos_per_tick: Ok(1.0),
+    };
+
+    /// What the Helper read of a Process that started at `started_at`, that
+    /// has used no CPU since, and has read and written these bytes.
+    fn helper_usage(started_at: u64, read: u64, written: u64) -> Usage {
+        Usage {
+            started_at,
+            cpu_ticks: 500,
+            footprint_bytes: 1_000_000,
+            disk_read_bytes: read,
+            disk_written_bytes: written,
+            threads: Value::Available(3.0),
+        }
+    }
+
+    /// The disk speeds the Helper's `second` read gives, 2 seconds after its
+    /// `first`, and what is kept of the second.
+    fn helper_disk_speeds(first: Usage, second: Usage) -> ((Value<f64>, Value<f64>), Used) {
+        let now = Instant::now();
+        let in_sample = Timestamp::from(UNIX_EPOCH);
+        let (values, used) = measure_helper(first, None, &CLOCK, now, in_sample);
+        // One read gives a total, never a speed.
+        let unmeasured = Value::Unavailable(Unavailable::NeedsEarlierSample);
+        assert_eq!(values.disk_read, unmeasured);
+        assert_eq!(values.disk_write, unmeasured);
+        let later = now + Duration::from_secs(2);
+        let (values, used) = measure_helper(second, Some(&used), &CLOCK, later, in_sample);
+        ((values.disk_read, values.disk_write), used)
+    }
+
+    #[test]
+    fn two_reads_of_the_helper_give_the_disk_speeds_of_the_same_process_only() {
+        let first = || helper_usage(7, 1_000, 50_000);
+
+        let (speeds, _) = helper_disk_speeds(first(), helper_usage(7, 5_000, 250_000));
+        assert_eq!(
+            speeds,
+            (Value::Available(2_000.0), Value::Available(100_000.0))
+        );
+
+        // The PID went to a Process that started later.
+        let (speeds, _) = helper_disk_speeds(first(), helper_usage(8, 5_000, 250_000));
+        let unmeasured = || Value::Unavailable(Unavailable::NeedsEarlierSample);
+        assert_eq!(speeds, (unmeasured(), unmeasured()));
+    }
+
+    #[test]
+    fn only_a_process_the_app_reads_itself_is_read_less_often_while_idle() {
+        let pid = std::process::id();
+        let brief = Brief {
+            pid,
+            short_name: [0; libc::MAXCOMLEN],
+            uid: 0,
+            parent_pid: 1,
+            suspended: false,
+            started_at: 0,
+        };
+        let (_, idle) = helper_disk_speeds(helper_usage(7, 0, 0), helper_usage(7, 0, 0));
+        assert!(idle.idle());
+        let now = Instant::now();
+        let mut known = Known::look_up(pid, pid_version(pid), &brief, &mut HashMap::new(), now, 1);
+        known.usage = Ok(idle);
+
+        // macOS refused it to the app, so the Helper reads it on every Sample.
+        known.refused = true;
+        assert!(known.read_less_often().is_none());
+        known.refused = false;
+        assert!(known.read_less_often().is_some());
+    }
 
     // A test cannot put a symlink under /usr, and macOS resolves the path of
     // a running Process, so the live suite never reaches this guard. vi is a

@@ -80,5 +80,7 @@ fn needs_helper(process: &Process) -> bool {
     hidden(&process.path)
         || hidden(&process.cpu_percent)
         || hidden(&process.memory_bytes)
+        || hidden(&process.disk_read_bytes_per_second)
+        || hidden(&process.disk_write_bytes_per_second)
         || hidden(&process.threads)
 }

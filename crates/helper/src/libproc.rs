@@ -24,27 +24,40 @@ pub struct Usage {
     pub cpu_ticks: u64,
     /// Its memory footprint in bytes.
     pub footprint_bytes: u64,
+    /// Bytes it has read from and written to disk since it started.
+    pub disk_read_bytes: u64,
+    pub disk_written_bytes: u64,
     /// How many threads it runs.
     pub threads: Value<f64>,
 }
 
 /// What the Process `pid` uses, or why macOS did not say.
 pub fn read_usage(pid: u32) -> Result<Usage, Unavailable> {
-    // SAFETY: all zeros is a valid `rusage_info_v0`.
-    let mut usage: libc::rusage_info_v0 = unsafe { mem::zeroed() };
-    // SAFETY: `usage` is a `rusage_info_v0`, as RUSAGE_INFO_V0 expects.
-    let result = unsafe {
-        libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V0, (&raw mut usage).cast())
-    };
-    if result != 0 {
-        return Err(os_error("proc_pid_rusage"));
-    }
+    let usage = resource_usage(pid)?;
     Ok(Usage {
         started_at: usage.ri_proc_start_abstime,
         cpu_ticks: usage.ri_user_time + usage.ri_system_time,
         footprint_bytes: usage.ri_phys_footprint,
+        disk_read_bytes: usage.ri_diskio_bytesread,
+        disk_written_bytes: usage.ri_diskio_byteswritten,
         threads: thread_count(pid),
     })
+}
+
+/// The resource usage of the Process `pid`: its CPU time, memory footprint
+/// and disk totals, or why macOS did not say. Version 2 is the first one with
+/// the disk totals.
+pub fn resource_usage(pid: u32) -> Result<libc::rusage_info_v2, Unavailable> {
+    // SAFETY: all zeros is a valid `rusage_info_v2`.
+    let mut usage: libc::rusage_info_v2 = unsafe { mem::zeroed() };
+    // SAFETY: `usage` is a `rusage_info_v2`, as RUSAGE_INFO_V2 expects.
+    let result = unsafe {
+        libc::proc_pid_rusage(pid as c_int, libc::RUSAGE_INFO_V2, (&raw mut usage).cast())
+    };
+    if result != 0 {
+        return Err(os_error("proc_pid_rusage"));
+    }
+    Ok(usage)
 }
 
 /// The short BSD info (name, user, parent) of the Process `pid`, which macOS

@@ -62,6 +62,8 @@ fn usage() -> Usage {
         started_at: 1_000,
         cpu_ticks: 2_000,
         footprint_bytes: 3_000_000,
+        disk_read_bytes: 40_000_000,
+        disk_written_bytes: 5_000_000,
         threads: Value::Available(4.0),
     }
 }
@@ -285,6 +287,52 @@ fn the_app_reads_only_replies_of_its_own_version_and_shape() {
         decode_reply(br#"{"version":7,"body":{"usage":[]}}"#, &request),
         Err(ProtocolError::WrongVersion { version: 7 })
     );
+}
+
+#[test]
+fn a_helper_from_before_disk_totals_gives_no_answer_the_app_could_read_as_0() {
+    let request = read_usage(&[1]);
+    // Usage as a Helper of version 5 writes it.
+    let usage = r#"{"usage":[{"pid":1,"usage":{"Ok":{"started_at":1,"cpu_ticks":2,"footprint_bytes":3,"threads":{"available":4.0}}}}]}"#;
+    let refusal = format!(r#"{{"refused":{{"wrong_version":{{"version":{VERSION}}}}}}}"#);
+
+    // What it sends back for a newer request, and what it would send for its
+    // own version.
+    for body in [refusal.as_str(), usage] {
+        let reply = format!(r#"{{"version":5,"body":{body}}}"#);
+        assert_eq!(
+            decode_reply(reply.as_bytes(), &request),
+            Err(ProtocolError::WrongVersion { version: 5 })
+        );
+    }
+    // Missing totals are never filled in, whatever version the reply claims.
+    assert!(malformed(decode_reply(&message(usage), &request)));
+}
+
+#[test]
+fn the_usage_of_the_most_processes_fits_in_one_reply() {
+    let pids: Vec<u32> = (MAX_PID + 1 - MAX_PIDS as u32..=MAX_PID).collect();
+    let widest = Usage {
+        started_at: u64::MAX,
+        cpu_ticks: u64::MAX,
+        footprint_bytes: u64::MAX,
+        disk_read_bytes: u64::MAX,
+        disk_written_bytes: u64::MAX,
+        threads: Value::Available(f64::from(i32::MAX)),
+    };
+    let reply = Reply::Usage(
+        pids.iter()
+            .map(|&pid| ProcessUsage {
+                pid,
+                usage: Ok(widest.clone()),
+            })
+            .collect(),
+    );
+
+    let bytes = encode_reply(&reply);
+
+    assert!(bytes.len() < MAX_REPLY_BYTES, "{} bytes", bytes.len());
+    assert_eq!(decode_reply(&bytes, &read_usage(&pids)), Ok(reply));
 }
 
 fn run_action(pid: u32, action: ProcessAction) -> Request {

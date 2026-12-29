@@ -38,7 +38,7 @@ fn own_process() -> Process {
 }
 
 /// `launchd`, a Protected Process: without the Helper macOS hides its CPU,
-/// memory and threads; with it, ChiBeChi reads them.
+/// memory, disk use and threads; with it, ChiBeChi reads them.
 fn launchd(helper_answers: bool) -> Process {
     let value = |measured: f64| {
         if helper_answers {
@@ -62,8 +62,8 @@ fn launchd(helper_answers: bool) -> Process {
         cpu_percent: value(0.3),
         memory_bytes: value(30_000_000.0),
         gpu_percent: Value::Available(0.0),
-        disk_read_bytes_per_second: Value::Available(0.0),
-        disk_write_bytes_per_second: Value::Available(0.0),
+        disk_read_bytes_per_second: value(0.0),
+        disk_write_bytes_per_second: value(12_000.0),
         threads: value(4.0),
         download_bytes_per_second: Value::Available(0.0),
         upload_bytes_per_second: Value::Available(0.0),
@@ -157,6 +157,26 @@ fn values_unavailable_for_other_reasons_still_count_as_full_data() {
 }
 
 #[test]
+fn hidden_disk_use_alone_means_limited_mode() {
+    let hidden = || Value::Unavailable(Unavailable::NeedsHelper);
+    let reads_hidden = Process {
+        disk_read_bytes_per_second: hidden(),
+        ..launchd(true)
+    };
+    let writes_hidden = Process {
+        disk_write_bytes_per_second: hidden(),
+        ..launchd(true)
+    };
+
+    for process in [reads_hidden, writes_hidden] {
+        assert_eq!(
+            modes(vec![sample(1, Value::Available(vec![process]))]),
+            [DataMode::LimitedMode]
+        );
+    }
+}
+
+#[test]
 fn without_a_process_list_chibechi_does_not_claim_full_data() {
     let monitor = Monitor::new(FakePlatform::new(Vec::new()));
     assert_eq!(
@@ -199,13 +219,13 @@ fn only_a_column_the_helper_reads_links_to_the_install_step() {
             DataMode::LimitedMode.column_links_to_install(column, &Unavailable::NeedsHelper)
         })
         .collect();
-    // Not the disk use of a Protected Process: the Helper does not read it,
-    // so installing it would not fill it.
     assert_eq!(
         linked,
         [
             ProcessColumn::Cpu,
             ProcessColumn::Memory,
+            ProcessColumn::DiskRead,
+            ProcessColumn::DiskWrite,
             ProcessColumn::Download,
             ProcessColumn::Upload,
             ProcessColumn::Threads,

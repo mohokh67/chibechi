@@ -1,7 +1,7 @@
 //! The messages between the app and the Helper, and the checks each side
 //! makes on what it receives.
 //!
-//! A message is JSON, `{"version": 5, "body": ...}`, carried as one XPC data
+//! A message is JSON, `{"version": 6, "body": ...}`, carried as one XPC data
 //! value. Each side reads only messages of [`VERSION`] and up to a size limit,
 //! and refuses any field it does not know.
 
@@ -28,7 +28,7 @@ pub(crate) const REPLY_KEY: &CStr = c"reply";
 ///
 /// The core's `ProcessAction`, `ActionError` and `Protocol` are part of the
 /// messages, so a change to any of them changes them too.
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 
 /// The highest PID macOS gives a Process (`PID_MAX` in the kernel).
 pub const MAX_PID: u32 = 99_999;
