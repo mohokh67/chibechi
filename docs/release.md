@@ -1,42 +1,52 @@
 # Releasing ChiBeChi
 
-A release is one push of a version tag, such as `v0.1.0`. The tag starts `.github/workflows/release.yml` on Apple Silicon runners. It does not run on branch pushes or pull requests. The workflow has two jobs, so that no build code (the build scripts and procedural macros of every dependency) runs while the signing key is usable:
+A merge into `main` that raises the version in `Cargo.toml` publishes a release. Nothing else is needed: the merge is the approval. A merge that leaves the version alone publishes nothing. A version tag pushed by hand publishes nothing either.
+
+Each merge into `main` starts `.github/workflows/release.yml`. Its first job compares the version in `Cargo.toml` with what is published, and the other jobs run only for what is missing. The build and the signing are two jobs, so that no build code (the build scripts and procedural macros of every dependency) runs while the signing key is usable:
 
 ```
-build (no secrets, read-only token)
+plan (every merge, about 10 seconds on Linux, read-only token)
+  scripts/release-plan.sh                   is the disk image of this version on GitHub Releases?
+                                            does the cask in the tap have that disk image?
+
+build (only if the disk image is not published; no secrets, read-only token)
   scripts/bundle-app.sh --build-only dist   build the app and the Helper in release mode for CHIBECHI_TEAM_ID
-  check that the tag is v + the version in Cargo.toml
+  check that the build has the planned version
   pack dist/ as binaries.tar, pass its SHA-256 to the next job, upload it as an artifact
 
-release (environment "release", needs build, runs no cargo)
-  check the secrets; check out only scripts/, bundle/, packaging/ and crates/app/fonts/ of the tagged commit
+release (after build; environment "release", runs no cargo)
+  check the secrets; check out only scripts/, bundle/, packaging/ and crates/app/fonts/ of the merged commit
   (a sparse checkout also brings the files directly in each folder above them, such as LICENSE)
-  take the version from the tag, not from the build job
+  take the version from the plan job, not from the build job
   download the artifact into a new temp folder outside the workspace; it must hold binaries.tar only
   check its SHA-256, unpack only chibechi, chibechi-helper and version into another new temp folder
-  check that version is the tag's version
+  check that version is the planned version
   import the Developer ID certificate into a temporary keychain
   scripts/bundle-app.sh --from-binaries <dir>  check both are plain Apple Silicon executables, bundle, sign both
                                                (Developer ID, hardened runtime, secure timestamp)
   scripts/notarize.sh <dir>/ChiBeChi.app       notarize, staple, check Gatekeeper
   scripts/make-dmg.sh                          pack ChiBeChi-<version>.dmg with a link to /Applications, sign it
   scripts/notarize.sh <dmg>                    notarize, staple, check Gatekeeper
-  gh release create                            upload the disk image to the GitHub Release for the tag
-  scripts/update-tap.sh                        write Casks/chibechi.rb (version, sha256) to mohokh67/homebrew-chibechi
+  scripts/release-plan.sh                      check that nobody published this version in the meantime
+  gh release create                            publish the GitHub Release with the disk image; this also makes
+                                               the tag v<version>, on the commit that was built
   delete the temporary keychain and the API key file (always, also after a failure)
+
+cask (only if the cask does not have the disk image, not for a prerelease; environment "release", on Linux)
+  download the disk image from the GitHub Release
+  scripts/update-tap.sh                        write Casks/chibechi.rb (version, sha256) to mohokh67/homebrew-chibechi
 ```
 
 Every step is a script, so you can also do a release by hand (see "Release by hand").
 
 ## One-time setup
 
-You need a paid Apple Developer Program membership, as the Account Holder (only the Account Holder can make a Developer ID certificate).
+You need a paid Apple Developer Program membership, as the Account Holder (only the Account Holder can make a Developer ID certificate). The script in step 4 goes through steps 1 to 3 with you, so you can start there.
 
 ### 1. Developer ID certificate
 
 1. Make a "Developer ID Application" certificate: Xcode > Settings > Accounts > Manage Certificates, or developer.apple.com > Certificates, Identifiers & Profiles. Its private key stays in your login keychain.
-2. In Keychain Access, find "Developer ID Application: <name> (<Team ID>)", open it to show its private key, select both, and export them as a `.p12` file with a strong password.
-3. Write down the Team ID: the 10 letters and digits in parentheses.
+2. In Keychain Access, under login > My Certificates, find "Developer ID Application: <name> (<Team ID>)" and export it as a `.p12` file with a strong password. Its private key goes with it. The Team ID is the 10 letters and digits in parentheses.
 
 ### 2. App Store Connect API key (for notarization)
 
@@ -47,12 +57,23 @@ You need a paid Apple Developer Program membership, as the Account Holder (only 
 ### 3. Homebrew tap
 
 1. Make a public GitHub repository named `mohokh67/homebrew-chibechi` (Homebrew finds a tap only by the `homebrew-` prefix). Add a README so it has a default branch. The first release adds `Casks/chibechi.rb`.
-2. Make a fine-grained personal access token: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `mohokh67`. Repository access: only `homebrew-chibechi`. Repository permissions: Contents, read and write (Metadata, read-only, is added for you). Give it an expiry date, and make a new one before it expires.
+2. Make a fine-grained personal access token: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `mohokh67`. Repository access: only `homebrew-chibechi`. Repository permissions: Contents, read and write (Metadata, read-only, is added for you). Give it an expiry date (GitHub allows up to 366 days). The setup script prints a link that fills in all of this but the repository.
 
-### 4. The release environment, secrets and variable
+### 4. The release environment, secrets, variable and the protection of main
 
-1. In `mohokh67/chibechi`, go to Settings > Environments and make an environment named `release`. Under Deployment branches and tags, choose Selected branches and tags and add the tag rule `v*.*.*`. Then only a version tag can read its secrets. Under Deployment protection rules, turn on Required reviewers and add yourself. Do not skip this: anyone who can push to the repository can push a version tag, and the release job then hands the secrets to that commit's scripts. With a required reviewer, the release job waits for your approval before it gets any secret.
-2. Add these secrets to the `release` environment. Never add them anywhere else, and never put them in a file in the repository.
+Run this in Terminal, with the `gh` CLI logged in as the owner of the repository:
+
+```sh
+scripts/setup-release.sh
+```
+
+It asks for each value, tries it (does the certificate open, does Apple accept the key, can the token write to the tap) and stores it. It prints no secret. At the end it offers to delete the `.p12` file. You can stop at any time and run it again: it skips what is done and says what is missing. `scripts/setup-release.sh --check` only says what is missing.
+
+This is what it sets up:
+
+- The environment `release`. Only the branch `main` can use it, so no other branch, no tag and no pull request can read its secrets. It has no required reviewer, because your merge is the approval.
+- A ruleset, "Protect main": `main` takes changes only through a pull request (no approval needed, because you cannot approve your own), and nobody can force push to it or delete it. Without it, a push to `main` would be enough to get a build signed.
+- These secrets, in the `release` environment. Never add them anywhere else, and never put them in a file in the repository.
 
    | Secret | What it holds |
    | --- | --- |
@@ -63,25 +84,11 @@ You need a paid Apple Developer Program membership, as the Account Holder (only 
    | `APPLE_NOTARY_ISSUER_ID` | The Issuer ID of that API key |
    | `HOMEBREW_TAP_TOKEN` | The fine-grained token from step 3 |
 
-3. Add one repository variable (Settings > Secrets and variables > Actions > Variables > Repository variables). It is not a secret: the Team ID is in every signature. It must be a repository variable, not an environment variable, because the build job, which has no access to the `release` environment, builds the Helper for it.
+- One repository variable. It is not a secret: the Team ID is in every signature. It must be a repository variable, not an environment variable, because the build job, which has no access to the `release` environment, builds the Helper for it.
 
    | Variable | What it holds |
    | --- | --- |
    | `CHIBECHI_TEAM_ID` | The Team ID from step 1, for example `ABCDE12345` |
-
-With the `gh` CLI, from a terminal (the files never leave your Mac except to GitHub):
-
-```sh
-base64 -i DeveloperIDApplication.p12 | gh secret set APPLE_DEVELOPER_ID_P12_BASE64 --env release --repo mohokh67/chibechi
-gh secret set APPLE_DEVELOPER_ID_P12_PASSWORD --env release --repo mohokh67/chibechi
-base64 -i AuthKey_XXXXXXXXXX.p8 | gh secret set APPLE_NOTARY_KEY_P8_BASE64 --env release --repo mohokh67/chibechi
-gh secret set APPLE_NOTARY_KEY_ID --env release --repo mohokh67/chibechi
-gh secret set APPLE_NOTARY_ISSUER_ID --env release --repo mohokh67/chibechi
-gh secret set HOMEBREW_TAP_TOKEN --env release --repo mohokh67/chibechi
-gh variable set CHIBECHI_TEAM_ID --body ABCDE12345 --repo mohokh67/chibechi
-```
-
-`gh secret set` without a value asks for it, so it does not go into your shell history. Delete the `.p12` file when you are done. Keep the `.p8` file somewhere safe, or delete it too and make a new key when you need one.
 
 If the variable is missing, the build job stops at its first step. If a secret is missing, the release job stops at its first step, after the build, and names what is missing.
 
@@ -89,31 +96,41 @@ If the variable is missing, the build job stops at its first step. If a secret i
 
 The cask downloads the disk image from the GitHub Release, and nobody can download from a private repository without a token. Make `mohokh67/chibechi` public before the first release.
 
+### When something expires
+
+The setup script prints both dates when it stores the values. Put them in your calendar.
+
+| What | Valid for | What fails after that | How to renew |
+| --- | --- | --- | --- |
+| Token for the tap | Up to 366 days. GitHub sends you an email before it expires. | The `cask` job: the release is on GitHub, but Homebrew users do not get it. | Run `scripts/setup-release.sh`, answer y at step 4 and make a new token. Then re-run the failed job. |
+| Developer ID certificate | 5 years. Keychain Access shows the date. | The `release` job, when it imports the certificate or signs. Versions that are already out keep working, because their signatures have a secure timestamp. | Make a new certificate (step 1), run `scripts/setup-release.sh` and answer y at step 5. |
+
+The key for the notary service does not expire. If you revoke it, make a new one and answer y at step 3. Apple also refuses to notarize when the yearly membership has ended or a new agreement waits for you on developer.apple.com.
+
 ## Cut a release
 
-1. Set the new version in the root `Cargo.toml` (`[workspace.package] version`), then run `cargo update --workspace` so `Cargo.lock` has it too (the release builds with `--locked`). Merge that to `main` with a green CI.
-2. Do the checks in `docs/release-checklist.md` on a signed build of that commit.
-3. Tag the commit and push the tag:
-
-   ```sh
-   git tag -a v0.1.0 -m "ChiBeChi 0.1.0"
-   git push origin v0.1.0
-   ```
-
-   The tag must be `v` plus the version in `Cargo.toml`, or the workflow stops.
-4. Watch the Release workflow in the Actions tab. When the build job is done, the release job waits for you: click Review deployments, select `release` and approve. Approve only a run for a tag you pushed yourself. The whole run takes about 20 to 40 minutes, most of it the release build and Apple's notary service.
-5. When it is done, the GitHub Release has `ChiBeChi-<version>.dmg` and notes made from the merged pull requests, and the tap has a commit "chore: update chibechi to <version>".
-6. Do "After the release" in `docs/release-checklist.md`.
+1. In the pull request, set the new version in the root `Cargo.toml` (`[workspace.package] version`), then run `cargo update --workspace` so `Cargo.lock` has it too (the release builds with `--locked`). `docs/agents/release.md` says when a pull request raises the version.
+2. If the pull request says that it changes the Helper, the signing or the bundle, do the checks in `docs/release-checklist.md` on a signed build of its branch.
+3. Merge it. The Release workflow in the Actions tab then takes about 20 to 40 minutes, most of it the release build and Apple's notary service. The GitHub Release gets `ChiBeChi-<version>.dmg` and notes made from the merged pull requests, and the tap gets a commit "chore: update chibechi to <version>". GitHub sends you an email if the workflow fails.
 
 A version with a hyphen, such as `0.2.0-beta.1`, becomes a GitHub prerelease, and the workflow does not change the cask, so Homebrew users do not get it.
 
-If the workflow fails, first find where the cause is. A re-run (Re-run failed jobs) runs the same tagged commit again, with its workflow and scripts as they were when you tagged it:
+When two merges come close together, the second waits until the first is done. If a third comes, it takes the place of the second. Each run publishes the version of its own commit, so a version that waited can be skipped, and its changes are in the next one. A version older than the latest release is never published.
 
-- **The cause is outside the repository** (Apple's notary service, the network, a missing or expired secret or token): fix it and re-run the failed jobs. A re-run replaces the disk image on the Release and writes the cask again, so the cask always matches the disk image. The build job's artifact is kept for 1 day, so after that choose Re-run all jobs.
-- **The fix is a change in the repository** (a script, the workflow or the code): a re-run would fail the same way. Merge the fix to `main`, bump the patch version (for example to 0.1.1) and cut a new release from that commit. Do not move or push again a tag that you already pushed.
-- **Only the last step, "Update the Homebrew cask", failed because of a script**: the GitHub Release is complete. Merge the fix to `main`, download the disk image from the Release, and run `scripts/update-tap.sh <version> <dmg>` from `main`, as in "Release by hand".
+## When the workflow fails
+
+A release is public only when its disk image is there, and its tag is made in the same moment. So a run that failed before that has published nothing, and you can try as often as you like:
+
+- **The cause is outside the repository** (Apple's notary service, the network, a missing or expired secret or token): fix it and choose Re-run failed jobs. The build job's artifact is kept for 1 day, so after that choose Re-run all jobs.
+- **The fix is a change in the repository** (a script, the workflow or the code): merge the fix. That merge publishes the same version, from the new commit. A re-run of the old run would fail the same way, because it uses the workflow and the scripts of its own commit.
+- **Only the `cask` job failed**: the GitHub Release is complete. Re-run the failed job, or merge a fix. Either way, only the cask is updated, from the disk image on the GitHub Release. Any later merge into `main` does it too.
+- **"tag v<version> is on commit ..."**: somebody pushed this tag by hand, on other code. Delete the tag if it was a mistake, or raise the version.
+
+A disk image that is published is never replaced, also not by a re-run, because the cask and the people who downloaded it know its checksum. To fix a release that is out, raise the version.
 
 ## Release by hand
+
+This is the fallback for when the workflow cannot run. Use the commit on `main` that has the version, and make sure that no Release workflow is running. A later run finds the release and changes nothing.
 
 On a Mac with the Developer ID certificate in the login keychain and the `gh` CLI logged in. Build with the Rust version in `RUST_TOOLCHAIN` (`.github/workflows/ci.yml`), because the app's notices for the Rust standard library are for that version (`rustc --version` shows yours):
 
@@ -128,6 +145,8 @@ scripts/bundle-app.sh --release
 scripts/notarize.sh target/release/ChiBeChi.app
 scripts/make-dmg.sh target/release/ChiBeChi.app target/release/ChiBeChi-0.1.0.dmg
 scripts/notarize.sh target/release/ChiBeChi-0.1.0.dmg
+git tag -a v0.1.0 -m "ChiBeChi 0.1.0"
+git push origin v0.1.0
 gh release create v0.1.0 target/release/ChiBeChi-0.1.0.dmg --verify-tag --generate-notes --title "ChiBeChi 0.1.0"
 scripts/update-tap.sh 0.1.0 target/release/ChiBeChi-0.1.0.dmg
 ```

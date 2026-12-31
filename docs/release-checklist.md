@@ -1,17 +1,14 @@
 # Release checklist
 
-Do these checks by hand on a signed build before each release. Automatic tests cannot do them: they need a Developer ID signature, an admin's approval in System Settings and a root launch daemon. Then push the tag (`docs/release.md`), and do section 8 on what the release workflow published.
+Do these checks by hand on a signed build of the branch before you merge a pull request that changes the Helper, the signing or the bundle, and before a release by hand. Such a pull request says so. Automatic tests cannot do them: they need a Developer ID signature, an admin's approval in System Settings and a root launch daemon. The merge then publishes the release (`docs/release.md`). Section 8 is for what the workflow published.
 
 Use a Mac with an admin account. Write down the macOS version and the result of each step.
 
-## 0. Repository settings (once, before the first release)
+## 0. Repository settings (once, before the first release by the workflow)
 
-Do these in the GitHub web interface as the repository owner (`docs/release.md`, "One-time setup", step 4). Check them again if someone else gets write access to the repository.
+`scripts/setup-release.sh --check` says "ok" on every line: only `main` can use the `release` environment and its secrets, and `main` takes changes only through a pull request. Check it again if someone else gets write access to the repository: every merge that raises the version gets signed.
 
-1. Settings > Environments has an environment named `release`, and `.github/workflows/release.yml` names it in its `release` job (`environment: release`).
-2. Under Deployment protection rules of `release`, Required reviewers is on, with you as a reviewer. Without it, anyone who can push a version tag gets a signed and notarized build of their commit.
-3. Under Deployment branches and tags of `release`, only the tag rule `v*.*.*` is listed.
-4. The six release secrets are environment secrets of `release` only. Settings > Secrets and variables > Actions lists none of them as a repository secret. `CHIBECHI_TEAM_ID` is a repository variable.
+Settings > Secrets and variables > Actions lists none of the six release secrets as a repository secret, because every branch could read those.
 
 ## 1. Build and sign
 
@@ -102,7 +99,7 @@ While ChiBeChi runs with the Helper:
 
 ## 8. After the release
 
-Do these when the release workflow is done. Use a Mac (or a new macOS user account or virtual machine) that never had ChiBeChi, so nothing from your own builds is trusted already.
+Do these after the first release by the workflow, and after a release that changes the Helper, the signing or the bundle. Use a Mac (or a new macOS user account or virtual machine) that never had ChiBeChi, so nothing from your own builds is trusted already.
 
 1. Download `ChiBeChi-<version>.dmg` from the GitHub Release with a web browser, so macOS marks it as downloaded.
 2. Open the disk image and drag ChiBeChi to Applications. Open ChiBeChi from Applications. macOS shows no warning about the developer or about malware. At most, it asks once whether to open an app downloaded from the internet.

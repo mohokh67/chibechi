@@ -1,18 +1,25 @@
 name: Release
 
-# Runs only when a version tag such as v0.1.0 is pushed, never on branch
-# pushes or pull requests. docs/release.md lists the secrets and the variable
-# it needs, and how to cut a release.
+# A merge into main that raises the version in Cargo.toml publishes a release.
+# docs/release.md says how, and lists the secrets and the variable it needs.
+# Pull requests and pushed tags do not start it.
 #
-# Two jobs, so that no build code (build scripts, procedural macros of any
-# dependency) runs while the signing key is usable: "build" compiles with no
-# secrets and read-only access, "release" signs and publishes what it built
-# and runs no cargo.
+# "plan" runs on every merge, on a cheap Linux runner, and compares the version
+# with what is published (scripts/release-plan.sh). There is no path filter, so
+# a merge that fixes a failed release also finishes it. Only what is missing
+# runs then: "build", "release" and "cask".
+#
+# "build" and "release" are two jobs, so that no build code (build scripts,
+# procedural macros of any dependency) runs while the signing key is usable:
+# "build" compiles with no secrets and read-only access, "release" signs and
+# publishes what it built and runs no cargo.
 on:
   push:
-    tags: ["v*.*.*"]
+    branches: [main]
 
-# Never cancel a release half-way, for example while Apple notarizes it.
+# One run at a time, and never cancel a release half-way, for example while
+# Apple notarizes it. A newer merge takes the place of a merge that waits, and
+# then publishes the version of both.
 concurrency:
   group: release
   cancel-in-progress: false
@@ -20,8 +27,34 @@ concurrency:
 permissions: {}
 
 jobs:
+  plan:
+    name: Find what is not published yet
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      prerelease: ${{ steps.plan.outputs.prerelease }}
+      publish: ${{ steps.plan.outputs.publish }}
+      cask: ${{ steps.plan.outputs.cask }}
+    steps:
+      # A sparse checkout also brings the files in the root, such as Cargo.toml.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Compare the version with what is published
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-plan.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build the app and the Helper (no secrets)
+    needs: plan
+    if: needs.plan.outputs.publish == 'true'
     # macos-26 is an arm64 (Apple Silicon) runner.
     runs-on: macos-26
     timeout-minutes: 60
@@ -34,7 +67,7 @@ jobs:
       CARGO_TERM_COLOR: always
       # The same Rust as ci.yml. Bump both together.
       RUST_TOOLCHAIN: "1.100.1"
-      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.plan.outputs.version }}
       # A repository variable, not a secret: the Team ID is in every
       # signature. The Helper is built to trust only this team.
       CHIBECHI_TEAM_ID: ${{ vars.CHIBECHI_TEAM_ID }}
@@ -60,11 +93,10 @@ jobs:
       - name: Build in release mode
         run: scripts/bundle-app.sh --build-only dist
 
-      - name: Check that the tag is the version
+      - name: Check that the build has the planned version
         run: |
-          version=$(cat dist/version)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::Tag $TAG is not the version in Cargo.toml ($version). Tag v$version instead."
+          if [ "$(cat dist/version)" != "$VERSION" ]; then
+            echo "::error::The build is not version $VERSION, the one in Cargo.toml."
             exit 1
           fi
 
@@ -85,21 +117,24 @@ jobs:
 
   release:
     name: Sign, notarize and publish
-    needs: build
+    needs: [plan, build]
     runs-on: macos-26
     timeout-minutes: 60
-    # Keep the secrets on this environment and let only v*.*.* tags use it
-    # (docs/release.md), so no other workflow or branch can read them. Its
-    # required reviewers must approve each run before any secret is given
-    # out (docs/release-checklist.md, section 0).
+    # Keep the secrets on this environment and let only main use it
+    # (docs/release.md), so no other branch, tag or pull request can read
+    # them. Main takes changes only through a pull request, so the merge is
+    # the approval.
     environment: release
     permissions:
-      contents: write # create the GitHub Release and upload the disk image
+      contents: write # create the tag and the GitHub Release
     defaults:
       run:
         shell: bash
     env:
-      TAG: ${{ github.ref_name }}
+      # From the plan job, which ran no build code.
+      VERSION: ${{ needs.plan.outputs.version }}
+      PRERELEASE: ${{ needs.plan.outputs.prerelease }}
+      TAG: v${{ needs.plan.outputs.version }}
       CHIBECHI_TEAM_ID: ${{ vars.CHIBECHI_TEAM_ID }}
     steps:
       - name: Check the release secrets
@@ -124,7 +159,7 @@ jobs:
             exit 1
           fi
 
-      # Only the scripts, the bundle files and the font licenses of the tagged
+      # Only the scripts, the bundle files and the font licenses of the merged
       # commit (LICENSE comes with any sparse checkout): this job builds
       # nothing. Checked out before anything from the build job arrives.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -138,21 +173,11 @@ jobs:
 
       # The build job ran dependency code, so nothing it made goes into the
       # workspace: every path below is a new folder in the runner's temp.
-      # The version comes from the tag, not from the build job.
       - name: Name the release files
         run: |
-          version=${TAG#v}
-          prerelease=false
-          # A version such as 1.2.3-beta.1 is a prerelease: Homebrew users
-          # do not get it.
-          if [[ "$version" == *-* ]]; then
-            prerelease=true
-          fi
           {
-            echo "VERSION=$version"
-            echo "PRERELEASE=$prerelease"
             echo "BINARIES=$RUNNER_TEMP/dist"
-            echo "DMG=$RUNNER_TEMP/ChiBeChi-$version.dmg"
+            echo "DMG=$RUNNER_TEMP/ChiBeChi-$VERSION.dmg"
           } >> "$GITHUB_ENV"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -241,25 +266,79 @@ jobs:
           CHIBECHI_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
         run: scripts/notarize.sh "$DMG"
 
-      - name: Upload the disk image to the GitHub Release
+      # The plan can be old: "Re-run failed jobs" does not run that job again.
+      # A disk image that is published stays as it is, because the cask and
+      # people who downloaded it know its checksum.
+      - name: Check that it is still not published
+        id: now
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-plan.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      # The release shows, and GitHub makes its tag on this commit, only once
+      # the disk image is there. A run that was stopped can leave a draft.
+      - name: Publish the GitHub Release
+        if: steps.now.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --prerelease="$PRERELEASE" --draft=false
           else
-            gh release create "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            gh release create "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
               --title "ChiBeChi $VERSION" --generate-notes --prerelease="$PRERELEASE"
           fi
-
-      - name: Update the Homebrew cask
-        if: env.PRERELEASE == 'false'
-        env:
-          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
-        run: scripts/update-tap.sh "$VERSION" "$DMG"
 
       - name: Remove the keychain and the API key
         if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/release.keychain-db" || true
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"
+
+  # A job of its own, so that it can run again without a new disk image. It
+  # makes the cask from the disk image that people download.
+  cask:
+    name: Update the Homebrew cask
+    needs: [plan, release]
+    # Also when "release" was skipped because the disk image is published, but
+    # not when it was skipped because the build failed.
+    if: >-
+      !cancelled() && needs.plan.outputs.cask == 'true'
+      && (needs.plan.outputs.publish == 'false' || needs.release.result == 'success')
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            packaging
+
+      # As in "release": this run can be an old one that was started again.
+      - name: Check that the cask is still missing
+        id: now
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-plan.sh "$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+
+      - name: Download the published disk image
+        if: steps.now.outputs.cask == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --pattern "ChiBeChi-$VERSION.dmg" --dir "$RUNNER_TEMP"
+
+      - name: Update the Homebrew cask
+        if: steps.now.outputs.cask == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: scripts/update-tap.sh "$VERSION" "$RUNNER_TEMP/ChiBeChi-$VERSION.dmg"
