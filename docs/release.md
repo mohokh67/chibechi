@@ -32,8 +32,10 @@ release (after build; environment "release", runs no cargo)
                                                the tag v<version>, on the commit that was built
   delete the temporary keychain and the API key file (always, also after a failure)
 
-cask (only if the cask does not have the disk image, not for a prerelease; environment "release", on Linux)
+cask (only if the cask does not have this version, not for a prerelease; environment "release", runs no cargo)
   download the disk image from the GitHub Release
+  scripts/check-dmg.sh                         check that it is the file that the release job signed (SHA-256), signed
+                                               for this version by the team, and notarized
   scripts/update-tap.sh                        write Casks/chibechi.rb (version, sha256) to mohokh67/homebrew-chibechi
 ```
 
@@ -73,6 +75,7 @@ This is what it sets up:
 
 - The environment `release`. Only the branch `main` can use it, so no other branch, no tag and no pull request can read its secrets. It has no required reviewer, because your merge is the approval.
 - A ruleset, "Protect main": `main` takes changes only through a pull request (no approval needed, because you cannot approve your own), and nobody can force push to it or delete it. Without it, a push to `main` would be enough to get a build signed.
+- Immutable releases. GitHub then lets nobody change or replace a file of a published release, or move its tag, not even you. It counts for releases published after you turn it on. You can still edit the notes.
 - These secrets, in the `release` environment. Never add them anywhere else, and never put them in a file in the repository.
 
    | Secret | What it holds |
@@ -102,10 +105,16 @@ The setup script prints both dates when it stores the values. Put them in your c
 
 | What | Valid for | What fails after that | How to renew |
 | --- | --- | --- | --- |
-| Token for the tap | Up to 366 days. GitHub sends you an email before it expires. | The `cask` job: the release is on GitHub, but Homebrew users do not get it. | Run `scripts/setup-release.sh`, answer y at step 4 and make a new token. Then re-run the failed job. |
-| Developer ID certificate | 5 years. Keychain Access shows the date. | The `release` job, when it imports the certificate or signs. Versions that are already out keep working, because their signatures have a secure timestamp. | Make a new certificate (step 1), run `scripts/setup-release.sh` and answer y at step 5. |
+| Token for the tap | Up to 366 days. GitHub sends you an email before it expires. | The `cask` job: the release is on GitHub, but Homebrew users do not get it. | Run `scripts/setup-release.sh`, answer y at step 5 and make a new token. Then re-run the failed job. |
+| Developer ID certificate | 5 years. Keychain Access shows the date. | The `release` job, when it imports the certificate or signs. Versions that are already out keep working, because their signatures have a secure timestamp. | Make a new certificate (step 1), run `scripts/setup-release.sh` and answer y at step 6. |
 
-The key for the notary service does not expire. If you revoke it, make a new one and answer y at step 3. Apple also refuses to notarize when the yearly membership has ended or a new agreement waits for you on developer.apple.com.
+The key for the notary service does not expire. If you revoke it, make a new one and answer y at step 4. Apple also refuses to notarize when the yearly membership has ended or a new agreement waits for you on developer.apple.com.
+
+### When somebody else gets write access
+
+Everyone who can merge into `main` can publish a signed release, because the merge is the only approval. That is fine while you are the only person who can write to the repository. Before a second person, or an app, gets write access, open Settings > Environments > `release`, turn on Required reviewers and add yourself. Each release then waits until you approve its run, twice: once for the `release` job and once for the `cask` job.
+
+`scripts/setup-release.sh` stops, also with `--check`, when it finds another person who can write or is invited to, and no required reviewer. It cannot see apps.
 
 ## Cut a release
 
@@ -123,14 +132,17 @@ A release is public only when its disk image is there, and its tag is made in th
 
 - **The cause is outside the repository** (Apple's notary service, the network, a missing or expired secret or token): fix it and choose Re-run failed jobs. The build job's artifact is kept for 1 day, so after that choose Re-run all jobs.
 - **The fix is a change in the repository** (a script, the workflow or the code): merge the fix. That merge publishes the same version, from the new commit. A re-run of the old run would fail the same way, because it uses the workflow and the scripts of its own commit.
-- **Only the `cask` job failed**: the GitHub Release is complete. Re-run the failed job, or merge a fix. Either way, only the cask is updated, from the disk image on the GitHub Release. Any later merge into `main` does it too.
+- **Only the `cask` job failed**: the GitHub Release is complete. Re-run the failed job, or merge a fix. Either way, only the cask is updated. A re-run of the failed job checks the disk image against the checksum of the image that was signed. A new run, also one that any later merge into `main` starts, does not know that checksum. It asks for the signature of this version by your team and for Apple's notarization ticket.
+- **"is not the disk image that was signed" or "is not signed as ChiBeChi"**: the file on the GitHub Release is not the one the workflow made. Do not update the cask. Find out who changed it, then raise the version.
+- **"the cask has version ..., but not with the checksum ..."**: the cask or the disk image was changed after the release, or somebody wrote the cask by hand. The workflow does not choose for you. Compare the cask with the disk image on the GitHub Release, and raise the version if you are not sure.
+- **"the release v<version> has no disk image"**: somebody made this release by hand. Add the disk image by hand, or raise the version.
 - **"tag v<version> is on commit ..."**: somebody pushed this tag by hand, on other code. Delete the tag if it was a mistake, or raise the version.
 
 A disk image that is published is never replaced, also not by a re-run, because the cask and the people who downloaded it know its checksum. To fix a release that is out, raise the version.
 
 ## Release by hand
 
-This is the fallback for when the workflow cannot run. Use the commit on `main` that has the version, and make sure that no Release workflow is running. A later run finds the release and changes nothing.
+This is the fallback for when the workflow cannot run. Use the commit on `main` that has the version, and make sure that no Release workflow is running. A later run finds the release and changes nothing. Do the last command too: the workflow finishes a missing cask only for a disk image that `scripts/make-dmg.sh` named `ChiBeChi-<version>.dmg`, because the version in its signature comes from that name.
 
 On a Mac with the Developer ID certificate in the login keychain and the `gh` CLI logged in. Build with the Rust version in `RUST_TOOLCHAIN` (`.github/workflows/ci.yml`), because the app's notices for the Rust standard library are for that version (`rustc --version` shows yours):
 

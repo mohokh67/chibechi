@@ -5,11 +5,16 @@
 #   scripts/setup-release.sh --check   only say what is set up and what is missing
 #
 # It makes the "release" environment (only main can use it), protects main
-# (changes only through a pull request), and stores the six secrets and the
-# Team ID variable that .github/workflows/release.yml needs. It asks for each
+# (changes only through a pull request), locks published releases, and stores
+# the six secrets and the Team ID variable that .github/workflows/release.yml
+# needs. It asks for each
 # value, says where to find it, and tries it before GitHub gets it. Run it
 # again at any time, for example to replace a token that expires: it asks
 # before it replaces a value. Exit status: 0 when nothing is missing, else 1.
+#
+# A merge into main is the only approval of a release. So the script stops when
+# anyone but the owner can write to the repository and the environment has no
+# required reviewers.
 #
 # You need a Mac with the Xcode Command Line Tools and the gh CLI, logged in as
 # the owner of the repository. docs/release.md, "One-time setup", has the rest.
@@ -73,12 +78,32 @@ confirm() {
 
 # --- What is set up on GitHub.
 
+# environment_has <jq condition>: fails too when there is no environment.
+environment_has() {
+  [ "$(gh api "repos/$repo/environments" \
+    --jq ".environments[] | select(.name == \"$environment\") | $1")" = true ]
+}
+
+has_own_branches() {
+  environment_has ".deployment_branch_policy.custom_branch_policies // false"
+}
+
 has_environment() {
-  local rules
-  rules=$(gh api "repos/$repo/environments" --jq ".environments[] | select(.name == \"$environment\")
-    | (.deployment_branch_policy.custom_branch_policies // false)
-      and ([.protection_rules[] | select(.type == \"required_reviewers\")] | length == 0)") || return 1
-  [ "$rules" = true ] && [ "$(allowed_refs)" = "branch main" ]
+  has_own_branches && [ "$(allowed_refs)" = "branch main" ]
+}
+
+# Everyone but the owner who can write to the repository, or is invited to.
+other_writers() {
+  gh api --paginate "repos/$repo/collaborators" \
+    --jq ".[] | select(.permissions.push and .login != \"${repo%/*}\") | .login" &&
+    gh api --paginate "repos/$repo/invitations" \
+      --jq '.[] | select(.permissions != "read" and .permissions != "triage") | "\(.invitee.login) (invited)"'
+}
+
+only_the_owner_approves() {
+  local others
+  others=$(other_writers) || return 1
+  [ -z "$others" ] || environment_has 'any(.protection_rules[]; .type == "required_reviewers")'
 }
 
 allowed_refs() {
@@ -97,6 +122,11 @@ has_ruleset() {
     and (.bypass_actors | length == 0)
     and .conditions.ref_name.include == ["refs/heads/main"]
     and ([.rules[].type] | sort) == ["deletion", "non_fast_forward", "pull_request"]')" = true ]
+}
+
+has_locked_releases() {
+  # GitHub answers 404 when it is off.
+  [ "$(gh api "repos/$repo/immutable-releases" --jq .enabled 2>/dev/null)" = true ]
 }
 
 has_secrets() {
@@ -125,6 +155,7 @@ report() {
   }
   line "the \"$environment\" environment, for main only" has_environment
   line "main takes changes only through a pull request" has_ruleset
+  line "published releases are locked" has_locked_releases
   line "the notary key (${notary_secrets[*]})" has_secrets "${notary_secrets[@]}"
   line "the token for the Homebrew tap (${tap_secrets[*]})" has_secrets "${tap_secrets[@]}"
   line "the certificate (${certificate_secrets[*]} and CHIBECHI_TEAM_ID)" has_certificate
@@ -134,12 +165,11 @@ report() {
 # --- The steps.
 
 set_environment() {
-  gh api --method PUT "repos/$repo/environments/$environment" --input - >/dev/null <<'JSON'
-{
-  "reviewers": null,
-  "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true }
-}
+  if ! has_own_branches; then
+    gh api --method PUT "repos/$repo/environments/$environment" --input - >/dev/null <<'JSON'
+{ "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true } }
 JSON
+  fi
   local id
   for id in $(gh api "repos/$repo/environments/$environment/deployment-branch-policies" \
     --jq '.branch_policies[] | select(.type != "branch" or .name != "main") | .id'); do
@@ -182,6 +212,10 @@ set_ruleset() {
   ]
 }
 JSON
+}
+
+set_locked_releases() {
+  gh api --method PUT "repos/$repo/immutable-releases"
 }
 
 # Stores what comes on stdin as a secret of the environment.
@@ -356,14 +390,25 @@ if [ "$(gh api "repos/$repo" --jq .permissions.admin)" != true ]; then
   echo "error: log in to gh as the owner of $repo (gh auth login)" >&2
   exit 1
 fi
+if ! only_the_owner_approves; then
+  {
+    echo "error: a merge into main gets signed with no other approval, but more people than the owner"
+    echo "can write to $repo:"
+    other_writers | sed 's/^/  /'
+    echo "First turn on required reviewers in the \"$environment\" environment, or take that access away."
+    echo "See docs/release.md, \"When somebody else gets write access\"."
+  } >&2
+  exit 1
+fi
 
 if [ "${1:-}" != --check ]; then
   echo "Press Enter at a question to skip its step."
   step "1. The \"$environment\" environment: only main can use its secrets" has_environment set_environment
   step "2. Main takes changes only through a pull request" has_ruleset set_ruleset
-  step_with_values "3. The key for Apple's notary service" ask_notary_key has_secrets "${notary_secrets[@]}"
-  step_with_values "4. The token for the Homebrew tap" ask_tap_token has_secrets "${tap_secrets[@]}"
-  step_with_values "5. The Developer ID certificate" ask_certificate has_certificate
+  step "3. Nobody can change a release that is published" has_locked_releases set_locked_releases
+  step_with_values "4. The key for Apple's notary service" ask_notary_key has_secrets "${notary_secrets[@]}"
+  step_with_values "5. The token for the Homebrew tap" ask_tap_token has_secrets "${tap_secrets[@]}"
+  step_with_values "6. The Developer ID certificate" ask_certificate has_certificate
   echo
 fi
 

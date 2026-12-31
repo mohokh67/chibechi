@@ -6,7 +6,7 @@ Use a Mac with an admin account. Write down the macOS version and the result of 
 
 ## 0. Repository settings (once, before the first release by the workflow)
 
-`scripts/setup-release.sh --check` says "ok" on every line: only `main` can use the `release` environment and its secrets, and `main` takes changes only through a pull request. Check it again if someone else gets write access to the repository: every merge that raises the version gets signed.
+`scripts/setup-release.sh --check` says "ok" on every line: only `main` can use the `release` environment and its secrets, `main` takes changes only through a pull request, and nobody can change a published release. The check stops when somebody else can write to the repository and the environment has no required reviewer (`docs/release.md`, "When somebody else gets write access").
 
 Settings > Secrets and variables > Actions lists none of the six release secrets as a repository secret, because every branch could read those.
 

@@ -127,6 +127,9 @@ jobs:
     environment: release
     permissions:
       contents: write # create the tag and the GitHub Release
+    outputs:
+      # Of the disk image that this run signed and published, else empty.
+      sha256: ${{ steps.publish.outputs.sha256 }}
     defaults:
       run:
         shell: bash
@@ -278,10 +281,12 @@ jobs:
       # The release shows, and GitHub makes its tag on this commit, only once
       # the disk image is there. A run that was stopped can leave a draft.
       - name: Publish the GitHub Release
+        id: publish
         if: steps.now.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          echo "sha256=$(shasum -a 256 "$DMG" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             gh release upload "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
@@ -298,7 +303,8 @@ jobs:
           rm -f "$RUNNER_TEMP/notary-key.p8" "$RUNNER_TEMP/developer-id.p12"
 
   # A job of its own, so that it can run again without a new disk image. It
-  # makes the cask from the disk image that people download.
+  # makes the cask from the disk image that people download, after it checked
+  # that the file is the one that "release" signed. On macOS, for codesign.
   cask:
     name: Update the Homebrew cask
     needs: [plan, release]
@@ -307,13 +313,14 @@ jobs:
     if: >-
       !cancelled() && needs.plan.outputs.cask == 'true'
       && (needs.plan.outputs.publish == 'false' || needs.release.result == 'success')
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
+    runs-on: macos-26
+    timeout-minutes: 15
     environment: release
     permissions:
       contents: read
     env:
       VERSION: ${{ needs.plan.outputs.version }}
+      CHIBECHI_TEAM_ID: ${{ vars.CHIBECHI_TEAM_ID }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -336,6 +343,15 @@ jobs:
         run: |
           gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --pattern "ChiBeChi-$VERSION.dmg" --dir "$RUNNER_TEMP"
+
+      # Someone can swap a file on a release. Without a checksum from this run
+      # (an earlier run published the image), the signature and Apple's ticket
+      # must do.
+      - name: Check the disk image
+        if: steps.now.outputs.cask == 'true'
+        env:
+          SIGNED_SHA256: ${{ needs.release.outputs.sha256 }}
+        run: scripts/check-dmg.sh "$RUNNER_TEMP/ChiBeChi-$VERSION.dmg" "$VERSION" "$SIGNED_SHA256"
 
       - name: Update the Homebrew cask
         if: steps.now.outputs.cask == 'true'

@@ -10,8 +10,12 @@
 #
 #   version=0.2.0
 #   prerelease=false   true for a version such as 0.2.0-beta.1
-#   publish=true       no GitHub Release has the disk image of this version
-#   cask=true          the cask does not have that disk image yet
+#   publish=true       this version has no GitHub Release yet
+#   cask=true          the cask does not have this version yet
+#
+# It fails when a person has to look first: the tag is on another commit, the
+# release has no disk image, or the cask has this version with another
+# checksum.
 #
 # It uses the gh login, or GH_TOKEN if set. When it cannot read the state, it
 # fails and never guesses.
@@ -60,7 +64,8 @@ field() {
 }
 
 latest=$(field '.app.latestRelease.tagName // "" | ltrimstr("v")')
-released=$(field '.app.release | . != null and (.isDraft | not) and (.releaseAssets.nodes | length > 0)')
+# A draft is what a stopped run leaves. Nobody else sees it.
+released=$(field '.app.release | . != null and (.isDraft | not)')
 sha256=$(field '.app.release.releaseAssets.nodes[0].digest // "" | ltrimstr("sha256:")')
 tagged=$(field '.app.ref.target | .target.oid // .oid // ""')
 cask_text=$(field '.tap.object.text // ""')
@@ -70,15 +75,24 @@ newest=$(printf '%s\n' "$latest" "$version" | tr - '~' | sort -V | tail -n 1 | t
 cask_has() {
   printf '%s\n' "$cask_text" | grep -Fqx "  $1"
 }
+stop() {
+  echo "error: $1" >&2
+  echo "See docs/release.md, \"When the workflow fails\"." >&2
+  exit 1
+}
 
 publish=false
 cask=false
 if [ "$newest" != "$version" ]; then
   # Main went back to an old version, or an old run was started again.
   reason="Nothing to do: $version is older than the latest release, $latest."
+elif [ "$released" = true ] && [ -z "$sha256" ]; then
+  stop "the release v$version has no disk image ChiBeChi-$version.dmg."
+elif cask_has "version \"$version\"" && ! { [ "$released" = true ] && cask_has "sha256 \"$sha256\""; }; then
+  # One of the two was changed by somebody. Never choose for the owner.
+  stop "the cask has version $version, but not with the checksum of the disk image on GitHub Releases (${sha256:-none})."
 elif [ "$released" = true ]; then
-  if [ "$prerelease" = true ] ||
-    { cask_has "version \"$version\"" && cask_has "sha256 \"$sha256\""; }; then
+  if [ "$prerelease" = true ] || cask_has "version \"$version\""; then
     reason="Nothing to do: $version is already released."
   else
     cask=true
@@ -86,9 +100,7 @@ elif [ "$released" = true ]; then
   fi
 elif [ -n "$tagged" ] && [ "$tagged" != "$commit" ]; then
   # Publishing would put this build under a tag of other code.
-  echo "error: tag v$version is on commit $tagged, not on $commit, and has no release with a disk image." >&2
-  echo "Finish that release by hand, or raise the version. See docs/release.md." >&2
-  exit 1
+  stop "tag v$version is on commit $tagged, not on $commit, and has no release."
 else
   publish=true
   if [ "$prerelease" = false ]; then
