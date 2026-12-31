@@ -135,7 +135,7 @@ A release is public only when its disk image is there, and its tag is made in th
 - **Only the `cask` job failed**: the GitHub Release is complete. Re-run the failed job, or merge a fix. Either way, only the cask is updated. A re-run of the failed job checks the disk image against the checksum of the image that was signed. A new run, also one that any later merge into `main` starts, does not know that checksum. It asks for the signature of this version by your team and for Apple's notarization ticket.
 - **"is not the disk image that was signed" or "is not signed as ChiBeChi"**: the file on the GitHub Release is not the one the workflow made. Do not update the cask. Find out who changed it, then raise the version.
 - **"the cask has version ..., but not with the checksum ..."**: the cask or the disk image was changed after the release, or somebody wrote the cask by hand. The workflow does not choose for you. Compare the cask with the disk image on the GitHub Release, and raise the version if you are not sure.
-- **"the release v<version> has no disk image"**: somebody made this release by hand. Add the disk image by hand, or raise the version.
+- **"the release v<version> has no disk image"**: somebody made this release by hand. Raise the version: GitHub takes no more files for a release that is published and immutable.
 - **"tag v<version> is on commit ..."**: somebody pushed this tag by hand, on other code. Delete the tag if it was a mistake, or raise the version.
 
 A disk image that is published is never replaced, also not by a re-run, because the cask and the people who downloaded it know its checksum. To fix a release that is out, raise the version.

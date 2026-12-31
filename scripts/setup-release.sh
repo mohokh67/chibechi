@@ -7,10 +7,10 @@
 # It makes the "release" environment (only main can use it), protects main
 # (changes only through a pull request), locks published releases, and stores
 # the six secrets and the Team ID variable that .github/workflows/release.yml
-# needs. It asks for each
-# value, says where to find it, and tries it before GitHub gets it. Run it
-# again at any time, for example to replace a token that expires: it asks
-# before it replaces a value. Exit status: 0 when nothing is missing, else 1.
+# needs. It asks for each value, says where to find it, and tries it before
+# GitHub gets it. Run it again at any time, for example to replace a token that
+# expires: it asks before it replaces a value. Exit status: 0 when nothing is
+# missing, else 1.
 #
 # A merge into main is the only approval of a release. So the script stops when
 # anyone but the owner can write to the repository and the environment has no
