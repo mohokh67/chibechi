@@ -154,6 +154,7 @@ report() {
     fi
   }
   line "the \"$environment\" environment, for main only" has_environment
+  line "nobody but the owner can publish without a reviewer" only_the_owner_approves
   line "main takes changes only through a pull request" has_ruleset
   line "published releases are locked" has_locked_releases
   line "the notary key (${notary_secrets[*]})" has_secrets "${notary_secrets[@]}"
@@ -165,10 +166,20 @@ report() {
 # --- The steps.
 
 set_environment() {
+  # GitHub clears each rule that the request leaves out, so send back the ones
+  # that are there: a reviewer or a wait time that somebody turned on stays.
+  local settings
   if ! has_own_branches; then
-    gh api --method PUT "repos/$repo/environments/$environment" --input - >/dev/null <<'JSON'
-{ "deployment_branch_policy": { "protected_branches": false, "custom_branch_policies": true } }
-JSON
+    settings=$(gh api "repos/$repo/environments" --jq "
+      [.environments[] | select(.name == \"$environment\") | .protection_rules[]]
+      | (map(select(.type == \"required_reviewers\")) | first) as \$review
+      | {
+          wait_timer: (map(select(.type == \"wait_timer\").wait_timer) | first // 0),
+          prevent_self_review: (\$review.prevent_self_review // false),
+          reviewers: [\$review.reviewers // [] | .[] | { type, id: .reviewer.id }],
+          deployment_branch_policy: { protected_branches: false, custom_branch_policies: true }
+        }")
+    gh api --method PUT "repos/$repo/environments/$environment" --input - <<<"$settings" >/dev/null
   fi
   local id
   for id in $(gh api "repos/$repo/environments/$environment/deployment-branch-policies" \

@@ -5,7 +5,7 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::{env, fs};
 
 use serde_json::{Value, json};
@@ -36,6 +36,10 @@ impl Sandbox {
     }
 
     fn run(&self, script: &str, arguments: &[&str]) -> Output {
+        self.run_for_team("ABCDE12345", script, arguments)
+    }
+
+    fn run_for_team(&self, team: &str, script: &str, arguments: &[&str]) -> Output {
         let copy = self.0.join("scripts").join(script);
         let source = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../scripts")
@@ -46,7 +50,8 @@ impl Sandbox {
             .args(arguments)
             .current_dir(&self.0)
             .env("PATH", format!("{}:{path}", self.0.join("bin").display()))
-            .env("CHIBECHI_TEAM_ID", "ABCDE12345")
+            .env("CHIBECHI_TEAM_ID", team)
+            .stdin(Stdio::null())
             .output()
             .unwrap()
     }
@@ -284,9 +289,38 @@ fn an_image_of_an_earlier_run_needs_a_signature_and_a_notarization_ticket() {
     );
 }
 
-/// What `setup-release.sh --check` says when `writer` can write to the
-/// repository, next to the owner. Nothing but the environment is set up.
-fn setup_check(name: &str, writer: Option<&str>, protection_rules: Value) -> Output {
+#[test]
+fn a_malformed_team_id_never_gets_into_a_code_signing_requirement() {
+    let sandbox = Sandbox::new("team-id");
+    fs::write(sandbox.0.join("ChiBeChi-0.2.0.dmg"), "image").unwrap();
+    for program in ["codesign", "xcrun", "cargo"] {
+        sandbox.fake(program, "touch was-used");
+    }
+
+    for team in [
+        "ABCDE1234",
+        "ABCDE123456",
+        "abcde12345",
+        "ABCDE1234\"",
+        "ABCDE1234\n",
+        "ABCDE12345\nABCDE12345",
+        "X\" or true",
+    ] {
+        for (script, arguments) in [
+            ("check-dmg.sh", ["ChiBeChi-0.2.0.dmg", "0.2.0"]),
+            ("bundle-app.sh", ["--build-only", "dist"]),
+        ] {
+            let output = sandbox.run_for_team(team, script, &arguments);
+            assert_stops(&output, "is not a Team ID");
+        }
+    }
+    assert!(!sandbox.0.join("was-used").exists());
+}
+
+/// A repository where `writer` can write, next to the owner. Nothing but the
+/// environment is set up, with these protection rules. The fake `gh` keeps the
+/// settings that the script sends for the environment in `sent.json`.
+fn repository(name: &str, writer: Option<&str>, protection_rules: Value) -> Sandbox {
     let sandbox = Sandbox::new(name);
     let person = |login: &str| json!({ "login": login, "permissions": { "push": true } });
     let people: Vec<_> = ["mohokh67"].into_iter().chain(writer).map(person).collect();
@@ -297,15 +331,64 @@ fn setup_check(name: &str, writer: Option<&str>, protection_rules: Value) -> Out
         "repos/mohokh67/chibechi/invitations": [],
         "repos/mohokh67/chibechi/rulesets": [],
         "repos/mohokh67/chibechi/environments": { "environments": [environment] },
+        "repos/mohokh67/chibechi/environments/release/deployment-branch-policies":
+            { "branch_policies": [] },
     });
     fs::write(sandbox.0.join("answers.json"), answers.to_string()).unwrap();
-    // gh api [--paginate] <path> --jq <filter>, for the paths above.
+    // gh api [--paginate] <path> --jq <filter>, for the paths above, and
+    // gh api --method <method> <path>, which changes nothing.
     sandbox.fake(
         "gh",
         "[ \"$1\" = api ] || exit 1\nshift\n[ \"$1\" != --paginate ] || shift\n\
+         case \"$*\" in\n\
+         '--method PUT repos/mohokh67/chibechi/environments/release '*) cat >sent.json; exit ;;\n\
+         --method*) exit ;;\nesac\n\
          jq -e --arg path \"$1\" '.[$path]' answers.json | jq -r \"$3\"",
     );
-    sandbox.run("setup-release.sh", &["--check"])
+    sandbox
+}
+
+fn setup_check(name: &str, writer: Option<&str>, protection_rules: Value) -> Output {
+    repository(name, writer, protection_rules).run("setup-release.sh", &["--check"])
+}
+
+#[test]
+fn the_setup_keeps_the_guards_of_the_environment() {
+    let guards = json!([
+        { "type": "wait_timer", "wait_timer": 30 },
+        {
+            "type": "required_reviewers",
+            "prevent_self_review": true,
+            "reviewers": [{ "type": "User", "reviewer": { "login": "mohokh67", "id": 7 } }],
+        },
+    ]);
+    let branches = json!({ "protected_branches": false, "custom_branch_policies": true });
+
+    for (name, rules, wait, prevent_self_review, reviewers) in [
+        (
+            "guards",
+            guards,
+            30,
+            true,
+            json!([{ "type": "User", "id": 7 }]),
+        ),
+        ("no-guards", json!([]), 0, false, json!([])),
+    ] {
+        let sandbox = repository(name, None, rules);
+        // No input: it skips the steps that ask for a value.
+        sandbox.run("setup-release.sh", &[]);
+
+        let sent = fs::read(sandbox.0.join("sent.json")).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&sent).unwrap(),
+            json!({
+                "wait_timer": wait,
+                "prevent_self_review": prevent_self_review,
+                "reviewers": reviewers,
+                "deployment_branch_policy": branches,
+            })
+        );
+    }
 }
 
 #[test]

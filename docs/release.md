@@ -73,7 +73,7 @@ It asks for each value, tries it (does the certificate open, does Apple accept t
 
 This is what it sets up:
 
-- The environment `release`. Only the branch `main` can use it, so no other branch, no tag and no pull request can read its secrets. It has no required reviewer, because your merge is the approval.
+- The environment `release`. Only the branch `main` can use it, so no other branch, no tag and no pull request can read its secrets. The script adds no required reviewer, because your merge is the approval, but it keeps a reviewer or a wait time that is already there.
 - A ruleset, "Protect main": `main` takes changes only through a pull request (no approval needed, because you cannot approve your own), and nobody can force push to it or delete it. Without it, a push to `main` would be enough to get a build signed.
 - Immutable releases. GitHub then lets nobody change or replace a file of a published release, or move its tag, not even you. It counts for releases published after you turn it on. You can still edit the notes.
 - These secrets, in the `release` environment. Never add them anywhere else, and never put them in a file in the repository.
@@ -87,7 +87,7 @@ This is what it sets up:
    | `APPLE_NOTARY_ISSUER_ID` | The Issuer ID of that API key |
    | `HOMEBREW_TAP_TOKEN` | The fine-grained token from step 3 |
 
-- One repository variable. It is not a secret: the Team ID is in every signature. It must be a repository variable, not an environment variable, because the build job, which has no access to the `release` environment, builds the Helper for it.
+- One repository variable. It is not a secret: the Team ID is in every signature. It must be a repository variable, not an environment variable, because the build job, which has no access to the `release` environment, builds the Helper for it. That is safe, because only people with write access can change it, the setup script checks that you are the only one, and the scripts refuse a value that is not 10 capital letters and digits.
 
    | Variable | What it holds |
    | --- | --- |
@@ -114,7 +114,7 @@ The key for the notary service does not expire. If you revoke it, make a new one
 
 Everyone who can merge into `main` can publish a signed release, because the merge is the only approval. That is fine while you are the only person who can write to the repository. Before a second person, or an app, gets write access, open Settings > Environments > `release`, turn on Required reviewers and add yourself. Each release then waits until you approve its run, twice: once for the `release` job and once for the `cask` job.
 
-`scripts/setup-release.sh` stops, also with `--check`, when it finds another person who can write or is invited to, and no required reviewer. It cannot see apps.
+`scripts/setup-release.sh` checks this at the start and again at the end, also with `--check`. It stops when it finds another person who can write or is invited to, and no required reviewer. It cannot see apps.
 
 ## Cut a release
 

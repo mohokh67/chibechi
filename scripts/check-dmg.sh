@@ -22,6 +22,24 @@ expected=${3:-}
 
 : "${CHIBECHI_TEAM_ID:?set CHIBECHI_TEAM_ID to the Apple Developer Team ID that signs ChiBeChi}"
 
+# Both go into the requirement below, where a quote could make it weaker. The
+# letters are written out, because A-Z means more than them in some languages.
+case "$CHIBECHI_TEAM_ID" in
+  *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) valid=false ;;
+  ??????????) valid=true ;;
+  *) valid=false ;;
+esac
+if [ "$valid" = false ]; then
+  echo "error: CHIBECHI_TEAM_ID is not a Team ID: it must be 10 capital letters and digits" >&2
+  exit 2
+fi
+case "$version" in
+  *[!0-9A-Za-z.-]*)
+    echo "error: $version is not a version like 1.2.3" >&2
+    exit 2
+    ;;
+esac
+
 if [ -n "$expected" ]; then
   actual=$(shasum -a 256 "$dmg" | cut -d ' ' -f 1)
   if [ "$actual" != "$expected" ]; then
