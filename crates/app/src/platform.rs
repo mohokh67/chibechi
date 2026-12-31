@@ -6,6 +6,7 @@ mod battery;
 mod cpu;
 mod detail;
 mod disk;
+pub mod dock_icon;
 mod gpu;
 pub mod helper;
 mod host_names;

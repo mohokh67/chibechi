@@ -3,6 +3,7 @@ mod assets;
 mod cpu_page;
 mod diagnosis_page;
 mod disk_page;
+mod dock_icon;
 mod gpu_page;
 mod helper_menu;
 mod keyboard;
@@ -62,6 +63,7 @@ fn main() {
         assets::load_fonts(cx);
         settings::init(cx);
         palette::init(cx);
+        dock_icon::init(cx);
         app_icon::init(cx);
         version_check::init(cx);
         sampler::init(cx);

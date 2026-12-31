@@ -27,7 +27,8 @@ Do these in the GitHub web interface as the repository owner (`docs/release.md`,
 3. Make sure that the script ends with "valid on disk" and "satisfies its Designated Requirement". Signing gets a secure timestamp from Apple, so the Mac must be online.
 4. Make sure that both parts have the Team ID: `codesign -dvv target/release/ChiBeChi.app` and `codesign -dvv target/release/ChiBeChi.app/Contents/MacOS/chibechi-helper` show `TeamIdentifier=<Team ID>`, `flags=0x10000(runtime)` and a `Timestamp=` line. The Helper shows `Identifier=io.github.mohokh67.chibechi.helper`.
 5. Make sure that the app may ask for Location: `codesign -d --entitlements - target/release/ChiBeChi.app` shows `com.apple.security.personal-information.location`. The Helper has no entitlements.
-6. Copy the app to `/Applications` (`ditto target/release/ChiBeChi.app /Applications/ChiBeChi.app`) and open it from there.
+6. In Finder, the app has the Che icon (a cream letter on dark violet), also in a list with small icons, and with no grey frame around it.
+7. Copy the app to `/Applications` (`ditto target/release/ChiBeChi.app /Applications/ChiBeChi.app`) and open it from there.
 
 ## 2. Limited Mode (no Helper)
 

@@ -105,6 +105,7 @@ fi
 # The identifiers live in crates/helper/src/config.rs; the property lists
 # repeat them, and a test checks that they agree.
 helper_label=$(plutil -extract Label raw bundle/helper-launchd.plist)
+icon=$(plutil -extract CFBundleIconFile raw bundle/Info.plist)
 
 app="$binaries/ChiBeChi.app"
 rm -rf "$app"
@@ -116,6 +117,8 @@ plutil -replace CFBundleVersion -string "$version" "$app/Contents/Info.plist"
 cp -c "$binaries/chibechi" "$app/Contents/MacOS/chibechi"
 cp -c "$binaries/chibechi-helper" "$app/Contents/MacOS/chibechi-helper"
 cp bundle/helper-launchd.plist "$app/Contents/Library/LaunchDaemons/$helper_label.plist"
+# Made by scripts/make-icons.sh.
+cp "bundle/$icon" "$app/Contents/Resources/$icon"
 # The fonts are built into the app, and their license asks that every copy
 # comes with its text. Each font project's license is named <project>-OFL.txt
 # (Geist's covers Geist Mono too). The Rust libraries built into both programs
