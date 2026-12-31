@@ -1,0 +1,4 @@
+The mac crate comes with no license text, and its repository has none either.
+Its Cargo.toml says `license = "MIT/Apache-2.0"` and names as author
+"Jonathan Reem <jonathan.reem@gmail.com>". ChiBeChi uses it under the Apache
+License, Version 2.0, and adds the standard text of that license here.
