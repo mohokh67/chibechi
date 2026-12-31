@@ -8,6 +8,8 @@
 	<string>ChiBeChi</string>
 	<key>CFBundleExecutable</key>
 	<string>chibechi</string>
+	<key>CFBundleIconFile</key>
+	<string>ChiBeChi.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>io.github.mohokh67.chibechi</string>
 	<key>CFBundleInfoDictionaryVersion</key>
