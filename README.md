@@ -2,6 +2,11 @@
 
 A free and open-source activity monitor for Apple Silicon Macs, written in Rust. It aims to show everything the Mac is doing (CPU, GPU, memory, disk, network, Sensors and every Process) in one window, and to explain it in plain words.
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/03-cpu-dark.png">
+  <img alt="The CPU page of ChiBeChi, with charts of the total CPU load, each performance core and the clock speed" src="docs/screenshots/03-cpu-light.png">
+</picture>
+
 ChiBeChi is at an early stage. Today the app opens a window with a sidebar, an Overview page, a Diagnosis page, a CPU page, a Memory page, a GPU page, a Disk page, a Network page, a Ports page, a Sensors page and a Processes page. The CPU page shows total CPU load on a live chart that covers the last 60 seconds. Hover the metric's name or value for a one-sentence explanation, or click "?" for a longer one. The chart shows green, yellow and red Levels (Normal, Busy, At its limit) with a legend, in colors chosen to stay readable for color-blind users. The window follows the system dark or light appearance, with a look of its own for each, unless you pick one in Settings.
 
 The Memory page shows memory pressure for the last 60 seconds as a strip of green, yellow and red cells (Normal, High, Very high), the same Level macOS itself reports and Activity Monitor shows. Below it are the memory categories Activity Monitor uses (physical memory, memory used, App memory, wired memory, compressed memory and cached files), written the same way ("32.00 GB"), then live charts of swap used and swap activity, and the 5 Processes that use the most memory. Each category has a hover tooltip and a "?" that explains it in plain words, for example what wired memory is.
