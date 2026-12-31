@@ -1,11 +1,13 @@
 #!/bin/sh
-# Makes ChiBeChi's icon file from its vector drawing:
+# Makes ChiBeChi's icon files from their vector drawings:
 #
 #   scripts/make-icons.sh
 #
 # crates/app/icons/che.svg becomes bundle/ChiBeChi.icns, which bundle-app.sh
-# puts in ChiBeChi.app. Run it after a change of the drawing and commit both.
-# The release job cannot make the file: it has no rsvg-convert.
+# puts in ChiBeChi.app. Each drawing in crates/app/icons also becomes a .png
+# next to it, which is built into the app for the icon choice in Settings. Run
+# it after a change of a drawing and commit what it made. The release job
+# cannot make the files: it has no rsvg-convert.
 #
 # Needs rsvg-convert (brew install librsvg). iconutil comes with macOS.
 set -eu
@@ -32,4 +34,10 @@ for points in 128 256 512; do
 done
 iconutil --convert icns --output bundle/ChiBeChi.icns "$iconset"
 
-echo "Made bundle/ChiBeChi.icns."
+# 256 pixels: the Dock shows an icon at 128 points at most, so 256 pixels on a
+# Retina display.
+for drawing in crates/app/icons/*.svg; do
+  draw "$drawing" 256 "${drawing%.svg}.png"
+done
+
+echo "Made bundle/ChiBeChi.icns and crates/app/icons/*.png."

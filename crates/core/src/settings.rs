@@ -48,6 +48,8 @@ pub struct Settings {
     /// How many Processes the top lists show. One choice for the lists of
     /// every resource; the Overview keeps the default.
     pub top_list_length: TopListLength,
+    /// The icon ChiBeChi has while it runs.
+    pub dock_icon: DockIcon,
 }
 
 impl Default for Settings {
@@ -63,6 +65,7 @@ impl Default for Settings {
             onboarding_seen: false,
             appearance: Appearance::default(),
             top_list_length: TopListLength::default(),
+            dock_icon: DockIcon::default(),
         }
     }
 }
@@ -132,6 +135,36 @@ impl fmt::Display for Appearance {
             Appearance::System => "System",
             Appearance::Light => "Light",
             Appearance::Dark => "Dark",
+        })
+    }
+}
+
+/// ChiBeChi's own icon in the Dock and the app switcher while it runs. While
+/// it does not, macOS shows the icon in its bundle, which is always
+/// [`DockIcon::Che`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockIcon {
+    /// The Persian letter che, the first of ChiBeChi's name.
+    #[default]
+    Che,
+    /// A question mark that is also a gauge.
+    What,
+    /// A small Mac that looks around.
+    Curious,
+}
+
+impl DockIcon {
+    /// Every icon the settings window offers, in its order.
+    pub const ALL: [DockIcon; 3] = [DockIcon::Che, DockIcon::What, DockIcon::Curious];
+}
+
+impl fmt::Display for DockIcon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            DockIcon::Che => "Che",
+            DockIcon::What => "What?",
+            DockIcon::Curious => "Curious",
         })
     }
 }

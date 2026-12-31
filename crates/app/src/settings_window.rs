@@ -1,16 +1,26 @@
-use chibechi_core::{Appearance, UpdateRate};
+use std::sync::Arc;
+
+use chibechi_core::{Appearance, DockIcon, UpdateRate};
 use gpui::{
-    App, AppContext, Context, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    Subscription, Window, WindowBounds, WindowOptions, div, px, size,
+    App, AppContext, Context, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement,
+    Pixels, Render, Styled, Subscription, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Root, radio::RadioGroup, scroll::ScrollableElement, switch::Switch, v_flex,
+    ActiveTheme, Root,
+    radio::{Radio, RadioGroup},
+    scroll::ScrollableElement,
+    switch::Switch,
+    v_flex,
 };
 
-use crate::{palette, settings, surface, windows};
+use crate::{dock_icon, palette, settings, surface, windows};
 
-/// The settings window: the appearance, the update rate, the version check,
-/// host names, open at login and record mode.
+/// The width and height of each icon to pick. Half its pixels, so a Retina
+/// display shows it sharp.
+const ICON_SIZE: Pixels = px(64.);
+
+/// The settings window: the appearance, ChiBeChi's own icon, the update rate,
+/// the version check, host names, open at login and record mode.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -77,6 +87,31 @@ impl Render for SettingsWindow {
                     .on_change(|index, _, cx| {
                         settings::update(cx, |settings| {
                             settings.appearance = Appearance::ALL[*index];
+                        });
+                    }),
+            )
+            .child(surface::section_title("Icon").pt_3())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "ChiBeChi shows the icon you pick in the Dock and the app switcher \
+                         while it is open. Finder always shows Che, and so does the Dock \
+                         after ChiBeChi quits.",
+                    ),
+            )
+            .child(
+                RadioGroup::horizontal("icon")
+                    .children(DockIcon::ALL.map(icon_choice))
+                    .selected_index(
+                        DockIcon::ALL
+                            .iter()
+                            .position(|icon| *icon == current.dock_icon),
+                    )
+                    .on_change(|index, _, cx| {
+                        settings::update(cx, |settings| {
+                            settings.dock_icon = DockIcon::ALL[*index];
                         });
                     }),
             )
@@ -207,25 +242,37 @@ impl Render for SettingsWindow {
     }
 }
 
+/// `icon` to pick: its name with its picture under it.
+fn icon_choice(icon: DockIcon) -> Radio {
+    let picture = Image::from_bytes(ImageFormat::Png, dock_icon::picture(icon).to_vec());
+    Radio::from(icon.to_string()).child(img(Arc::new(picture)).size(ICON_SIZE))
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui::TestAppContext;
+    use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
 
-    #[gpui::test]
-    fn tab_reaches_the_appearance_and_the_arrow_keys_change_it(cx: &mut TestAppContext) {
+    /// Draws the settings window with the default Settings.
+    fn open_window(cx: &mut TestAppContext) -> &mut VisualTestContext {
         cx.update(|cx| {
             gpui_component::init(cx);
             settings::init_unsaved(cx);
         });
         let (_, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        // The group puts its Tab stop in place one frame after the first.
+        // A group puts its Tab stop in place one frame after the first.
         cx.update(|window, cx| {
             window.simulate_next_frame(cx);
             window.draw(cx).clear(cx);
         });
+        cx
+    }
+
+    #[gpui::test]
+    fn tab_reaches_the_appearance_and_the_arrow_keys_change_it(cx: &mut TestAppContext) {
+        let cx = open_window(cx);
 
         cx.update(|window, cx| window.focus_next(cx));
         for (key, expected) in [
@@ -238,6 +285,30 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(
                 cx.update(|_, cx| settings::get(cx).appearance),
+                expected,
+                "after {key}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_second_tab_reaches_the_icon_and_the_arrow_keys_change_it(cx: &mut TestAppContext) {
+        let cx = open_window(cx);
+
+        cx.update(|window, cx| {
+            window.focus_next(cx);
+            window.focus_next(cx);
+        });
+        for (key, expected) in [
+            ("right", DockIcon::What),
+            ("right", DockIcon::Curious),
+            ("left", DockIcon::What),
+            ("left", DockIcon::Che),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| settings::get(cx).dock_icon),
                 expected,
                 "after {key}"
             );
