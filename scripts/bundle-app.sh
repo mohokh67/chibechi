@@ -118,8 +118,12 @@ cp -c "$binaries/chibechi-helper" "$app/Contents/MacOS/chibechi-helper"
 cp bundle/helper-launchd.plist "$app/Contents/Library/LaunchDaemons/$helper_label.plist"
 # The fonts are built into the app, and their license asks that every copy
 # comes with its text. Each font project's license is named <project>-OFL.txt
-# (Geist's covers Geist Mono too).
-cp LICENSE crates/app/fonts/*-OFL.txt "$app/Contents/Resources/Licenses/"
+# (Geist's covers Geist Mono too). The Rust libraries built into both programs
+# ask the same. A test (crates/helper/tests/license_notices.rs) checks that
+# their two files are complete.
+cp LICENSE crates/app/fonts/*-OFL.txt \
+  bundle/licenses/Rust-libraries.txt bundle/licenses/Rust-standard-library.html \
+  "$app/Contents/Resources/Licenses/"
 
 # Sign the Helper first, then the app that seals it. The Helper is a bare
 # executable, so its code-signing identifier is set here. Only the app gets

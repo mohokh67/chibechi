@@ -136,7 +136,7 @@ When it fails:
 
 1. Read the log of the step "Check Cargo.lock". Each entry names the crate, the advisory (`RUSTSEC-...`), the version with the fix, and what brings the crate in. Entries with "Warning: unmaintained" or "Warning: yanked" are not the cause. If the log shows no advisory, the runner or the network failed: run it again.
 2. Read the advisory. A flaw in a crate of the Helper is urgent, because the Helper runs as root: `cargo tree -p chibechi-helper -i <crate>` shows if the Helper uses it.
-3. If a version with the fix exists, run `cargo update -p <crate> --precise <version>`. Look at the diff of `Cargo.lock`, because cargo can move other crates too. Then run the tests and open a PR.
+3. If a version with the fix exists, run `cargo update -p <crate> --precise <version>`. Look at the diff of `Cargo.lock`, because cargo can move other crates too. Then write the license notices anew (`UPDATE_LICENSE_NOTICES=1 cargo test -p chibechi-helper --test license_notices`), run the tests and open a PR.
 4. If cargo refuses that version, another crate holds the old one back. Update that crate. If it is gpui or gpui-component, the fix needs a new pinned revision, which can break the API (`docs/adr/0003-gpui-ui-toolkit.md`).
 5. If no update fixes it, find out if the flaw can reach ChiBeChi. `cargo tree -i <crate>` on a Mac finds nothing for a crate that only other systems use. If it cannot reach ChiBeChi, add the advisory's ID to `ignore` in `.cargo/audit.toml`, with the reason. If it can, open an issue and leave the check red until it is fixed.
 
@@ -144,4 +144,4 @@ After each update of gpui or gpui-component, try to take the IDs out of `ignore`
 
 ## License
 
-ChiBeChi is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). The typefaces in `crates/app/fonts` (Geist, Geist Mono and Instrument Serif) have their own license, the SIL Open Font License 1.1, which is in the same folder.
+ChiBeChi is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). The typefaces in `crates/app/fonts` (Geist, Geist Mono and Instrument Serif) have their own license, the SIL Open Font License 1.1, which is in the same folder. The Rust libraries built into the app have their own licenses too: `bundle/licenses` has their texts, and the app has a copy in `Contents/Resources/Licenses`.

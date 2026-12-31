@@ -115,7 +115,7 @@ If the workflow fails, first find where the cause is. A re-run (Re-run failed jo
 
 ## Release by hand
 
-On a Mac with the Developer ID certificate in the login keychain and the `gh` CLI logged in:
+On a Mac with the Developer ID certificate in the login keychain and the `gh` CLI logged in. Build with the Rust version in `RUST_TOOLCHAIN` (`.github/workflows/ci.yml`), because the app's notices for the Rust standard library are for that version (`rustc --version` shows yours):
 
 ```sh
 export CHIBECHI_TEAM_ID=ABCDE12345
