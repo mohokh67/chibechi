@@ -25,6 +25,7 @@ use crate::process_detail_page::ProcessDetailPage;
 use crate::processes_page::ProcessesPage;
 use crate::still::{self, Still};
 use crate::time_range::{self, TimeRangeView, ToolbarContent};
+use crate::version_check::CheckByHand;
 use crate::{
     cpu_page, disk_page, gpu_page, limited_mode, memory_page, metric_view, network_page,
     onboarding, palette, sampler, sensors_page, settings, surface, version_check, windows,
@@ -199,10 +200,11 @@ pub struct MainWindow {
 }
 
 /// What the sidebar shows.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct SidebarContent {
     page: Page,
     mode: DataMode,
+    version_check: CheckByHand,
 }
 
 impl SidebarContent {
@@ -210,6 +212,7 @@ impl SidebarContent {
         Self {
             page,
             mode: sampler::monitor(cx).lock().data_mode(),
+            version_check: version_check::by_hand(cx),
         }
     }
 }
@@ -728,7 +731,7 @@ fn run_action(request: &ActionRequest, cx: &App) -> ActionReport {
     monitor.run_action(request.clone()).clone()
 }
 
-/// The sidebar: the pages, and whether ChiBeChi has full data.
+/// The sidebar: the pages, whether ChiBeChi has full data, and its version.
 fn sidebar(content: &SidebarContent, open: &OpenPage, cx: &App) -> AnyElement {
     let menu = SidebarMenu::new().children(Page::ALL.map(|page| {
         let open = open.clone();
@@ -737,10 +740,15 @@ fn sidebar(content: &SidebarContent, open: &OpenPage, cx: &App) -> AnyElement {
             .active(page == content.page)
             .on_click(move |_, window, cx| open(page, window, cx))
     }));
-    let sidebar = Sidebar::new("sidebar")
-        .w(SIDEBAR_WIDTH)
-        .child(menu)
-        .footer(limited_mode::indicator(content.mode, cx));
+    let sidebar = Sidebar::new("sidebar").w(SIDEBAR_WIDTH).child(menu).footer(
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .items_start()
+            .gap_2()
+            .child(limited_mode::indicator(content.mode, cx))
+            .child(version_check::sidebar_part(&content.version_check)),
+    );
     v_flex()
         .size_full()
         // The window buttons are on this bar.
@@ -872,6 +880,7 @@ mod tests {
     use super::*;
     use crate::sampler::HistoryFolder;
     use crate::top_list::show_all_selector;
+    use crate::version_check::FakeGitHub;
 
     /// Starts what the main window needs. It samples this Mac, as the app
     /// does, and saves nothing and asks nobody.
@@ -881,6 +890,15 @@ mod tests {
 
     /// The same, with what starts the sampler.
     fn start_with(start_sampler: impl FnOnce(&mut App), cx: &mut TestAppContext) {
+        start_asking(FakeGitHub::new(), start_sampler, cx);
+    }
+
+    /// The same, with what answers the version check.
+    fn start_asking(
+        github: Rc<FakeGitHub>,
+        start_sampler: impl FnOnce(&mut App),
+        cx: &mut TestAppContext,
+    ) {
         cx.update(|cx| {
             gpui_component::init(cx);
             settings::init_unsaved(cx);
@@ -888,7 +906,7 @@ mod tests {
                 settings.check_for_new_versions = false;
                 settings.onboarding_seen = true;
             });
-            version_check::init_off(cx);
+            version_check::init_fake(github, cx);
             start_sampler(cx);
         });
     }
@@ -1190,6 +1208,17 @@ mod tests {
         }
     }
 
+    fn press_return(cx: &mut VisualTestContext) {
+        let keystroke = Keystroke::parse("enter").unwrap();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        cx.simulate_event(KeyUpEvent { keystroke });
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
     fn return_on_show_all_opens_the_processes_page(cx: &mut TestAppContext) {
         start(cx);
@@ -1201,14 +1230,7 @@ mod tests {
                 window.blur(cx);
                 window.focus_prev(cx);
             });
-            let keystroke = Keystroke::parse("enter").unwrap();
-            cx.simulate_event(KeyDownEvent {
-                keystroke: keystroke.clone(),
-                is_held: false,
-                prefer_character_input: false,
-            });
-            cx.simulate_event(KeyUpEvent { keystroke });
-            cx.run_until_parked();
+            press_return(cx);
         }
         assert_eq!(
             shown(window, cx),
@@ -1459,5 +1481,103 @@ mod tests {
         // It still glides after the pointer.
         cx.simulate_mouse_move(chart(400.), None, Modifiers::default());
         assert!(more_frames(cx) > 1);
+    }
+
+    const CHECK_LINK: &str = "check-for-updates";
+    const RELEASE_LINK: &str = "release-page";
+
+    fn wait_for_github(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(FakeGitHub::DELAY);
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_click_on_check_for_updates_shows_the_answer_and_opens_nothing_by_itself(
+        cx: &mut TestAppContext,
+    ) {
+        let github = FakeGitHub::new();
+        github.release("v99.0.0");
+        start_asking(github.clone(), sampler::init_unsaved, cx);
+        let window = show(Page::Overview, cx);
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        assert_eq!(cx.debug_bounds(RELEASE_LINK), None);
+
+        let link = cx.debug_bounds(CHECK_LINK).unwrap().center();
+        for _ in 0..2 {
+            cx.simulate_click(link, Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.debug_bounds(RELEASE_LINK), None);
+        wait_for_github(cx);
+
+        let release = cx.debug_bounds(RELEASE_LINK).unwrap().center();
+        assert_eq!(github.asked.get(), 1);
+        assert_eq!(cx.opened_url(), None);
+        cx.simulate_click(release, Modifiers::default());
+        assert_eq!(
+            cx.opened_url().unwrap(),
+            "https://github.com/mohokh67/chibechi/releases/tag/v99.0.0"
+        );
+        assert_eq!(github.asked.get(), 1);
+    }
+
+    #[gpui::test]
+    fn tab_reaches_both_version_links_and_return_uses_them(cx: &mut TestAppContext) {
+        let github = FakeGitHub::new();
+        github.release("v99.0.0");
+        start_asking(github.clone(), sampler::init_unsaved, cx);
+        let window = show(Page::Overview, cx);
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+
+        // The pages are the first stop, and Install Helper the second in
+        // Limited Mode.
+        cx.update(|window, cx| {
+            window.blur(cx);
+            window.focus_next(cx);
+        });
+        for _ in 0..2 {
+            cx.update(|window, cx| window.focus_next(cx));
+            press_return(cx);
+            if github.asked.get() > 0 {
+                break;
+            }
+        }
+        assert_eq!(github.asked.get(), 1);
+        // While the check runs, Return sends nothing more.
+        press_return(cx);
+        wait_for_github(cx);
+        assert_eq!(github.asked.get(), 1);
+
+        // The link kept the focus, and the new one is the stop before it.
+        cx.update(|window, cx| window.focus_prev(cx));
+        press_return(cx);
+        assert_eq!(
+            cx.opened_url().unwrap(),
+            "https://github.com/mohokh67/chibechi/releases/tag/v99.0.0"
+        );
+    }
+
+    #[gpui::test]
+    fn every_answer_fits_the_sidebar_of_the_smallest_window(cx: &mut TestAppContext) {
+        let github = FakeGitHub::new();
+        start_asking(github.clone(), sampler::init_unsaved, cx);
+        let window = show(Page::Overview, cx);
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.simulate_resize(SMALLEST_WINDOW);
+        cx.run_until_parked();
+        let link = cx.debug_bounds(CHECK_LINK).unwrap();
+        assert!(link.bottom() < SMALLEST_WINDOW.height);
+
+        for tag in ["v99.0.0", env!("CARGO_PKG_VERSION"), "not-a-version"] {
+            github.release(tag);
+            cx.simulate_click(link.center(), Modifiers::default());
+            wait_for_github(cx);
+
+            let answer = cx.debug_bounds("check-answer").unwrap();
+            assert!(answer.right() < SIDEBAR_WIDTH, "{tag}: {answer:?}");
+            assert!(answer.top() > px(0.), "{tag}: {answer:?}");
+            // It stays under the pointer.
+            assert_eq!(cx.debug_bounds(CHECK_LINK).unwrap(), link, "{tag}");
+        }
     }
 }
