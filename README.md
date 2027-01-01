@@ -25,7 +25,7 @@ Homebrew can ask if you trust this cask, because it comes from ChiBeChi's own ta
 
 Without Homebrew, download `ChiBeChi-<version>.dmg` from the [latest release](https://github.com/mohokh67/chibechi/releases/latest), open it and drag ChiBeChi to Applications.
 
-ChiBeChi is signed with a Developer ID and notarized by Apple, so macOS opens it without a security warning. At most, it asks once whether to open an app downloaded from the internet.
+ChiBeChi is signed with a Developer ID and notarized by Apple, so macOS opens it without a security warning. At most, macOS asks once whether to open an app downloaded from the internet.
 
 Maintainers: `docs/release.md` says how to cut a release.
 

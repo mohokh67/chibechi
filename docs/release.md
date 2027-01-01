@@ -59,7 +59,7 @@ You need a paid Apple Developer Program membership, as the Account Holder (only 
 ### 3. Homebrew tap
 
 1. Make a public GitHub repository named `mohokh67/homebrew-chibechi` (Homebrew finds a tap only by the `homebrew-` prefix). Add a README so it has a default branch. The first release adds `Casks/chibechi.rb`.
-2. Make a fine-grained personal access token: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `mohokh67`. Repository access: only `homebrew-chibechi`. Repository permissions: Contents, read and write (Metadata, read-only, is added for you). Choose an expiry date of up to 366 days, or No expiration. A token with no expiry date works until you delete it, also when it leaks. The setup script prints a link that fills in all of this but the repository, with 366 days.
+2. Make a fine-grained personal access token: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `mohokh67`. Repository access: only `homebrew-chibechi`. Repository permissions: Contents, read and write (Metadata, read-only, is added for you). Choose an expiry date of up to 366 days, or No expiration. A token with no expiry date stays valid as long as releases use it, so a leaked one works until you delete it. The setup script prints a link that fills in all of this but the repository, with 366 days.
 
 ### 4. The release environment, secrets, variable and the protection of main
 
@@ -101,7 +101,7 @@ The cask downloads the disk image from the GitHub Release, and nobody can downlo
 
 ### When something expires
 
-The setup script prints both dates when it stores the values. Put them in your calendar.
+The setup script prints both dates when it stores the values ("never" for a token with No expiration). Put them in your calendar.
 
 | What | Valid for | What fails after that | How to renew |
 | --- | --- | --- | --- |

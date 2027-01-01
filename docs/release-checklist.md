@@ -76,12 +76,14 @@ Act only on the `sleep` Process you started as root for this check (`sudo sleep 
 
 ## 4b. Ports and Process Detail with the Helper
 
-Turn on File Sharing or Screen Sharing in System Settings first, so that `launchd` holds a port that is open to the network (445 or 5900).
+Turn on File Sharing or Screen Sharing in System Settings first, so that `launchd` holds a Listening Port that is Open to network (445 for File Sharing, 5900 for Screen Sharing).
 
 1. On the Ports page, turn off "Hide System Processes". The list shows ports of Protected Processes, such as 445 or 5900 of `launchd`, and no note about Limited Mode.
-2. Select that row of `launchd`. It has no Quit or Force Kill, but a button, Open System Settings. Its tooltip names a pane, and a click opens that pane.
+2. Select that row of `launchd`. It has no Quit or Force Kill, but a button, Open System Settings. Its tooltip says "Opens File Sharing in System Settings." for 445, and Screen Sharing for 5900. A click opens that pane.
 3. On the Processes page, open the Process Detail of `launchd`. The command line, memory, page faults, context switches, threads and open files show values, not "Unavailable". Network shows its Listening Ports. The environment says that macOS did not give it, which is right for a program of macOS.
-4. Standard user: log in as a standard (not admin) user and open ChiBeChi from `/Applications`. The Process Detail of `launchd` says "needs the Helper" for its command line, threads, open files and Network, and shows none of their data. The Ports page lists only the ports of this user's own Processes, and says so.
+4. Standard user: log in as a standard (not admin) user and open ChiBeChi from `/Applications`. In the Process Detail of `launchd`, the command line, memory, page faults, context switches, open files, the list of threads and Network say "needs the Helper" and show no data. CPU and the number of threads do show, because the Helper gives those to every user. The Ports page lists only the ports of this user's own Processes, under a note that starts with "Limited Mode: macOS shows ChiBeChi only the ports of your own Processes". The sidebar still says Full data, because it does not count ports.
+
+Then turn off the sharing that you turned on for this check.
 
 ## 5. The signature check
 
