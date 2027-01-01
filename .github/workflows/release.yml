@@ -287,14 +287,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           echo "sha256=$(shasum -a 256 "$DMG" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --clobber
-            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --prerelease="$PRERELEASE" --draft=false
-          else
-            gh release create "$TAG" "$DMG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-              --title "ChiBeChi $VERSION" --generate-notes --prerelease="$PRERELEASE"
-          fi
+          scripts/publish-release.sh "$VERSION" "$DMG" "$GITHUB_SHA" "$PRERELEASE"
 
       - name: Remove the keychain and the API key
         if: always()
