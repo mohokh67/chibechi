@@ -5,12 +5,12 @@
 #   scripts/setup-release.sh --check   only say what is set up and what is missing
 #
 # It makes the "release" environment (only main can use it), protects main
-# (changes only through a pull request), locks published releases, and stores
-# the six secrets and the Team ID variable that .github/workflows/release.yml
-# needs. It asks for each value, says where to find it, and tries it before
-# GitHub gets it. Run it again at any time, for example to replace a token that
-# expires: it asks before it replaces a value. Exit status: 0 when nothing is
-# missing, else 1.
+# (changes only through a pull request with a green `ci` check), locks published
+# releases, and stores the six secrets and the Team ID variable that
+# .github/workflows/release.yml needs. It asks for each value, says where to
+# find it, and tries it before GitHub gets it. Run it again at any time, for
+# example to replace a token that expires: it asks before it replaces a value.
+# Exit status: 0 when nothing is missing, else 1.
 #
 # A merge into main is the only approval of a release. So the script stops when
 # anyone but the owner can write to the repository and the environment has no
@@ -28,6 +28,7 @@ repo=mohokh67/chibechi
 tap=mohokh67/homebrew-chibechi
 environment=release
 ruleset="Protect main"
+required_check=ci # the Linux job in .github/workflows/ci.yml
 
 certificate_secrets=(APPLE_DEVELOPER_ID_P12_BASE64 APPLE_DEVELOPER_ID_P12_PASSWORD)
 notary_secrets=(APPLE_NOTARY_KEY_P8_BASE64 APPLE_NOTARY_KEY_ID APPLE_NOTARY_ISSUER_ID)
@@ -121,7 +122,8 @@ has_ruleset() {
   [ -n "$id" ] && [ "$(gh api "repos/$repo/rulesets/$id" --jq '.enforcement == "active"
     and (.bypass_actors | length == 0)
     and .conditions.ref_name.include == ["refs/heads/main"]
-    and ([.rules[].type] | sort) == ["deletion", "non_fast_forward", "pull_request"]')" = true ]
+    and ([.rules[].type] | sort) == ["deletion", "non_fast_forward", "pull_request", "required_status_checks"]
+    and [.rules[].parameters.required_status_checks[]?.context] == ["'"$required_check"'"]')" = true ]
 }
 
 has_locked_releases() {
@@ -155,7 +157,7 @@ report() {
   }
   line "the \"$environment\" environment, for main only" has_environment
   line "nobody but the owner can publish without a reviewer" only_the_owner_approves
-  line "main takes changes only through a pull request" has_ruleset
+  line "main takes changes only through a pull request with a green \"$required_check\" check" has_ruleset
   line "published releases are locked" has_locked_releases
   line "the notary key (${notary_secrets[*]})" has_secrets "${notary_secrets[@]}"
   line "the token for the Homebrew tap (${tap_secrets[*]})" has_secrets "${tap_secrets[@]}"
@@ -193,6 +195,7 @@ set_environment() {
 }
 
 # No approval is needed: the owner cannot approve a pull request of their own.
+# 15368 is GitHub Actions: no other app can report the check as passed.
 set_ruleset() {
   local id method=POST path="repos/$repo/rulesets"
   id=$(ruleset_id)
@@ -218,6 +221,13 @@ set_ruleset() {
         "require_code_owner_review": false,
         "require_last_push_approval": false,
         "required_review_thread_resolution": false
+      }
+    },
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [{ "context": "$required_check", "integration_id": 15368 }]
       }
     }
   ]
@@ -415,7 +425,7 @@ fi
 if [ "${1:-}" != --check ]; then
   echo "Press Enter at a question to skip its step."
   step "1. The \"$environment\" environment: only main can use its secrets" has_environment set_environment
-  step "2. Main takes changes only through a pull request" has_ruleset set_ruleset
+  step "2. Main takes changes only through a pull request with a green \"$required_check\" check" has_ruleset set_ruleset
   step "3. Nobody can change a release that is published" has_locked_releases set_locked_releases
   step_with_values "4. The key for Apple's notary service" ask_notary_key has_secrets "${notary_secrets[@]}"
   step_with_values "5. The token for the Homebrew tap" ask_tap_token has_secrets "${tap_secrets[@]}"
