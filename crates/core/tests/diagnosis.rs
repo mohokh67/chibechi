@@ -30,8 +30,7 @@ use chibechi_core::{
     ActionCheck, ActionTarget, Check, DiskMetric, Evidence, FakePlatform, Finding, GpuMetric,
     Level, MemoryMetric, MemoryPressure, Monitor, NextStep, Process, ProcessAction, ProgramVolume,
     SPACE_USED, Sample, SettingsPane, Subject, THERMAL_STATE, TOTAL_CPU, ThermalState, Timestamp,
-    TopUser, Unavailable, Value, check_action, check_app_action, read_sample_file,
-    write_sample_line,
+    TopUser, Unavailable, Value, check_app_action, read_sample_file, write_sample_line,
 };
 
 const CHROME: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
@@ -908,30 +907,79 @@ fn nothing_runs_until_the_user_clicks_the_next_step() {
     );
 }
 
-#[test]
-fn a_next_step_on_a_critical_process_is_blocked_like_anywhere_else() {
-    let mut samples = calm();
-    let kernel_task = Process {
+/// kernel_task, a Critical Process, using `cpu` percent and `memory` bytes.
+fn kernel_task(cpu: f64, memory: f64) -> Process {
+    Process {
         user: "root".into(),
         parent_pid: Value::Available(0),
-        ..process(0, "kernel_task", 300.0, GB)
-    };
+        ..process(0, "kernel_task", cpu, memory)
+    }
+}
+
+/// Checks that `finding` names kernel_task and says that it cannot be quit,
+/// with no advice and no button to quit it.
+fn assert_says_kernel_task_cannot_be_quit(finding: &Finding) {
+    const CANNOT_QUIT: &str =
+        "This Process is a part of macOS that must keep running, so you cannot quit it.";
+    let explanation = &finding.explanation;
+    assert!(explanation.contains("kernel_task"), "{explanation}");
+    assert!(explanation.contains(CANNOT_QUIT), "{explanation}");
+    assert!(
+        !explanation.replace(CANNOT_QUIT, "").contains("quit it"),
+        "{explanation}"
+    );
+    assert_eq!(finding.next_step, None, "{:?}", finding.check);
+}
+
+#[test]
+fn a_critical_process_that_uses_most_of_the_cpu_is_named_but_never_to_quit() {
+    let mut samples = calm();
     run(
         &mut samples,
         0,
-        &[kernel_task, process(300, MDS, 2.0, 50.0 * MB)],
+        &[kernel_task(300.0, GB), process(300, MDS, 2.0, 50.0 * MB)],
     );
+
+    let finding = only_finding(&monitor_with(samples));
+
+    assert_eq!(finding.title, "kernel_task uses most of the CPU");
+    assert_says_kernel_task_cannot_be_quit(&finding);
+}
+
+#[test]
+fn every_check_that_names_a_critical_process_says_it_cannot_be_quit() {
+    let mut samples = heavy();
+    let busy = Process {
+        disk_write_bytes_per_second: Value::Available(150.0 * MB),
+        ..kernel_task(900.0, 8.0 * GB)
+    };
+    let [chrome, chrome_helper] = chrome_app([50.0, 50.0], [GB, GB]);
+    run(&mut samples, 0, &[busy, chrome, chrome_helper]);
+    set_pressure(&mut samples, 0, MemoryPressure::Warning);
+    set_thermal_state(&mut samples, 0, Value::Available(ThermalState::Serious));
     let monitor = monitor_with(samples);
 
-    let finding = only_finding(&monitor);
-    let (Subject::Process(process), action) = next_step(&finding) else {
-        panic!("the next step acts on kernel_task");
-    };
+    for check in [Check::Cpu, Check::Memory, Check::Disk, Check::Heat] {
+        assert_says_kernel_task_cannot_be_quit(&finding_of(&monitor, check));
+    }
+}
 
-    assert!(matches!(
-        check_action(process, action),
-        ActionCheck::Blocked(_)
-    ));
+#[test]
+fn the_gpu_check_never_names_a_critical_process() {
+    let mut samples = heavy();
+    let kernel_task = Process {
+        gpu_percent: Value::Available(70.0),
+        ..kernel_task(5.0, GB)
+    };
+    let game = Process {
+        gpu_percent: Value::Available(25.0),
+        ..process(800, GAME, 90.0, 2.0 * GB)
+    };
+    run(&mut samples, 0, &[kernel_task, game]);
+
+    let finding = finding_of(&monitor_with(samples), Check::Gpu);
+
+    assert_eq!(finding.next_step.as_ref().unwrap().label(), "Quit Game");
 }
 
 // The GPU check.

@@ -16,6 +16,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
+use crate::action::is_critical;
 use crate::app::{app_bundles, app_bundles_of, app_name};
 use crate::{
     ActionTarget, App, ClusterKind, CpuCluster, DiskMetric, GpuMetric, Level, MemoryMetric, Metric,
@@ -68,6 +69,11 @@ const JOB_BUSY_CPU: f64 = 50.0;
 /// How much a background job must read and write each second, all its
 /// Processes together, to count as busy: 10 MB.
 const JOB_BUSY_DISK: f64 = 10e6;
+
+/// What a Finding says of a Critical Process it names, in place of advice to
+/// quit it: every Process Action on one is blocked.
+const CANNOT_QUIT: &str =
+    "This Process is a part of macOS that must keep running, so you cannot quit it.";
 
 /// A fixed rule that looks for one cause of slowness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -141,7 +147,7 @@ pub struct Finding {
     /// A chart of the metric behind it over the last 10 minutes.
     pub chart: Chart,
     /// What the user can do about it, or `None` when ChiBeChi cannot tell
-    /// which App or Process to act on.
+    /// which App or Process to act on, or when that is a Critical Process.
     pub next_step: Option<NextStep>,
 }
 
@@ -432,8 +438,14 @@ impl UserRef<'_> {
     /// macOS, such as WindowServer. Quitting one can log the user out, so a
     /// next step never names it. An App, even one of Apple's, quits cleanly.
     fn is_macos_program(&self) -> bool {
-        matches!(self, UserRef::Process(process)
-            if process.path.available().is_some_and(|path| on_system_volume(path)))
+        self.is_critical()
+            || matches!(self, UserRef::Process(process)
+                if process.path.available().is_some_and(|path| on_system_volume(path)))
+    }
+
+    /// Whether this is a Critical Process, which has no next step.
+    fn is_critical(&self) -> bool {
+        matches!(self, UserRef::Process(process) if is_critical(process))
     }
 
     /// Whether this is a Process of one of [`BACKGROUND_JOBS`].
@@ -528,12 +540,12 @@ fn top_users(ranked: &[User], resource: Resource) -> Vec<TopUser> {
         .collect()
 }
 
-/// Quit `user`, as the suggested next step.
-fn quit(user: &User, processes: &[Process], bundles: &[Option<&str>]) -> NextStep {
-    NextStep::ProcessAction {
-        subject: user.who.subject(processes, bundles),
+/// Quit `who`, as the suggested next step, or `None` for a Critical Process.
+fn quit(who: &UserRef, processes: &[Process], bundles: &[Option<&str>]) -> Option<NextStep> {
+    (!who.is_critical()).then(|| NextStep::ProcessAction {
+        subject: who.subject(processes, bundles),
         action: ProcessAction::Quit,
-    }
+    })
 }
 
 /// A value with its Level's name, such as "97.3% (At its limit)".
@@ -646,21 +658,32 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
     let (level, title, app_bundle, explanation, evidence) = match (hog, named) {
         (Some(_), Some(named)) => {
             let name = named.who.name();
+            let advice = if named.who.is_critical() {
+                CANNOT_QUIT
+            } else {
+                "That is normal while it does heavy work you asked for, such as exporting a \
+                 video. If it should be resting, it may be stuck: quit it, and open it again \
+                 if you need it."
+            };
             (
                 Level::Yellow,
                 format!("{name} uses most of the CPU"),
                 named.who.app_bundle(),
                 format!(
                     "{name} keeps at least one core of the processor busy, and uses more of \
-                     the CPU than everything else together. That is normal while it does \
-                     heavy work you asked for, such as exporting a video. If it should be \
-                     resting, it may be stuck: quit it, and open it again if you need it."
+                     the CPU than everything else together. {advice}"
                 ),
                 [share, total_load],
             )
         }
         (_, busiest) => {
             let next = match busiest {
+                Some(busiest) if busiest.who.is_critical() => {
+                    format!(
+                        "{} uses the most CPU now. {CANNOT_QUIT}",
+                        busiest.who.name()
+                    )
+                }
                 Some(busiest) => format!(
                     "{} uses the most CPU now. If you do not need it at the moment, quit it.",
                     busiest.who.name()
@@ -690,7 +713,7 @@ fn cpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         top_users: top_users(&ranked, Resource::Cpu),
         idle_note: Resource::Cpu.column().idle_note(processes),
         chart: chart(&TOTAL_CPU, moments, |moment| moment.cpu_load.clone()),
-        next_step: named.map(|user| quit(user, processes, &bundles)),
+        next_step: named.and_then(|user| quit(&user.who, processes, &bundles)),
     })
 }
 
@@ -759,6 +782,9 @@ fn memory_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Fin
     );
     if let Some(biggest) = ranked.first() {
         explanation.push_str(&format!(" {} uses the most now.", biggest.who.name()));
+        if biggest.who.is_critical() {
+            explanation.push_str(&format!(" {CANNOT_QUIT}"));
+        }
     }
     Some(Finding {
         check: Check::Memory,
@@ -773,7 +799,7 @@ fn memory_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Fin
         chart,
         next_step: ranked
             .first()
-            .map(|biggest| quit(biggest, processes, &bundles)),
+            .and_then(|biggest| quit(&biggest.who, processes, &bundles)),
     })
 }
 
@@ -846,7 +872,7 @@ fn gpu_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findin
         top_users: top_users(&ranked, Resource::Gpu),
         idle_note: Resource::Gpu.column().idle_note(processes),
         chart: chart(gpu_load, moments, |moment| moment.gpu_load.clone()),
-        next_step: named.map(|user| quit(user, processes, &bundles)),
+        next_step: named.and_then(|user| quit(&user.who, processes, &bundles)),
     })
 }
 
@@ -893,6 +919,12 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
         .find(|process| Who::process(process).as_ref() == Some(hog))?;
 
     let name = &process.name;
+    let advice = if is_critical(process) {
+        CANNOT_QUIT
+    } else {
+        "That is normal while it copies, exports or installs something big. If it should be \
+         resting, it may be stuck: quit it, and open it again if you need it."
+    };
     let level = match disk_rate(process).and_then(disk_level) {
         Some(Level::Red) => Level::Red,
         _ => Level::Yellow,
@@ -928,9 +960,7 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
         app_bundle: app_bundle(process),
         explanation: format!(
             "{name} reads and writes so much data that other Apps must wait for the disk, so \
-             opening files and Apps feels slow. That is normal while it copies, exports or \
-             installs something big. If it should be resting, it may be stuck: quit it, and \
-             open it again if you need it."
+             opening files and Apps feels slow. {advice}"
         ),
         since,
         evidence: vec![
@@ -963,10 +993,7 @@ fn disk_use_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<F
         // at this Sample: one read less often shows 0.
         idle_note: None,
         chart,
-        next_step: Some(NextStep::ProcessAction {
-            subject: Subject::Process(process.clone()),
-            action: ProcessAction::Quit,
-        }),
+        next_step: quit(&UserRef::Process(process), processes, &[]),
     })
 }
 
@@ -1091,6 +1118,9 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
     );
     if let Some(busiest) = busiest {
         explanation.push_str(&format!(" {} uses the most CPU now.", busiest.who.name()));
+        if busiest.who.is_critical() {
+            explanation.push_str(&format!(" {CANNOT_QUIT}"));
+        }
     }
     Some(Finding {
         check: Check::Heat,
@@ -1116,7 +1146,7 @@ fn heat_check(moments: &VecDeque<Moment>, processes: &[Process]) -> Option<Findi
         top_users: top_users(&ranked, Resource::Cpu),
         idle_note: Resource::Cpu.column().idle_note(processes),
         chart: chart(&THERMAL_STATE, moments, |moment| moment.heat.clone()),
-        next_step: busiest.map(|user| quit(user, processes, &bundles)),
+        next_step: busiest.and_then(|user| quit(&user.who, processes, &bundles)),
     })
 }
 
