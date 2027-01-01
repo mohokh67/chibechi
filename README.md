@@ -148,6 +148,17 @@ When it fails:
 
 After each update of gpui or gpui-component, try to take the IDs out of `ignore` again.
 
+## Contribute
+
+To help with ChiBeChi, read [how to contribute](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+
+## Support ChiBeChi
+
+If you like ChiBeChi and want to help, you can support it here:
+
+- [Sponsor on GitHub](https://github.com/sponsors/mohokh67)
+- [Buy me a coffee](https://buymeacoffee.com/mohokhaleqi)
+
 ## License
 
 ChiBeChi is licensed under the GNU General Public License, version 3 or (at your option) any later version. See [LICENSE](LICENSE). The typefaces in `crates/app/fonts` (Geist, Geist Mono and Instrument Serif) have their own license, the SIL Open Font License 1.1, which is in the same folder. The Rust libraries built into the app have their own licenses too: `bundle/licenses` has their texts, and the app has a copy in `Contents/Resources/Licenses`.
