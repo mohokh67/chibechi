@@ -7,8 +7,9 @@
 use std::time::{Duration, SystemTime};
 
 use chibechi_core::{HelperSockets, Socket, SocketId, Timestamp, Unavailable, Value};
-use chibechi_helper::Client;
+use chibechi_helper::protocol::ProtocolError;
 use chibechi_helper::sockets::{Found, NetworkStatistics};
+use chibechi_helper::{Client, ClientError};
 
 use super::processes::nanos_per_tick;
 
@@ -86,10 +87,8 @@ impl SocketReader {
         }
     }
 
-    /// Every user's sockets, as the Helper read them with root rights. In
-    /// Limited Mode, or when the Helper refuses (the user is not an admin),
-    /// it is [`Unavailable::NeedsHelper`]; the Helper's errors are not
-    /// logged.
+    /// Every user's sockets, as the Helper read them with root rights, or
+    /// why it gave none ([`no_list`]). The Helper's errors are not logged.
     pub(super) fn read_through_helper(&mut self) -> Value<HelperSockets> {
         let now = SystemTime::now();
         match self.helper.read_sockets() {
@@ -103,7 +102,7 @@ impl SocketReader {
             }),
             // The Helper answered, but macOS gave it no list.
             Ok(Err(reason)) => Value::Unavailable(reason),
-            Err(_) => Value::Unavailable(Unavailable::NeedsHelper),
+            Err(error) => Value::Unavailable(no_list(&error)),
         }
     }
 
@@ -137,6 +136,40 @@ impl SocketReader {
             None => Value::Unavailable(Unavailable::MacOsError(String::from(
                 "macOS did not say when the socket opened",
             ))),
+        }
+    }
+}
+
+/// Why the Helper's list is missing after `error`. Only the Helper itself
+/// says that the user is not an admin, so no other failure, such as no
+/// Helper, an older one or no answer in time, asks for an admin account.
+fn no_list(error: &ClientError) -> Unavailable {
+    match error {
+        ClientError::Protocol(ProtocolError::NotYourSockets { .. }) => Unavailable::NeedsAdmin,
+        _ => Unavailable::NeedsHelper,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_refusal_because_the_user_is_not_an_admin_needs_an_admin() {
+        let refused = ClientError::Protocol(ProtocolError::NotYourSockets { uid: 502 });
+        assert_eq!(no_list(&refused), Unavailable::NeedsAdmin);
+
+        for error in [
+            ClientError::NotInstalled,
+            ClientError::Waiting,
+            ClientError::Closed,
+            ClientError::NotTheHelper,
+            ClientError::TimedOut,
+            // An older Helper.
+            ClientError::Protocol(ProtocolError::WrongVersion { version: 1 }),
+            ClientError::Protocol(ProtocolError::TooManySockets { count: 20_000 }),
+        ] {
+            assert_eq!(no_list(&error), Unavailable::NeedsHelper, "{error}");
         }
     }
 }

@@ -386,17 +386,16 @@ fn hide_system_processes_hides_the_helpers_rows_by_the_same_rules() {
 }
 
 #[test]
-fn in_limited_mode_the_ports_say_why_protected_ones_are_missing() {
-    // No Helper answers, the Helper refuses a user who is not an admin (the
-    // Platform reads both as needing the Helper), or macOS gave even the
-    // Helper no list.
+fn the_ports_say_why_protected_ones_are_missing() {
+    // No Helper answers, the Helper refuses a user who is not an admin, or
+    // macOS gave even the Helper no list.
     let no_list = Unavailable::MacOsError("connect to the network statistics: busy".into());
     for (platform, reason) in [
         (FakePlatform::new(samples(1)), Unavailable::NeedsHelper),
         (
             FakePlatform::new(samples(1))
-                .with_helper_sockets(Value::Unavailable(Unavailable::NeedsHelper)),
-            Unavailable::NeedsHelper,
+                .with_helper_sockets(Value::Unavailable(Unavailable::NeedsAdmin)),
+            Unavailable::NeedsAdmin,
         ),
         (
             FakePlatform::new(samples(1)).with_helper_sockets(Value::Unavailable(no_list.clone())),
@@ -503,4 +502,21 @@ fn in_limited_mode_the_network_section_of_a_protected_process_needs_the_helper()
     // An empty list would say the VPN helper has no ports.
     assert_eq!(detail.fields.sockets_hidden, Some(Unavailable::NeedsHelper));
     assert_eq!(detail.network, Value::Unavailable(Unavailable::NeedsHelper));
+}
+
+#[test]
+fn the_network_section_gives_the_reason_the_helper_gave_no_list() {
+    let vpn = find(VPN_HELPER);
+    let no_list = Unavailable::MacOsError("connect to the network statistics: busy".into());
+    for reason in [Unavailable::NeedsAdmin, no_list] {
+        let platform = FakePlatform::new(samples(1))
+            .with_helper_sockets(Value::Unavailable(reason.clone()))
+            .with_detail(target(&vpn), vpn_helper_fields());
+        let mut monitor = watching(platform);
+
+        let detail = monitor.process_detail(&vpn).unwrap();
+
+        assert_eq!(detail.fields.sockets_hidden, Some(reason.clone()));
+        assert_eq!(detail.network, Value::Unavailable(reason));
+    }
 }
