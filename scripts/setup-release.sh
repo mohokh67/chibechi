@@ -7,10 +7,10 @@
 # It makes the "release" environment (only main can use it), protects main
 # (changes only through a pull request with a green `ci` check), locks published
 # releases, and stores the six secrets and the Team ID variable that
-# .github/workflows/release.yml needs. It asks for each value, says where to find it, and tries it before
-# GitHub gets it. Run it again at any time, for example to replace a token that
-# expires: it asks before it replaces a value. Exit status: 0 when nothing is
-# missing, else 1.
+# .github/workflows/release.yml needs. It asks for each value, says where to
+# find it, and tries it before GitHub gets it. Run it again at any time, for
+# example to replace a token that expires: it asks before it replaces a value.
+# Exit status: 0 when nothing is missing, else 1.
 #
 # A merge into main is the only approval of a release. So the script stops when
 # anyone but the owner can write to the repository and the environment has no
@@ -195,7 +195,7 @@ set_environment() {
 }
 
 # No approval is needed: the owner cannot approve a pull request of their own.
-# 15368 is GitHub Actions, so nothing else can report the check as passed.
+# 15368 is GitHub Actions: no other app can report the check as passed.
 set_ruleset() {
   local id method=POST path="repos/$repo/rulesets"
   id=$(ruleset_id)
