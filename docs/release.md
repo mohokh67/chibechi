@@ -74,7 +74,7 @@ It asks for each value, tries it (does the certificate open, does Apple accept t
 This is what it sets up:
 
 - The environment `release`. Only the branch `main` can use it, so no other branch, no tag and no pull request can read its secrets. The script adds no required reviewer, because your merge is the approval, but it keeps a reviewer or a wait time that is already there.
-- A ruleset, "Protect main": `main` takes changes only through a pull request (no approval needed, because you cannot approve your own), and nobody can force push to it or delete it. Without it, a push to `main` would be enough to get a build signed.
+- A ruleset, "Protect main": `main` takes changes only through a pull request with a green `ci` check (no approval needed, because you cannot approve your own), and nobody can force push to it or delete it. Without it, a push to `main` would be enough to get a build signed.
 - Immutable releases. GitHub then lets nobody change or replace a file of a published release, or move its tag, not even you. It counts for releases published after you turn it on. You can still edit the notes.
 - These secrets, in the `release` environment. Never add them anywhere else, and never put them in a file in the repository.
 

@@ -319,7 +319,8 @@ fn a_malformed_team_id_never_gets_into_a_code_signing_requirement() {
 
 /// A repository where `writer` can write, next to the owner. Nothing but the
 /// environment is set up, with these protection rules. The fake `gh` keeps the
-/// settings that the script sends for the environment in `sent.json`.
+/// settings that the script sends for the environment in `sent.json`, and the
+/// ruleset for main in `ruleset.json`.
 fn repository(name: &str, writer: Option<&str>, protection_rules: Value) -> Sandbox {
     let sandbox = Sandbox::new(name);
     let person = |login: &str| json!({ "login": login, "permissions": { "push": true } });
@@ -342,6 +343,7 @@ fn repository(name: &str, writer: Option<&str>, protection_rules: Value) -> Sand
         "[ \"$1\" = api ] || exit 1\nshift\n[ \"$1\" != --paginate ] || shift\n\
          case \"$*\" in\n\
          '--method PUT repos/mohokh67/chibechi/environments/release '*) cat >sent.json; exit ;;\n\
+         '--method POST repos/mohokh67/chibechi/rulesets '*) cat >ruleset.json; exit ;;\n\
          --method*) exit ;;\nesac\n\
          jq -e --arg path \"$1\" '.[$path]' answers.json | jq -r \"$3\"",
     );
@@ -389,6 +391,38 @@ fn the_setup_keeps_the_guards_of_the_environment() {
             })
         );
     }
+}
+
+#[test]
+fn the_setup_requires_the_ci_check_and_then_finds_it_set_up() {
+    let sandbox = repository("ruleset", None, json!([]));
+    let line = "main takes changes only through a pull request with a green \"ci\" check";
+
+    let output = sandbox.run("setup-release.sh", &["--check"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("MISSING  {line}")));
+
+    sandbox.run("setup-release.sh", &[]);
+    let read = |file: &str| -> Value {
+        serde_json::from_slice(&fs::read(sandbox.0.join(file)).unwrap()).unwrap()
+    };
+    let ruleset = read("ruleset.json");
+    let checks: Vec<_> = (ruleset["rules"].as_array().unwrap().iter())
+        .filter(|rule| rule["type"] == "required_status_checks")
+        .map(|rule| &rule["parameters"]["required_status_checks"])
+        .collect();
+    assert_eq!(
+        checks,
+        [&json!([{ "context": "ci", "integration_id": 15368 }])]
+    );
+
+    // GitHub now answers with what the script sent.
+    let mut answers = read("answers.json");
+    answers["repos/mohokh67/chibechi/rulesets"] = json!([{ "id": 1, "name": "Protect main" }]);
+    answers["repos/mohokh67/chibechi/rulesets/1"] = ruleset;
+    fs::write(sandbox.0.join("answers.json"), answers.to_string()).unwrap();
+
+    let output = sandbox.run("setup-release.sh", &["--check"]);
+    assert!(String::from_utf8_lossy(&output.stdout).contains(&format!("ok       {line}")));
 }
 
 #[test]
