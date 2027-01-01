@@ -4,13 +4,7 @@
 [advisories]
 # Ignore an advisory only by its ID, and only when no update fixes it and it
 # cannot reach ChiBeChi. Say why here, and what takes it off the list.
-ignore = [
-    # zbus 5 (D-Bus, Linux only): a local program can cut it off from the bus.
-    # gpui-base asks for ashpd 0.13, which needs zbus 5, and only zbus 6.9.0
-    # has the fix. No Mac build has zbus in it: `cargo tree -i zbus@5.19.0`
-    # finds nothing. Remove this when a new gpui-component rev drops zbus 5.
-    "RUSTSEC-2026-0724",
-]
+ignore = []
 
 [output]
 # A vulnerability always fails the check. An unsound crate can break memory
