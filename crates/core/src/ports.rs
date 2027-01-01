@@ -421,8 +421,8 @@ pub struct Ports {
     /// Every Connection, grouped by owner.
     pub connections: Vec<Connection>,
     /// Why the lists leave out the ports of Protected Processes, or `None`
-    /// when they hold them from the Helper's socket list. In Limited Mode,
-    /// or when the Helper refuses, it is [`Unavailable::NeedsHelper`].
+    /// when they hold them from the Helper's socket list. The reasons are
+    /// those of [`SampleReader::helper_sockets`](crate::SampleReader::helper_sockets).
     pub protected_ports_hidden: Option<Unavailable>,
     /// Whether the Helper cut its socket list short, so ports of Protected
     /// Processes may be missing.

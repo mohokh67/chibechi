@@ -147,8 +147,10 @@ pub trait SampleReader {
     fn request_location_permission(&mut self);
 
     /// The Helper's socket list, read as root just now: every user's
-    /// sockets, which the reader's own read leaves out. In Limited Mode,
-    /// or when the Helper refuses, it is [`Unavailable::NeedsHelper`]. It is
+    /// sockets, which the reader's own read leaves out. When the Helper
+    /// refuses because the user is not an admin, it is
+    /// [`Unavailable::NeedsAdmin`]. In Limited Mode, or when the Helper gives
+    /// no list for another reason, it is [`Unavailable::NeedsHelper`]. It is
     /// asked right after a Sample, and only while the UI shows the ports of
     /// Protected Processes.
     fn helper_sockets(&mut self) -> Value<HelperSockets> {

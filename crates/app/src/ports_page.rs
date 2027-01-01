@@ -44,17 +44,28 @@ use crate::settings;
 pub(crate) const LIMITED_MODE: &str = "Limited Mode: macOS shows ChiBeChi only the ports of your own \
     Processes. The ports of Protected Processes need the Helper.";
 
+/// What the Helper hides from a user who is not an admin.
+pub(crate) const NEEDS_ADMIN: &str = "Only an admin account can see the ports of Protected \
+    Processes. ChiBeChi shows you the ports of your own Processes.";
+
+/// What is missing when the Helper is in use and gave no socket list.
+pub(crate) const NO_LIST: &str = "The Helper did not give ChiBeChi the ports of Protected \
+    Processes. ChiBeChi shows you the ports of your own Processes.";
+
 /// What a socket list the Helper cut short may leave out.
 pub(crate) const CUT_SHORT: &str = "The Helper's socket list was too long to send in full, so some \
     ports of Protected Processes may be missing.";
+
+/// The link after the note on missing ports.
+const INSTALL_LINK: &str = "ports-install-helper";
 
 /// The Ports page. It keeps its view, search and selection while the user is
 /// on other pages.
 pub struct PortsPage {
     search: Entity<InputState>,
     table: Entity<TableState<PortsTable>>,
-    /// Whether the Helper is in use now, which decides whether the note on
-    /// missing ports links to the install step.
+    /// Whether the Helper is in use now, which decides what the note on
+    /// missing ports says and whether it links to the install step.
     mode: DataMode,
     /// The newest Process Action the user ran, and its result.
     last_action: Option<ActionReport>,
@@ -259,16 +270,22 @@ impl Render for PortsPage {
                     .children(hidden_chip(rows.hidden))
                     .child(div().text_color(cx.theme().muted_foreground).child(count)),
             )
-            .children(missing_ports_note(&rows.ports).map(|note| {
+            .children(missing_ports_note(&rows.ports, self.mode).map(|note| {
                 h_flex()
                     .gap_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(div().min_w_0().child(note))
+                    .child(
+                        div()
+                            .debug_selector(|| note.to_string())
+                            .min_w_0()
+                            .child(note),
+                    )
                     .when(links_to_install(&rows.ports, self.mode), |note| {
                         note.child(
-                            limited_mode::install_link("ports-install-helper", "Install Helper")
-                                .small(),
+                            limited_mode::install_link(INSTALL_LINK, "Install Helper")
+                                .small()
+                                .debug_selector(|| INSTALL_LINK.into()),
                         )
                     })
             }))
@@ -283,20 +300,32 @@ impl Render for PortsPage {
 }
 
 /// What the lists leave out of the ports of Protected Processes, if
-/// anything: all of them in Limited Mode, or some when the Helper cut its
-/// socket list short.
-fn missing_ports_note(ports: &Result<Ports, Unavailable>) -> Option<SharedString> {
+/// anything: all of them when the Helper gave no socket list, or some when it
+/// cut its list short.
+fn missing_ports_note(ports: &Result<Ports, Unavailable>, mode: DataMode) -> Option<SharedString> {
     let ports = ports.as_ref().ok()?;
-    match &ports.protected_ports_hidden {
-        Some(Unavailable::NeedsHelper) => Some(LIMITED_MODE.into()),
-        Some(reason) => Some(
-            format!(
-                "The ports of Protected Processes are missing. {}",
-                reason.text()
-            )
-            .into(),
-        ),
-        None => ports.cut_short.then_some(CUT_SHORT.into()),
+    let Some(reason) = &ports.protected_ports_hidden else {
+        return ports.cut_short.then_some(CUT_SHORT.into());
+    };
+    Some(match hidden_ports_note(reason, mode) {
+        Some(note) => note.into(),
+        None => format!(
+            "The ports of Protected Processes are missing. {}",
+            reason.text()
+        )
+        .into(),
+    })
+}
+
+/// What the user reads about the ports of Protected Processes, hidden for
+/// `reason` in `mode`, here and in Process Detail. `None` when the reason's
+/// own text says it all.
+pub(crate) fn hidden_ports_note(reason: &Unavailable, mode: DataMode) -> Option<&'static str> {
+    match (reason, mode) {
+        (Unavailable::NeedsHelper, DataMode::LimitedMode) => Some(LIMITED_MODE),
+        (Unavailable::NeedsHelper, DataMode::FullData) => Some(NO_LIST),
+        (Unavailable::NeedsAdmin, _) => Some(NEEDS_ADMIN),
+        _ => None,
     }
 }
 
@@ -931,5 +960,78 @@ impl TableDelegate for PortsTable {
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let row = self.rows.get(row_ix)?;
         Some(row.cell(self.view.columns()[col_ix]).label().into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use gpui_component::Root;
+
+    use super::*;
+
+    /// The notes the page shows with `ports` in `mode`, and whether it links
+    /// to the install step.
+    fn shown(ports: Ports, mode: DataMode, cx: &mut TestAppContext) -> (Vec<&'static str>, bool) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            settings::init_unsaved(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = PortsPage::new(window, cx);
+                page.show(Ok(ports), mode, cx);
+                page
+            });
+            Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+        let notes = [LIMITED_MODE, NEEDS_ADMIN, NO_LIST, CUT_SHORT]
+            .into_iter()
+            .filter(|note| cx.debug_bounds(note).is_some())
+            .collect();
+        (notes, cx.debug_bounds(INSTALL_LINK).is_some())
+    }
+
+    fn hidden(reason: Unavailable) -> Ports {
+        let mut ports = Ports::default();
+        ports.protected_ports_hidden = Some(reason);
+        ports
+    }
+
+    #[gpui::test]
+    fn without_the_helper_the_note_links_to_the_install_step(cx: &mut TestAppContext) {
+        assert_eq!(
+            shown(hidden(Unavailable::NeedsHelper), DataMode::LimitedMode, cx),
+            (vec![LIMITED_MODE], true)
+        );
+    }
+
+    #[gpui::test]
+    fn with_the_helper_a_standard_user_reads_that_an_admin_account_is_needed(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(
+            shown(hidden(Unavailable::NeedsAdmin), DataMode::FullData, cx),
+            (vec![NEEDS_ADMIN], false)
+        );
+    }
+
+    #[gpui::test]
+    fn any_other_failure_of_the_helper_asks_for_no_admin_and_no_install(cx: &mut TestAppContext) {
+        assert_eq!(
+            shown(hidden(Unavailable::NeedsHelper), DataMode::FullData, cx),
+            (vec![NO_LIST], false)
+        );
+    }
+
+    #[gpui::test]
+    fn a_list_the_helper_cut_short_says_only_that(cx: &mut TestAppContext) {
+        let mut ports = Ports::default();
+        ports.cut_short = true;
+        assert_eq!(
+            shown(ports, DataMode::FullData, cx),
+            (vec![CUT_SHORT], false)
+        );
     }
 }
