@@ -442,7 +442,7 @@ fn check(subject: Subject, action: ProcessAction) -> ActionCheck {
     }
 }
 
-fn is_critical(process: &Process) -> bool {
+pub(crate) fn is_critical(process: &Process) -> bool {
     is_critical_pid(process.pid)
 }
 
