@@ -32,7 +32,7 @@ Settings > Secrets and variables > Actions lists none of the six release secrets
 1. On the Processes page, search for `launchd`, `mds` and `WindowServer`. CPU, Memory, Disk Read, Disk Write and Threads show "Unavailable". The tooltip says "Unavailable: needs the Helper". No value shows as 0.
 2. Your own Processes show all values.
 3. Disk Read, Disk Write, Download and Upload of `launchd`, `mds` and `WindowServer` show "Unavailable", with "needs the Helper" in the tooltip, and are links to the install step. In the Process Detail of `launchd`, under Network, Download and Upload are the same links.
-4. Start a Protected Process to test on: `sudo sleep 600 &`. Select its `sleep` row and click Suspend. ChiBeChi says "Suspend needs the Helper" and offers Install Helper. Click Not Now. `ps -o stat= -p <PID>` does not show `T`: nothing was sent.
+4. Start a Protected Process to test on: run `sudo sleep 600` in a Terminal window of its own, and leave that window open. Do not put `&` after it: `sudo` then stops in the background when it has to ask for your password. Search for `sleep`, select the row named exactly `sleep` of the user `root` (`sleepd` is a Process of macOS) and click Suspend. ChiBeChi says "Suspend needs the Helper" and offers Install Helper. Click Not Now. `ps -o stat= -p <PID>` does not show `T`: nothing was sent.
 5. Select `launchd`. Every Process Action button is off, and its tooltip says that it is a Critical Process.
 
 ## 3. Install the Helper
@@ -40,7 +40,7 @@ Settings > Secrets and variables > Actions lists none of the six release secrets
 1. In the ChiBeChi menu, click Install Helper.
 2. ChiBeChi says "Allow the Helper in System Settings", and System Settings opens Login Items & Extensions.
 3. Under Allow in the Background, turn on ChiBeChi. macOS asks for an admin password.
-4. Within 10 seconds, launchd starts the Helper. Make sure that it runs as root: `ps -o user=,pid=,command= -p "$(pgrep -x chibechi-helper)"` shows `root`.
+4. Within 10 seconds, launchd starts the Helper, and the bottom of the sidebar changes from Limited Mode to Full data. Make sure that it runs as root: `ps -o user=,pid=,command= -p "$(pgrep -x chibechi-helper)"` shows `root`.
 5. `sudo launchctl print system/io.github.mohokh67.chibechi.helper` shows the service, with the program inside `/Applications/ChiBeChi.app`.
 
 ## 4. Full data with the Helper
@@ -64,15 +64,26 @@ Settings > Secrets and variables > Actions lists none of the six release secrets
 
 ## 4a. Process Actions with the Helper
 
-Act only on the `sleep` Process you started as root for this check (`sudo sleep 600 &`), never on a Process of macOS.
+Act only on the `sleep` Process you started as root for this check (`sudo sleep 600` in a Terminal window of its own, as in section 2), never on a Process of macOS.
 
 1. Select its `sleep` row and click Suspend. A confirmation says that it runs as root, not as you. Click Suspend in it. No password prompt appears. The result line says "Done", the row is tagged Suspended, and `ps -o stat= -p <PID>` shows `T`.
 2. Click Resume and confirm. The tag goes away.
-3. Send Signal > SIGHUP and confirm. The Process ends (`ps -p <PID>` lists nothing). Start a new one with `sudo sleep 600 &`.
+3. Send Signal > SIGHUP and confirm. The Process ends (`ps -p <PID>` lists nothing). Start a new one with `sudo sleep 600`.
 4. Click Quit and confirm. The result goes from "Waiting" to "Done".
 5. Start one more, then click Force Kill. The confirmation says that the Process stops at once with no cleanup, and that it runs as root. Confirm. The result says "Done".
 6. Select `launchd`. Every Process Action button stays off, with the Helper installed too.
-7. Non-admin refusal: log in as a standard (not admin) user, open ChiBeChi from `/Applications` and do step 1 on a `sudo sleep 600 &` started by an admin. The result says that the Helper gave an error: only an admin can act on Protected Processes. The Process is not suspended.
+7. Non-admin refusal: log in as a standard (not admin) user, open ChiBeChi from `/Applications` and do step 1 on a `sudo sleep 600` started by an admin. The result says that the Helper gave an error: only an admin can act on Protected Processes. The Process is not suspended.
+
+## 4b. Ports and Process Detail with the Helper
+
+Turn on File Sharing or Screen Sharing in System Settings first, so that `launchd` holds a Listening Port that is Open to network (445 for File Sharing, 5900 for Screen Sharing).
+
+1. On the Ports page, turn off "Hide System Processes". The list shows ports of Protected Processes, such as 445 or 5900 of `launchd`, and no note about Limited Mode.
+2. Select that row of `launchd`. It has no Quit or Force Kill, but a button, Open System Settings. Its tooltip says "Opens File Sharing in System Settings." for 445, and Screen Sharing for 5900. A click opens that pane.
+3. On the Processes page, open the Process Detail of `launchd`. The command line, memory, page faults, context switches, threads and open files show values, not "Unavailable". Network shows its Listening Ports. The environment says that macOS did not give it, which is right for a program of macOS.
+4. Standard user: log in as a standard (not admin) user and open ChiBeChi from `/Applications`. In the Process Detail of `launchd`, the command line, memory, page faults, context switches, open files, the list of threads and Network say "needs the Helper" and show no data. CPU and the number of threads do show, because the Helper gives those to every user. The Ports page lists only the ports of this user's own Processes, under a note that starts with "Limited Mode: macOS shows ChiBeChi only the ports of your own Processes". The sidebar still says Full data, because it does not count ports.
+
+Then turn off the sharing that you turned on for this check.
 
 ## 5. The signature check
 
@@ -92,7 +103,7 @@ While ChiBeChi runs with the Helper:
 ## 7. Uninstall the Helper
 
 1. In the ChiBeChi menu, click Uninstall Helper. ChiBeChi says "The Helper is removed".
-2. `pgrep -x chibechi-helper` prints nothing, and `sudo launchctl print system/io.github.mohokh67.chibechi.helper` says that it cannot find the service.
+2. The bottom of the sidebar changes from Full data to Limited Mode. `pgrep -x chibechi-helper` prints nothing, and `sudo launchctl print system/io.github.mohokh67.chibechi.helper` says that it cannot find the service.
 3. System Settings no longer lists ChiBeChi under Allow in the Background.
 4. On the Processes page, `launchd`, `mds` and `WindowServer` show "Unavailable" again, with "needs the Helper" in the tooltip, for Disk Read, Disk Write, Download and Upload too.
 5. Do step 3 (Install) again, to make sure that the Helper installs again after an uninstall. Then uninstall it.

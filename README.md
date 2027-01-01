@@ -15,13 +15,17 @@ The CPU page also shows each cluster on its own: performance cores apart from ef
 
 ## Install
 
-There is no release yet. From the first release on, each release on [GitHub Releases](https://github.com/mohokh67/chibechi/releases) has a disk image, `ChiBeChi-<version>.dmg`. Open it and drag ChiBeChi to Applications. It is signed with a Developer ID and notarized by Apple, so macOS opens it without a security warning.
-
 With Homebrew:
 
 ```sh
 brew install --cask mohokh67/chibechi/chibechi
 ```
+
+Homebrew can ask if you trust this cask, because it comes from ChiBeChi's own tap and not from Homebrew's list. Answer `y` to install it.
+
+Without Homebrew, download `ChiBeChi-<version>.dmg` from the [latest release](https://github.com/mohokh67/chibechi/releases/latest), open it and drag ChiBeChi to Applications.
+
+ChiBeChi is signed with a Developer ID and notarized by Apple, so macOS opens it without a security warning. At most, macOS asks once whether to open an app downloaded from the internet.
 
 Maintainers: `docs/release.md` says how to cut a release.
 

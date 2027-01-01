@@ -59,7 +59,7 @@ You need a paid Apple Developer Program membership, as the Account Holder (only 
 ### 3. Homebrew tap
 
 1. Make a public GitHub repository named `mohokh67/homebrew-chibechi` (Homebrew finds a tap only by the `homebrew-` prefix). Add a README so it has a default branch. The first release adds `Casks/chibechi.rb`.
-2. Make a fine-grained personal access token: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `mohokh67`. Repository access: only `homebrew-chibechi`. Repository permissions: Contents, read and write (Metadata, read-only, is added for you). Give it an expiry date (GitHub allows up to 366 days). The setup script prints a link that fills in all of this but the repository.
+2. Make a fine-grained personal access token: GitHub > Settings > Developer settings > Fine-grained tokens. Resource owner: `mohokh67`. Repository access: only `homebrew-chibechi`. Repository permissions: Contents, read and write (Metadata, read-only, is added for you). Choose an expiry date of up to 366 days, or No expiration. A token with no expiry date stays valid as long as releases use it, so a leaked one works until you delete it. The setup script prints a link that fills in all of this but the repository, with 366 days.
 
 ### 4. The release environment, secrets, variable and the protection of main
 
@@ -101,12 +101,12 @@ The cask downloads the disk image from the GitHub Release, and nobody can downlo
 
 ### When something expires
 
-The setup script prints both dates when it stores the values. Put them in your calendar.
+The setup script prints both dates when it stores the values ("never" for a token with No expiration). Put them in your calendar.
 
 | What | Valid for | What fails after that | How to renew |
 | --- | --- | --- | --- |
-| Token for the tap | Up to 366 days. GitHub sends you an email before it expires. | The `cask` job: the release is on GitHub, but Homebrew users do not get it. | Run `scripts/setup-release.sh`, answer y at step 5 and make a new token. Then re-run the failed job. |
-| Developer ID certificate | 5 years. Keychain Access shows the date. | The `release` job, when it imports the certificate or signs. Versions that are already out keep working, because their signatures have a secure timestamp. | Make a new certificate (step 1), run `scripts/setup-release.sh` and answer y at step 6. |
+| Token for the tap | Up to 366 days, or no limit with No expiration. GitHub sends you an email before it expires. It also removes a token that nobody used for a year. | The `cask` job: the release is on GitHub, but Homebrew users do not get it. | Run `scripts/setup-release.sh`, answer y at step 5 and make a new token. Then re-run the failed job. |
+| Developer ID certificate | Look at its date in Keychain Access. It can be short: the certificate made in December 2026 is valid for 13 months. | The `release` job, when it imports the certificate or signs. Versions that are already out keep working, because their signatures have a secure timestamp. | Make a new certificate (step 1), run `scripts/setup-release.sh` and answer y at step 6. |
 
 The key for the notary service does not expire. If you revoke it, make a new one and answer y at step 4. Apple also refuses to notarize when the yearly membership has ended or a new agreement waits for you on developer.apple.com.
 

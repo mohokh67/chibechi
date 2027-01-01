@@ -18,6 +18,7 @@ Rules that no linter or formatter checks. `AGENTS.md` has the crates and the rul
 - The Helper trusts nothing the app checked. A new request takes the least input possible, refuses unknown fields, checks the caller on the Helper's side, has a size limit that a test checks, and keeps nothing between requests.
 - Say in a `// SAFETY:` comment why each `unsafe` block is sound.
 - A test uses the public API and has a name that says the rule it checks. It touches only Processes, sockets and files it made itself, and never reaches the internet.
+- A step in `docs/release-checklist.md` names exactly what shows, such as the pane that opens or the words of a note, so that a wrong result cannot pass. Check those words in the source. A check that changes a setting of the Mac ends with changing it back.
 - Judge a change to CPU cost by cycles, with both builds running at the same time (`sample_costs`), never by CPU percent alone.
 - Build pages from `surface.rs` (`bar`, `title`, `section_title`, `card`, `card_title`, `value`). Write no color, typeface or corner size in a page: they come from there or from the theme, which `palette.rs` sets.
 - A row that can get longer than its box wraps (`flex_wrap`), and text of unknown length can shrink (`min_w_0`, `truncate`). Check it in the smallest window and in both appearances.
