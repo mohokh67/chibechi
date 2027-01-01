@@ -42,7 +42,10 @@ until hdiutil create -volname ChiBeChi -srcfolder "$staging" -format UDZO -ov "$
   sleep 5
 done
 
-codesign --force --timestamp --sign "$CHIBECHI_SIGN_IDENTITY" "$dmg"
+# On its own, codesign leaves most of the version out of the identifier.
+# scripts/check-dmg.sh needs it there, to tell this image from an older one.
+codesign --force --timestamp --identifier "$(basename "$dmg" .dmg)" \
+  --sign "$CHIBECHI_SIGN_IDENTITY" "$dmg"
 codesign --verify --strict --verbose=2 "$dmg"
 
 echo "Built $dmg."

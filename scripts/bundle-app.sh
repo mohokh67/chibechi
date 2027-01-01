@@ -61,6 +61,17 @@ esac
 if [ "$mode" != from-binaries ]; then
   : "${CHIBECHI_TEAM_ID:?set CHIBECHI_TEAM_ID to the Apple Developer Team ID that signs ChiBeChi}"
   export CHIBECHI_TEAM_ID
+  # The Helper turns every app away when it was built with anything else. The
+  # letters are written out, because A-Z means more than them in some languages.
+  case "$CHIBECHI_TEAM_ID" in
+    *[!ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789]*) valid=false ;;
+    ??????????) valid=true ;;
+    *) valid=false ;;
+  esac
+  if [ "$valid" = false ]; then
+    echo "error: CHIBECHI_TEAM_ID is not a Team ID: it must be 10 capital letters and digits" >&2
+    exit 2
+  fi
 fi
 if [ "$mode" != build-only ]; then
   : "${CHIBECHI_SIGN_IDENTITY:?set CHIBECHI_SIGN_IDENTITY to a signing identity of that team (see: security find-identity -v -p codesigning)}"
