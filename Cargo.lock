@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "chibechi"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "chibechi-core",
@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "chibechi-core"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "rustc-hash 2.1.5",
@@ -803,7 +803,7 @@ dependencies = [
 
 [[package]]
 name = "chibechi-helper"
-version = "0.1.1"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "chibechi-core",

@@ -54,12 +54,14 @@ impl ProcessDetail {
             children,
         } = family(processes, process);
         // The Helper's socket list holds the sockets the Platform's own
-        // read leaves out.
-        if ports
-            .as_ref()
-            .is_ok_and(|ports| ports.protected_ports_hidden.is_none())
-        {
-            fields.sockets_hidden = None;
+        // read leaves out. Without the list, the Ports know why, unless they
+        // never asked the Helper.
+        if let (Some(hidden), Ok(ports)) = (&mut fields.sockets_hidden, &ports) {
+            match &ports.protected_ports_hidden {
+                None => fields.sockets_hidden = None,
+                Some(Unavailable::NeedsEarlierSample) => {}
+                Some(reason) => *hidden = reason.clone(),
+            }
         }
         let network = match (&fields.sockets_hidden, ports) {
             (_, Err(reason)) => Value::Unavailable(reason),
@@ -104,7 +106,8 @@ pub struct DetailFields {
     /// Process, or `None` when it holds them. macOS gives a normal app only
     /// the sockets of its own user's Processes (ADR 0006), so for a
     /// Protected Process the Platform says [`Unavailable::NeedsHelper`].
-    /// [`ProcessDetail`] clears it while the socket list holds the Helper's.
+    /// [`ProcessDetail`] clears it while the socket list holds the Helper's,
+    /// and else puts there why the Helper gave none.
     pub sockets_hidden: Option<Unavailable>,
 }
 
