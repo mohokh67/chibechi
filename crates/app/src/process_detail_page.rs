@@ -29,7 +29,7 @@ use crate::limited_mode;
 use crate::main_window::update_main_window;
 use crate::metric_view::{plain_words_tooltip, value_row};
 use crate::palette::open_to_network_row;
-use crate::ports_page::{CUT_SHORT, LIMITED_MODE, PortColumn, Row};
+use crate::ports_page::{CUT_SHORT, PortColumn, Row, hidden_ports_note};
 use crate::process_actions::{self, RunAction};
 use crate::row_notes::RowNotes;
 use crate::surface::{card_title, section_title};
@@ -148,7 +148,8 @@ pub struct ProcessDetailPage {
     /// What ChiBeChi read for it last, or `None` once it no longer runs.
     detail: Option<ProcessDetail>,
     /// Whether the Helper is in use now, which decides whether a value that
-    /// needs it links to the install step.
+    /// needs it links to the install step, and what the note on missing
+    /// ports says.
     mode: DataMode,
     section: Section,
     /// Whether the user asked to see the environment variables, which can
@@ -578,14 +579,13 @@ impl ProcessDetailPage {
                 return v_flex()
                     .gap_2()
                     .child(unavailable(reason, cx))
-                    .when(*reason == Unavailable::NeedsHelper, |part| {
-                        part.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(LIMITED_MODE),
-                        )
-                    })
+                    .children(hidden_ports_note(reason, self.mode).map(|note| {
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .debug_selector(|| note.into())
+                            .child(note)
+                    }))
                     .into_any_element();
             }
         };
@@ -951,4 +951,71 @@ fn tree_row(row: &TableRow, depth: usize) -> Option<impl IntoElement> {
             .tooltip("Opens the Process Detail of this Process.")
             .on_click(move |_, window, cx| open(&open_process, window, cx)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use chibechi_core::read_sample_file;
+    use gpui::{AppContext, TestAppContext};
+    use gpui_component::Root;
+
+    use super::*;
+    use crate::ports_page::{LIMITED_MODE, NEEDS_ADMIN, NO_LIST};
+
+    /// The notes the Network part of a Protected Process shows in `mode`,
+    /// when its ports are unavailable for `reason`.
+    fn network_notes(
+        reason: Unavailable,
+        mode: DataMode,
+        cx: &mut TestAppContext,
+    ) -> Vec<&'static str> {
+        let sample = concat!(
+            r#"{"timestamp":0,"processes":{"available":["#,
+            r#"{"pid":1,"name":"launchd","user":"root"}]}}"#
+        );
+        let samples = read_sample_file(sample.as_bytes()).unwrap();
+        let process = samples[0].processes.available().unwrap()[0].clone();
+        let detail = ProcessDetail {
+            process: process.clone(),
+            app_bundle: None,
+            ancestors: Vec::new(),
+            children: Vec::new(),
+            fields: DetailFields::default(),
+            network: Value::Unavailable(reason),
+        };
+        cx.update(gpui_component::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let page = cx.new(|cx| {
+                let mut page = ProcessDetailPage::new();
+                page.open(process, cx);
+                page.section = Section::Network;
+                page.show(Some(detail), mode, cx);
+                page
+            });
+            Root::new(page, window, cx)
+        });
+        cx.run_until_parked();
+        [LIMITED_MODE, NEEDS_ADMIN, NO_LIST]
+            .into_iter()
+            .filter(|note| cx.debug_bounds(note).is_some())
+            .collect()
+    }
+
+    #[gpui::test]
+    fn the_network_part_says_why_it_has_no_ports_of_a_protected_process(cx: &mut TestAppContext) {
+        for (reason, mode, note) in [
+            (
+                Unavailable::NeedsHelper,
+                DataMode::LimitedMode,
+                LIMITED_MODE,
+            ),
+            (Unavailable::NeedsAdmin, DataMode::FullData, NEEDS_ADMIN),
+            (Unavailable::NeedsHelper, DataMode::FullData, NO_LIST),
+        ] {
+            assert_eq!(network_notes(reason, mode, cx), [note]);
+        }
+        // The reason itself says it all.
+        let no_list = Unavailable::MacOsError("connect to the network statistics: busy".into());
+        assert!(network_notes(no_list, DataMode::FullData, cx).is_empty());
+    }
 }

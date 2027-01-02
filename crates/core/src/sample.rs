@@ -250,6 +250,9 @@ pub enum Unavailable {
     /// macOS gives the value only to root, so ChiBeChi needs the Helper to
     /// read it.
     NeedsHelper,
+    /// The Helper reads the value, but gives it only to an admin, and the
+    /// user is not one.
+    NeedsAdmin,
     /// The Sample was saved before ChiBeChi measured this value.
     NotRecorded,
     /// This Mac does not report the value, for example a Sensor it lacks.
@@ -284,6 +287,7 @@ impl fmt::Display for Unavailable {
             }
             Unavailable::MacOsError(error) => write!(f, "macOS did not give this value ({error})"),
             Unavailable::NeedsHelper => f.write_str("needs the Helper"),
+            Unavailable::NeedsAdmin => f.write_str("needs an admin account"),
             Unavailable::NotRecorded => f.write_str("not saved in this Sample"),
             Unavailable::NotReported => f.write_str("this Mac does not report it"),
             Unavailable::Resting => f.write_str("the cores rested the whole time"),

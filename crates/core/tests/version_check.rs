@@ -7,8 +7,8 @@
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use chibechi_core::{
-    Release, ReleaseResponse, Settings, Timestamp, VERSION_CHECK_INTERVAL, VersionCheck,
-    VersionCheckError, read_version_check_file, write_version_check_file,
+    CheckAnswer, Release, ReleaseResponse, Settings, Timestamp, VERSION_CHECK_INTERVAL,
+    VersionCheck, VersionCheckError, read_version_check_file, write_version_check_file,
 };
 
 const LATEST_RELEASE: &str = include_str!("fixtures/latest_release.json");
@@ -28,6 +28,17 @@ fn answer(status: u16, body: &str) -> Result<ReleaseResponse, String> {
 /// GitHub's answer when the newest release has `tag`.
 fn release_tagged(tag: &str) -> Result<ReleaseResponse, String> {
     answer(200, &LATEST_RELEASE.replace("v0.2.0", tag))
+}
+
+/// What the user reads after a click on "Check for updates" in version
+/// `running`, when GitHub gives `response` and `check` is what is known before.
+fn answer_to_click(
+    check: &mut VersionCheck,
+    response: Result<ReleaseResponse, String>,
+    running: &str,
+) -> CheckAnswer {
+    let recorded = check.record(at(0), response);
+    check.answer(&recorded, running)
 }
 
 fn check_off() -> Settings {
@@ -207,4 +218,112 @@ fn a_saved_tag_that_is_not_a_version_shows_no_notice() {
     let check = read_version_check_file(&file[..]).unwrap();
 
     assert_eq!(check.notice(&Settings::default(), "0.1.0"), None);
+}
+
+#[test]
+fn a_check_by_hand_names_a_newer_release_and_links_to_it() {
+    let mut check = VersionCheck::default();
+
+    let found = answer_to_click(&mut check, answer(200, LATEST_RELEASE), "0.1.0");
+
+    assert_eq!(
+        found,
+        CheckAnswer::NewerRelease(Release {
+            version: "0.2.0".to_owned(),
+            url: "https://github.com/mohokh67/chibechi/releases/tag/v0.2.0".to_owned(),
+        })
+    );
+    assert_eq!(found.text(), "0.2.0 is available");
+    // The notice follows the switch. The answer to the click does not.
+    assert_eq!(check.notice(&check_off(), "0.1.0"), None);
+    assert!(check.notice(&Settings::default(), "0.1.0").is_some());
+}
+
+#[test]
+fn a_check_by_hand_says_when_this_is_the_newest_release_or_a_later_build() {
+    for running in ["0.2.0", "0.2.1", "1.0.0"] {
+        let found = answer_to_click(
+            &mut VersionCheck::default(),
+            answer(200, LATEST_RELEASE),
+            running,
+        );
+
+        assert_eq!(found, CheckAnswer::LatestVersion, "in {running}");
+        assert_eq!(found.text(), "You have the latest version");
+    }
+}
+
+#[test]
+fn a_check_by_hand_that_found_no_release_says_why_and_never_that_this_is_the_latest() {
+    let unreadable = "Could not check: GitHub's answer is not a release ChiBeChi can read";
+    let cases = [
+        (
+            answer(404, r#"{"message": "Not Found"}"#),
+            "Could not check: GitHub shows no release",
+        ),
+        (
+            Err("io: the Mac is offline".to_owned()),
+            "Could not check: no answer from GitHub",
+        ),
+        (
+            answer(403, r#"{"message": "API rate limit exceeded"}"#),
+            "Could not check: GitHub answered with HTTP status 403",
+        ),
+        (answer(200, "not json"), unreadable),
+        (release_tagged("nightly"), unreadable),
+        (release_tagged("v0.2.0-beta.1"), unreadable),
+    ];
+
+    for (response, expected) in cases {
+        // With nothing known before, and with a release from an earlier check,
+        // older or newer than this build.
+        for earlier in [None, Some("v0.1.0"), Some("v0.3.0")] {
+            let mut check = VersionCheck::default();
+            if let Some(tag) = earlier {
+                check.record(at(0), release_tagged(tag)).unwrap();
+            }
+
+            let found = answer_to_click(&mut check, response.clone(), "0.2.0");
+
+            assert_eq!(found.text(), expected, "after {earlier:?}");
+        }
+    }
+}
+
+#[test]
+fn a_build_whose_version_is_no_release_version_is_never_called_the_latest() {
+    let found = answer_to_click(
+        &mut VersionCheck::default(),
+        answer(200, LATEST_RELEASE),
+        "0.3.0-dev",
+    );
+
+    assert_eq!(
+        found.text(),
+        "Could not check: this build's version, 0.3.0-dev, is not a release"
+    );
+}
+
+#[test]
+fn a_check_by_hand_counts_as_the_check_of_the_day() {
+    let mut check = VersionCheck::default();
+
+    answer_to_click(&mut check, Err("the Mac is offline".to_owned()), "0.1.0");
+
+    let a_day = VERSION_CHECK_INTERVAL.as_secs();
+    assert!(!check.is_due(&Settings::default(), at(a_day - 1)));
+    assert!(check.is_due(&Settings::default(), at(a_day)));
+}
+
+#[test]
+fn what_a_check_found_is_out_of_date_after_a_day_with_the_daily_check_off_too() {
+    let mut check = VersionCheck::default();
+    assert!(check.is_out_of_date(at(0)), "never checked");
+
+    answer_to_click(&mut check, answer(200, LATEST_RELEASE), "0.2.0");
+
+    let a_day = VERSION_CHECK_INTERVAL.as_secs();
+    assert!(!check.is_out_of_date(at(a_day - 1)));
+    assert!(check.is_out_of_date(at(a_day)));
+    assert!(!check.is_due(&check_off(), at(a_day)));
 }

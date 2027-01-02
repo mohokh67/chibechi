@@ -317,6 +317,93 @@ fn a_malformed_team_id_never_gets_into_a_code_signing_requirement() {
     assert!(!sandbox.0.join("was-used").exists());
 }
 
+/// Runs `publish-release.sh` for version 0.2.0. The fake `gh` has a draft of it
+/// or no release, and answers with `changes` as the list of changes, or fails.
+/// Gives what the script said, each `gh` command, and the notes it passed on.
+fn publish(name: &str, draft: bool, changes: Option<&str>) -> (Output, String, String) {
+    let sandbox = Sandbox::new(name);
+    fs::create_dir(sandbox.0.join("packaging")).unwrap();
+    fs::write(sandbox.0.join("packaging/release-notes.md"), INSTALL).unwrap();
+    if let Some(changes) = changes {
+        fs::write(sandbox.0.join("changes.md"), changes).unwrap();
+    }
+    sandbox.fake(
+        "gh",
+        &format!(
+            "echo \"$*\" >>commands\n\
+             case \"$1 $2\" in\n\
+             'api repos/mohokh67/chibechi/releases/generate-notes') exec cat changes.md ;;\n\
+             'release view') exit {} ;;\n\
+             'release create' | 'release edit') exec cat >>notes.md ;;\nesac",
+            u8::from(!draft)
+        ),
+    );
+    let output = sandbox.run(
+        "publish-release.sh",
+        &["0.2.0", "ChiBeChi-0.2.0.dmg", COMMIT, "false"],
+    );
+    let read = |file: &str| fs::read_to_string(sandbox.0.join(file)).unwrap_or_default();
+    (output, read("commands"), read("notes.md"))
+}
+
+/// The text at the top of each release page.
+const INSTALL: &str = include_str!("../../../packaging/release-notes.md");
+const CHANGES: &str = "## What's Changed\n* feat: one\n* fix: two\n\n\n**Full Changelog**: v0.2.0";
+
+#[test]
+fn a_release_page_has_the_install_text_once_above_the_whole_list_of_changes() {
+    let list = format!(
+        "api repos/mohokh67/chibechi/releases/generate-notes \
+         -f tag_name=v0.2.0 -f target_commitish={COMMIT} --jq .body\n\
+         release view v0.2.0 --repo mohokh67/chibechi\n"
+    );
+    let new = format!(
+        "release create v0.2.0 ChiBeChi-0.2.0.dmg --repo mohokh67/chibechi --target {COMMIT} \
+         --title ChiBeChi 0.2.0 --notes-file - --prerelease=false\n"
+    );
+    // The notes take the place of those that the stopped run wrote.
+    let finished = format!(
+        "release upload v0.2.0 ChiBeChi-0.2.0.dmg --repo mohokh67/chibechi --clobber\n\
+         release edit v0.2.0 --repo mohokh67/chibechi --target {COMMIT} \
+         --notes-file - --prerelease=false --draft=false\n"
+    );
+
+    for (name, draft, publishing) in [("new-page", false, new), ("draft-page", true, finished)] {
+        let (output, commands, notes) = publish(name, draft, Some(CHANGES));
+
+        assert!(output.status.success(), "{}", errors(&output));
+        assert_eq!(commands, format!("{list}{publishing}"));
+        assert_eq!(notes, format!("{INSTALL}\n{CHANGES}\n"));
+    }
+}
+
+#[test]
+fn a_release_without_its_list_of_changes_is_not_published() {
+    for (name, draft) in [("no-list", false), ("no-list-draft", true)] {
+        let (output, commands, _) = publish(name, draft, None);
+
+        assert_stops(&output, "changes.md");
+        assert!(!commands.contains("release "), "{commands}");
+    }
+}
+
+#[test]
+fn the_install_text_has_the_update_then_the_install_command_of_the_readme_then_the_disk_image() {
+    let readme = include_str!("../../../README.md");
+    let install = (readme.lines())
+        .find(|line| line.starts_with("brew install "))
+        .unwrap();
+    let parts = [
+        "```sh\nbrew update\nbrew upgrade --cask chibechi\n```",
+        &format!("```sh\n{install}\n```"),
+        "download the disk image",
+    ];
+
+    let places = parts.map(|part| INSTALL.find(part).expect(part));
+
+    assert!(places.is_sorted(), "{places:?}");
+}
+
 /// A repository where `writer` can write, next to the owner. Nothing but the
 /// environment is set up, with these protection rules. The fake `gh` keeps the
 /// settings that the script sends for the environment in `sent.json`, and the

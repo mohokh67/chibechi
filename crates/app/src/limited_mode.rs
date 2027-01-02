@@ -72,6 +72,7 @@ pub fn indicator(mode: DataMode, cx: &App) -> impl IntoElement {
         DataMode::LimitedMode => cx.theme().warning,
     };
     v_flex()
+        .items_start()
         .gap_1()
         .text_sm()
         .child(

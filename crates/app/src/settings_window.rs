@@ -236,7 +236,10 @@ impl Render for SettingsWindow {
                     .pt_3()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("With both switches off, ChiBeChi makes no network requests."),
+                    .child(
+                        "With both switches off, ChiBeChi makes no network requests, unless \
+                         you click Check for updates in the main window.",
+                    ),
             )
             .child(surface::section_title("History").pt_3())
             .child(

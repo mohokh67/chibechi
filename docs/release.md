@@ -28,7 +28,7 @@ release (after build; environment "release", runs no cargo)
   scripts/make-dmg.sh                          pack ChiBeChi-<version>.dmg with a link to /Applications, sign it
   scripts/notarize.sh <dmg>                    notarize, staple, check Gatekeeper
   scripts/release-plan.sh                      check that nobody published this version in the meantime
-  gh release create                            publish the GitHub Release with the disk image; this also makes
+  scripts/publish-release.sh                   publish the GitHub Release with the disk image; this also makes
                                                the tag v<version>, on the commit that was built
   delete the temporary keychain and the API key file (always, also after a failure)
 
@@ -120,7 +120,9 @@ Everyone who can merge into `main` can publish a signed release, because the mer
 
 1. In the pull request, set the new version in the root `Cargo.toml` (`[workspace.package] version`), then run `cargo update --workspace` so `Cargo.lock` has it too (the release builds with `--locked`). `docs/agents/release.md` says when a pull request raises the version.
 2. If the pull request says that it changes the Helper, the signing or the bundle, do the checks in `docs/release-checklist.md` on a signed build of its branch.
-3. Merge it. The Release workflow in the Actions tab then takes about 20 to 40 minutes, most of it the release build and Apple's notary service. The GitHub Release gets `ChiBeChi-<version>.dmg` and notes made from the merged pull requests, and the tap gets a commit "chore: update chibechi to <version>". GitHub sends you an email if the workflow fails.
+3. Merge it. The Release workflow in the Actions tab then takes about 20 to 40 minutes, most of it the release build and Apple's notary service. The GitHub Release gets `ChiBeChi-<version>.dmg` and its notes, and the tap gets a commit "chore: update chibechi to <version>". GitHub sends you an email if the workflow fails.
+
+The notes start with how to install or update ChiBeChi. That text is in `packaging/release-notes.md`, and nowhere else: change it there, and the next release has the new text. `scripts/publish-release.sh` puts it above the list that GitHub makes from the merged pull requests. It writes the notes again when it finishes a draft that a failed run left, so the text is there once and the list is complete. Do not edit that draft by hand, because the edit is lost.
 
 A version with a hyphen, such as `0.2.0-beta.1`, becomes a GitHub prerelease, and the workflow does not change the cask, so Homebrew users do not get it.
 
@@ -159,7 +161,7 @@ scripts/make-dmg.sh target/release/ChiBeChi.app target/release/ChiBeChi-0.1.0.dm
 scripts/notarize.sh target/release/ChiBeChi-0.1.0.dmg
 git tag -a v0.1.0 -m "ChiBeChi 0.1.0"
 git push origin v0.1.0
-gh release create v0.1.0 target/release/ChiBeChi-0.1.0.dmg --verify-tag --generate-notes --title "ChiBeChi 0.1.0"
+scripts/publish-release.sh 0.1.0 target/release/ChiBeChi-0.1.0.dmg "$(git rev-parse HEAD)" false
 scripts/update-tap.sh 0.1.0 target/release/ChiBeChi-0.1.0.dmg
 ```
 

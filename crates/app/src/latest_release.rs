@@ -1,4 +1,5 @@
-//! The version check's request: the only network request ChiBeChi makes.
+//! The version check's request, for the daily check and for a check by hand.
+//! Apart from host-name lookups, it is the only network request ChiBeChi makes.
 
 use std::time::Duration;
 
@@ -6,7 +7,7 @@ use chibechi_core::ReleaseResponse;
 use ureq::Agent;
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
-/// The longest a check may take before ChiBeChi gives up until the next day.
+/// The longest a check may take before ChiBeChi gives up.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The most of GitHub's answer ChiBeChi reads. A release is a few kilobytes.
