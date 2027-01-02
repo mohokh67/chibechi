@@ -204,7 +204,7 @@ fn finding_card(
                 h_flex()
                     .min_w_0()
                     .gap_2()
-                    .child(impact(level))
+                    .child(impact(level, cx))
                     .children(icon)
                     .child(section_title(title.to_owned()).min_w_0()),
             )

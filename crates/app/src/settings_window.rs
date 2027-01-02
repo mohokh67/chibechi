@@ -1,12 +1,12 @@
 use std::sync::Arc;
 
-use chibechi_core::{Appearance, DockIcon, UpdateRate};
+use chibechi_core::{Appearance, ChartFill, DockIcon, Level, LevelColors, UpdateRate};
 use gpui::{
     App, AppContext, Context, Image, ImageFormat, InteractiveElement, IntoElement, ParentElement,
     Pixels, Render, Styled, Subscription, Window, WindowBounds, WindowOptions, div, img, px, size,
 };
 use gpui_component::{
-    ActiveTheme, Root,
+    ActiveTheme, Root, h_flex,
     radio::{Radio, RadioGroup},
     scroll::ScrollableElement,
     switch::Switch,
@@ -19,8 +19,9 @@ use crate::{dock_icon, palette, settings, surface, windows};
 /// display shows it sharp.
 const ICON_SIZE: Pixels = px(64.);
 
-/// The settings window: the appearance, ChiBeChi's own icon, the update rate,
-/// the version check, host names, open at login and record mode.
+/// The settings window: the appearance, ChiBeChi's own icon, the Level colors,
+/// how they fill a chart, the update rate, the version check, host names, open
+/// at login and record mode.
 pub struct SettingsWindow {
     _settings_changed: Subscription,
 }
@@ -112,6 +113,56 @@ impl Render for SettingsWindow {
                     .on_change(|index, _, cx| {
                         settings::update(cx, |settings| {
                             settings.dock_icon = DockIcon::ALL[*index];
+                        });
+                    }),
+            )
+            .child(surface::section_title("Level colors").pt_3())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "The colors that say how healthy a value is, such as Normal, Busy \
+                         and At its limit for the CPU. Each Level keeps its name and its \
+                         pattern, so you can also tell them apart without color.",
+                    ),
+            )
+            .child(
+                RadioGroup::horizontal("level-colors")
+                    .children(LevelColors::ALL.map(|colors| level_colors_choice(colors, cx)))
+                    .selected_index(
+                        LevelColors::ALL
+                            .iter()
+                            .position(|colors| *colors == current.level_colors),
+                    )
+                    .on_change(|index, _, cx| {
+                        settings::update(cx, |settings| {
+                            settings.level_colors = LevelColors::ALL[*index];
+                        });
+                    }),
+            )
+            .child(surface::section_title("Charts").pt_3())
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Where a chart shows the Level colors. The strip beside the chart \
+                         always has them. Bands color the full width, and Under the line \
+                         colors only the area below the values.",
+                    ),
+            )
+            .child(
+                RadioGroup::vertical("chart-fill")
+                    .children(ChartFill::ALL.map(|fill| fill.to_string()))
+                    .selected_index(
+                        ChartFill::ALL
+                            .iter()
+                            .position(|fill| *fill == current.chart_fill),
+                    )
+                    .on_change(|index, _, cx| {
+                        settings::update(cx, |settings| {
+                            settings.chart_fill = ChartFill::ALL[*index];
                         });
                     }),
             )
@@ -251,6 +302,18 @@ fn icon_choice(icon: DockIcon) -> Radio {
     Radio::from(icon.to_string()).child(img(Arc::new(picture)).size(ICON_SIZE))
 }
 
+/// `colors` to pick: their name with their three Levels under it.
+fn level_colors_choice(colors: LevelColors, cx: &App) -> Radio {
+    let swatches = [Level::Green, Level::Yellow, Level::Red].map(|level| {
+        palette::level_area_in(colors, level)
+            .size_5()
+            .rounded_sm()
+            .border_1()
+            .border_color(cx.theme().border)
+    });
+    Radio::from(colors.to_string()).child(h_flex().gap_1().children(swatches))
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
@@ -312,6 +375,50 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(
                 cx.update(|_, cx| settings::get(cx).dock_icon),
+                expected,
+                "after {key}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_third_tab_reaches_the_level_colors_and_the_arrow_keys_change_them(
+        cx: &mut TestAppContext,
+    ) {
+        let cx = open_window(cx);
+
+        cx.update(|window, cx| (0..3).for_each(|_| window.focus_next(cx)));
+        for (key, expected) in [
+            ("right", LevelColors::Bold),
+            ("right", LevelColors::TrafficLight),
+            ("left", LevelColors::Bold),
+            ("left", LevelColors::Classic),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| settings::get(cx).level_colors),
+                expected,
+                "after {key}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_fourth_tab_reaches_the_chart_fill_and_the_arrow_keys_change_it(cx: &mut TestAppContext) {
+        let cx = open_window(cx);
+
+        cx.update(|window, cx| (0..4).for_each(|_| window.focus_next(cx)));
+        for (key, expected) in [
+            ("down", ChartFill::Bands),
+            ("down", ChartFill::UnderLine),
+            ("down", ChartFill::BandsAndUnderLine),
+            ("up", ChartFill::UnderLine),
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(
+                cx.update(|_, cx| settings::get(cx).chart_fill),
                 expected,
                 "after {key}"
             );

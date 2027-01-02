@@ -1,11 +1,14 @@
 //! ChiBeChi's colors, safe for color-blind users.
 //!
-//! Each Level is a tint: a base color from color-blind-safe palettes (Paul
-//! Tol's teal, a golden yellow and the Okabe-Ito vermilion), drawn at
-//! [`TINT_OPACITY`] over the window background. So the same three colors work
-//! in dark and light appearance, and text and chart lines on top stay
-//! readable. Over the tint, each Level has its own pattern (none, lines,
-//! checks), so the Levels differ by more than color: [`level_area`].
+//! The user picks the colors of the Levels in Settings ([`LevelColors`]). The
+//! same three colors work in dark and light appearance. In Classic, the
+//! default, each Level is a tint: a base color from color-blind-safe palettes
+//! (Paul Tol's teal, a golden yellow and the Okabe-Ito vermilion), drawn at
+//! [`TINT_OPACITY`] over the window background, so text on top stays readable.
+//! The others are at full strength, with dark text on top. Over its color,
+//! each Level has its own pattern (none, lines, checks), so the Levels differ
+//! by more than color: [`level_area`]. [`plot_colors`] gives the colors that
+//! fill a chart.
 //!
 //! [`follow_system_appearance`] gives gpui-component's controls ChiBeChi's own
 //! look: [`LUMEN`] in dark appearance and [`CORAL`] in light appearance.
@@ -15,24 +18,37 @@
 //! The tests simulate color blindness and measure contrast on both looks, so
 //! keep them passing when a color changes.
 
-use chibechi_core::{Appearance, Level};
+use chibechi_core::{Appearance, ChartFill, Level, LevelColors};
 use gpui::{
     App, Background, Div, Hsla, ParentElement, Styled, Window, WindowAppearance, canvas,
     checkerboard, div, fill, pattern_slash, px, rgb,
 };
-use gpui_component::{Theme, ThemeColor};
+use gpui_component::{ActiveTheme, Theme, ThemeColor};
 
 use crate::assets::{BODY_FONT, VALUE_FONT};
 use crate::settings;
 
-/// How strongly a Level color covers the background.
+/// How strongly a Classic Level color covers the background.
 const TINT_OPACITY: f32 = 0.35;
+
+/// How strongly the Level colors cover a chart: bands alone, the area under
+/// the line alone, and the two together. Together they are as strong under the
+/// line as that area alone. Stronger ones hide the white line on yellow.
+const BAND_OPACITY: f32 = 0.5;
+const UNDER_LINE_OPACITY: f32 = 0.6;
+const FAINT_BAND_OPACITY: f32 = 0.2;
+const UNDER_LINE_ON_BAND_OPACITY: f32 = 0.5;
 
 /// How strongly [`open_to_network_row`] covers the row.
 const ROW_TINT_OPACITY: f32 = 0.12;
 
-/// How strongly a Level's pattern covers its tint.
+/// How strongly a Level's pattern covers its color: a darker shade on a
+/// Classic tint, and black on a color at full strength.
 const PATTERN_OPACITY: f32 = 0.6;
+const BLACK_PATTERN_OPACITY: f32 = 0.35;
+
+/// Text on a Level color at full strength, in both appearances.
+const TEXT_ON_LEVEL: u32 = 0x090714;
 
 /// The yellow pattern's diagonal lines, and the gaps between them, in points.
 const LINE_WIDTH: f32 = 1.;
@@ -44,22 +60,32 @@ const CHECK_SIZE: f32 = 2.;
 /// The color of `level`, without its pattern: only for something that also
 /// gives the Level's name in text, such as a Level chip. Elsewhere use
 /// [`level_area`].
-pub fn level_color(level: Level) -> Hsla {
-    rgb(base(level)).alpha(TINT_OPACITY).into()
+pub fn level_color(level: Level, cx: &App) -> Hsla {
+    color_in(settings::get(cx).level_colors, level)
+}
+
+/// The color of text on [`level_color`].
+pub fn text_on_level(cx: &App) -> Hsla {
+    text_in(settings::get(cx).level_colors, cx.theme())
 }
 
 /// An area in `level`'s color with its pattern on top, for a chart's rail, a
 /// bar, a timeline cell or a legend swatch. The pattern tells the Levels
 /// apart without color: none for green, diagonal lines for yellow and a
 /// fine check for red.
-pub fn level_area(level: Level) -> Div {
+pub fn level_area(level: Level, cx: &App) -> Div {
+    level_area_in(settings::get(cx).level_colors, level)
+}
+
+/// [`level_area`] in `colors`, which need not be the picked ones.
+pub fn level_area_in(colors: LevelColors, level: Level) -> Div {
     // Painted, not a background, because only painting knows the screen's
     // scale, which the pattern sizes need.
-    let pattern = pattern_color(level).is_some().then(|| {
+    let pattern = pattern_color(colors, level).is_some().then(|| {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                if let Some(pattern) = level_pattern(level, window.scale_factor()) {
+                if let Some(pattern) = level_pattern(colors, level, window.scale_factor()) {
                     window.paint_quad(fill(bounds, pattern));
                 }
             },
@@ -70,8 +96,40 @@ pub fn level_area(level: Level) -> Div {
     div()
         .relative()
         .overflow_hidden()
-        .bg(level_color(level))
+        .bg(color_in(colors, level))
         .children(pattern)
+}
+
+/// What fills the part of a chart that has the values of one Level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlotColors {
+    /// Over the full width.
+    pub band: Option<Hsla>,
+    /// Under the line, on top of the band.
+    pub under_line: Option<Hsla>,
+}
+
+/// What fills `level`'s part of a chart, as picked in Settings. It has no
+/// pattern, which would hide the line: the rail beside the chart has it.
+pub fn plot_colors(level: Level, cx: &App) -> PlotColors {
+    let settings = settings::get(cx);
+    plot_colors_in(settings.level_colors, settings.chart_fill, level)
+}
+
+fn plot_colors_in(colors: LevelColors, fill: ChartFill, level: Level) -> PlotColors {
+    let (band, under_line) = match fill {
+        ChartFill::StripOnly => (None, None),
+        ChartFill::Bands => (Some(BAND_OPACITY), None),
+        ChartFill::UnderLine => (None, Some(UNDER_LINE_OPACITY)),
+        ChartFill::BandsAndUnderLine => {
+            (Some(FAINT_BAND_OPACITY), Some(UNDER_LINE_ON_BAND_OPACITY))
+        }
+    };
+    let color = |opacity| rgb(base(colors, level)).alpha(opacity).into();
+    PlotColors {
+        band: band.map(color),
+        under_line: under_line.map(color),
+    }
 }
 
 /// The background of the row of a Listening Port open to the network. The
@@ -80,30 +138,55 @@ pub fn open_to_network_row(theme: &ThemeColor) -> Hsla {
     theme.warning.opacity(ROW_TINT_OPACITY)
 }
 
-fn base(level: Level) -> u32 {
+fn base(colors: LevelColors, level: Level) -> u32 {
+    let [green, yellow, red] = match colors {
+        LevelColors::Classic => [0x44AA99, 0xF5C710, 0xD55E00],
+        LevelColors::Bold => [0x2BC4A9, 0xFFC800, 0xF0620A],
+        LevelColors::TrafficLight => [0x27CA67, 0xF7D107, 0xEB3C3C],
+        LevelColors::Neon => [0x00F0A0, 0xFFDD00, 0xFF2E63],
+        LevelColors::Sunset => [0x14B8A6, 0xFF9F1C, 0xEE2F55],
+        LevelColors::Candy => [0xAAE721, 0xF78F41, 0xEB4493],
+    };
     match level {
-        Level::Green => 0x44AA99,
-        Level::Yellow => 0xF5C710,
-        Level::Red => 0xD55E00,
+        Level::Green => green,
+        Level::Yellow => yellow,
+        Level::Red => red,
     }
 }
 
-/// The color of `level`'s pattern: a darker shade of its base color, so the
-/// pattern shows on the tint.
-fn pattern_color(level: Level) -> Option<Hsla> {
-    let shade = match level {
-        Level::Green => return None,
-        Level::Yellow => 0x947600,
-        Level::Red => 0x8F3E00,
+fn color_in(colors: LevelColors, level: Level) -> Hsla {
+    let opacity = match colors {
+        LevelColors::Classic => TINT_OPACITY,
+        _ => 1.,
     };
-    Some(rgb(shade).alpha(PATTERN_OPACITY).into())
+    rgb(base(colors, level)).alpha(opacity).into()
+}
+
+/// The color of text on any Level's color in `colors`.
+fn text_in(colors: LevelColors, theme: &ThemeColor) -> Hsla {
+    match colors {
+        LevelColors::Classic => theme.foreground,
+        _ => solid(TEXT_ON_LEVEL),
+    }
+}
+
+/// The color of `level`'s pattern, darker than the color of the Level, so the
+/// pattern shows on it.
+fn pattern_color(colors: LevelColors, level: Level) -> Option<Hsla> {
+    let (shade, opacity) = match (level, colors) {
+        (Level::Green, _) => return None,
+        (Level::Yellow, LevelColors::Classic) => (0x947600, PATTERN_OPACITY),
+        (Level::Red, LevelColors::Classic) => (0x8F3E00, PATTERN_OPACITY),
+        _ => (0x000000, BLACK_PATTERN_OPACITY),
+    };
+    Some(rgb(shade).alpha(opacity).into())
 }
 
 /// `level`'s pattern on a screen with `scale` device pixels to a point (2 on
 /// a Retina display). gpui draws pattern sizes in device pixels, so they are
 /// scaled here to look the same on every screen.
-fn level_pattern(level: Level, scale: f32) -> Option<Background> {
-    let color = pattern_color(level)?;
+fn level_pattern(colors: LevelColors, level: Level, scale: f32) -> Option<Background> {
+    let color = pattern_color(colors, level)?;
     match level {
         Level::Green => None,
         Level::Yellow => Some(pattern_slash(color, LINE_WIDTH * scale, LINE_GAP * scale)),
@@ -113,13 +196,17 @@ fn level_pattern(level: Level, scale: f32) -> Option<Background> {
 
 /// Gives every window, its title bar included, the appearance picked in
 /// Settings, now and after each change. Call it before the first window opens,
-/// so that its first frame has the right look.
+/// so that its first frame has the right look. A change also draws every window
+/// again, so new Level colors show before the next Sample.
 pub fn init(cx: &mut App) {
     let apply = |cx: &mut App| {
         cx.set_window_appearance(forced_appearance(settings::get(cx).appearance));
     };
     apply(cx);
-    settings::observe_app(cx, apply);
+    settings::observe_app(cx, move |cx| {
+        apply(cx);
+        cx.refresh_windows();
+    });
 }
 
 /// The appearance macOS must give ChiBeChi's windows, or `None` to follow the
@@ -423,11 +510,37 @@ mod tests {
         [theme.background, theme.group_box]
     }
 
-    fn level_surfaces(theme: &ThemeColor) -> impl Iterator<Item = (Level, Hsla)> {
+    /// Every Level in every set of colors on every surface.
+    fn level_surfaces(
+        theme: &ThemeColor,
+    ) -> impl Iterator<Item = (LevelColors, Level, Hsla)> + use<> {
         let surfaces = surfaces(theme);
-        LEVELS
-            .into_iter()
-            .flat_map(move |level| surfaces.map(|surface| (level, surface)))
+        LevelColors::ALL.into_iter().flat_map(move |colors| {
+            LEVELS
+                .into_iter()
+                .flat_map(move |level| surfaces.map(|surface| (colors, level, surface)))
+        })
+    }
+
+    /// Fails unless the three Levels look apart, as `seen` on the screen.
+    fn assert_levels_apart(seen: [Rgba; 3], what: &str) {
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert_apart(
+                seen[a],
+                seen[b],
+                &format!("{:?} and {:?} in {what}", LEVELS[a], LEVELS[b]),
+            );
+        }
+    }
+
+    /// What the screen shows of a chart's fill on `surface`: the band, and the
+    /// area under the line on top of it.
+    fn plot_seen(plot: PlotColors, surface: Hsla) -> (Rgba, Rgba) {
+        let band = plot
+            .band
+            .map_or_else(|| surface.into(), |color| over(color, surface));
+        let under_line = plot.under_line.map_or(band, |color| over(color, band));
+        (band, under_line)
     }
 
     #[test]
@@ -446,28 +559,82 @@ mod tests {
     fn level_colors_stay_apart_under_color_blindness() {
         for (appearance, theme) in themes() {
             for surface in surfaces(&theme) {
-                let seen = LEVELS.map(|level| over(level_color(level), surface));
-                for (a, b) in [(0, 1), (0, 2), (1, 2)] {
-                    assert_apart(
-                        seen[a],
-                        seen[b],
-                        &format!("{:?} and {:?} in {appearance}", LEVELS[a], LEVELS[b]),
+                for colors in LevelColors::ALL {
+                    assert_levels_apart(
+                        LEVELS.map(|level| over(color_in(colors, level), surface)),
+                        &format!("{colors} in {appearance}"),
                     );
                 }
             }
         }
     }
 
+    /// For bands with the area under the line, this checks that area: the
+    /// bands are faint on purpose, and only go on from it.
+    #[test]
+    fn chart_fills_stay_apart_under_color_blindness() {
+        for (appearance, theme) in themes() {
+            for surface in surfaces(&theme) {
+                for colors in LevelColors::ALL {
+                    for fill in ChartFill::ALL {
+                        if fill == ChartFill::StripOnly {
+                            continue;
+                        }
+                        assert_levels_apart(
+                            LEVELS.map(|level| {
+                                plot_seen(plot_colors_in(colors, fill, level), surface).1
+                            }),
+                            &format!("{colors}, {fill}, in {appearance}"),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_chart_line_stands_out_on_every_chart_fill() {
+        for (appearance, theme) in themes() {
+            for (colors, level, surface) in level_surfaces(&theme) {
+                for fill in ChartFill::ALL {
+                    let (band, under_line) =
+                        plot_seen(plot_colors_in(colors, fill, level), surface);
+                    for background in [band, under_line] {
+                        let ratio = contrast(theme.foreground, background);
+                        assert!(
+                            ratio >= LINE_CONTRAST,
+                            "line on {level:?} of {colors}, {fill}, in {appearance}: {ratio:.2}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_chart_has_no_fill_until_the_user_picks_one() {
+        let settings = chibechi_core::Settings::default();
+        for level in LEVELS {
+            assert_eq!(
+                plot_colors_in(settings.level_colors, settings.chart_fill, level),
+                PlotColors {
+                    band: None,
+                    under_line: None
+                }
+            );
+        }
+    }
+
     #[test]
     fn level_patterns_show_under_color_blindness() {
         for (appearance, theme) in themes() {
-            for (level, surface) in level_surfaces(&theme) {
-                let tint = over(level_color(level), surface);
-                if let Some(color) = pattern_color(level) {
+            for (colors, level, surface) in level_surfaces(&theme) {
+                let tint = over(color_in(colors, level), surface);
+                if let Some(color) = pattern_color(colors, level) {
                     assert_apart(
                         over(color, tint),
                         tint,
-                        &format!("{level:?}'s pattern and color in {appearance}"),
+                        &format!("{level:?}'s pattern and color of {colors} in {appearance}"),
                     );
                 }
             }
@@ -476,14 +643,17 @@ mod tests {
 
     #[test]
     fn level_patterns_differ() {
-        let patterns =
-            LEVELS.map(|level| level_pattern(level, 1.).map(|pattern| format!("{pattern:?}")));
-        assert_eq!(patterns[0], None, "green has no pattern");
-        assert!(patterns[1].is_some() && patterns[2].is_some());
-        assert_ne!(
-            patterns[1], patterns[2],
-            "yellow and red need different patterns"
-        );
+        for colors in LevelColors::ALL {
+            let patterns = LEVELS.map(|level| {
+                level_pattern(colors, level, 1.).map(|pattern| format!("{pattern:?}"))
+            });
+            assert_eq!(patterns[0], None, "green of {colors} has no pattern");
+            assert!(patterns[1].is_some() && patterns[2].is_some());
+            assert_ne!(
+                patterns[1], patterns[2],
+                "yellow and red of {colors} need different patterns"
+            );
+        }
     }
 
     /// gpui sizes patterns in device pixels, so a pattern must grow with the
@@ -491,21 +661,22 @@ mod tests {
     #[test]
     fn level_patterns_follow_the_screen_scale() {
         for level in [Level::Yellow, Level::Red] {
-            let pattern = |scale| format!("{:?}", level_pattern(level, scale));
+            let pattern =
+                |scale| format!("{:?}", level_pattern(LevelColors::Classic, level, scale));
             assert_ne!(pattern(1.), pattern(2.), "{level:?} on a Retina display");
         }
     }
 
-    /// Level chips write text on the tint.
+    /// Level chips write text on the color.
     #[test]
     fn text_stands_out_on_level_colors() {
         for (appearance, theme) in themes() {
-            for (level, surface) in level_surfaces(&theme) {
-                let tint = over(level_color(level), surface);
-                let ratio = contrast(theme.foreground, tint);
+            for (colors, level, surface) in level_surfaces(&theme) {
+                let tint = over(color_in(colors, level), surface);
+                let ratio = contrast(text_in(colors, &theme), tint);
                 assert!(
                     ratio >= TEXT_CONTRAST,
-                    "text on {level:?} in {appearance}: {ratio:.2}"
+                    "text on {level:?} of {colors} in {appearance}: {ratio:.2}"
                 );
             }
         }

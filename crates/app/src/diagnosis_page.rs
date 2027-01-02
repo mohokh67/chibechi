@@ -125,7 +125,7 @@ fn nothing_wrong(covers: Duration, cx: &App) -> impl IntoElement {
     };
     card("nothing-wrong", cx)
         .items_start()
-        .child(level_chip("Nothing wrong", Level::Green))
+        .child(level_chip("Nothing wrong", Level::Green, cx))
         .child(section_title("Nothing slows this Mac down"))
         .child(muted(
             format!(
@@ -170,7 +170,7 @@ fn finding_card(
                     h_flex()
                         .min_w_0()
                         .gap_2()
-                        .child(impact(finding.level))
+                        .child(impact(finding.level, cx))
                         .children(app_icon::for_title(finding.app_bundle.as_deref()))
                         .child(section_title(finding.title.clone()).min_w_0()),
                 )
@@ -201,13 +201,13 @@ fn finding_card(
 }
 
 /// How much the Finding slows the Mac, as a chip in its Level color.
-pub fn impact(level: Level) -> impl IntoElement {
+pub fn impact(level: Level, cx: &App) -> impl IntoElement + use<> {
     let text = match level {
         Level::Red => "Slows the Mac a lot",
         Level::Yellow => "Slows the Mac",
         Level::Green => "Normal",
     };
-    level_chip(text, level)
+    level_chip(text, level, cx)
 }
 
 fn top_user_row(user: &TopUser) -> impl IntoElement {
@@ -311,9 +311,10 @@ fn small_chart(chart: &Chart, cx: &App) -> impl IntoElement {
         let Some(value) = value else {
             return bar;
         };
-        let fill = metric
-            .level(&Value::Available(value))
-            .map_or_else(|| div().bg(cx.theme().muted_foreground), level_area);
+        let fill = metric.level(&Value::Available(value)).map_or_else(
+            || div().bg(cx.theme().muted_foreground),
+            |level| level_area(level, cx),
+        );
         let height = if metric.unit == Unit::Level {
             1.0
         } else {

@@ -36,12 +36,12 @@ impl ThermalState {
 /// macOS slows the chip down.
 pub const THERMAL_STATE: Metric = Metric {
     name: "Thermal state",
-    summary: "How hot macOS says the Mac is: green is fine, yellow and red mean macOS slows the \
-        chip down to cool it.",
+    summary: "How hot macOS says the Mac is: Normal is fine, Hot and Too hot mean macOS slows \
+        the chip down to cool it.",
     explanation: "The chip warms up as it works. macOS watches its temperature Sensors and says \
-        how hot the Mac is. Green: the Mac is cool or a little warm, and the fans may run. \
-        Yellow: the Mac is hot, so macOS lowers the clock speed of the processor to make less \
-        heat, and Apps get less done each second. Red: the Mac is too hot, and macOS slows it \
+        how hot the Mac is. Normal: the Mac is cool or a little warm, and the fans may run. \
+        Hot: macOS lowers the clock speed of the processor to make less \
+        heat, and Apps get less done each second. Too hot: macOS slows the Mac \
         down a lot until it cools. Keep the vents free, use the Mac on a hard, flat surface \
         and out of the sun, and quit Apps that work hard.",
     unit: Unit::Level,

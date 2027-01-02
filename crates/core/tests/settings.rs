@@ -1,14 +1,15 @@
 //! Settings through the core API: the appearance, the update rates on offer,
 //! the version check, open at login, record mode and host-name switches, each
 //! page's "Hide System Processes" toggle, the length of the top lists, ChiBeChi's
-//! own icon, the answer to the onboarding screen and the settings file that keeps
-//! the user's choices between launches.
+//! own icon, the Level colors and how they fill a chart, the answer to the
+//! onboarding screen and the settings file that keeps the user's choices between
+//! launches.
 
 use std::time::Duration;
 
 use chibechi_core::{
-    Appearance, DockIcon, Settings, TopListLength, UpdateRate, read_settings_file,
-    write_settings_file,
+    Appearance, ChartFill, DockIcon, LevelColors, Settings, TopListLength, UpdateRate,
+    read_settings_file, write_settings_file,
 };
 
 #[test]
@@ -110,6 +111,8 @@ fn a_damaged_settings_file_is_an_error_not_a_guess() {
     assert!(read_settings_file(&b"{\"appearance\": \"sepia\"}"[..]).is_err());
     assert!(read_settings_file(&b"{\"top_list_length\": \"thousand\"}"[..]).is_err());
     assert!(read_settings_file(&b"{\"dock_icon\": \"pulse\"}"[..]).is_err());
+    assert!(read_settings_file(&b"{\"level_colors\": \"mud\"}"[..]).is_err());
+    assert!(read_settings_file(&b"{\"chart_fill\": \"dots\"}"[..]).is_err());
     assert!(read_settings_file(&b"not json"[..]).is_err());
 }
 
@@ -352,4 +355,65 @@ fn a_settings_file_from_before_the_icon_choice_reads_as_che_and_keeps_its_choice
         }
     );
     assert_eq!(settings.dock_icon, DockIcon::Che);
+}
+
+#[test]
+fn the_settings_window_offers_six_level_colors_and_four_chart_fills() {
+    assert_eq!(
+        LevelColors::ALL.map(|colors| colors.to_string()),
+        [
+            "Classic",
+            "Bold",
+            "Traffic light",
+            "Neon",
+            "Sunset",
+            "Candy"
+        ]
+    );
+    assert_eq!(
+        ChartFill::ALL.map(|fill| fill.to_string()),
+        [
+            "Strip only",
+            "Bands",
+            "Under the line",
+            "Bands and under the line"
+        ]
+    );
+}
+
+#[test]
+fn saved_level_colors_and_chart_fills_read_back_unchanged() {
+    for level_colors in LevelColors::ALL {
+        for chart_fill in ChartFill::ALL {
+            let settings = Settings {
+                level_colors,
+                chart_fill,
+                ..Settings::default()
+            };
+            let mut file = Vec::new();
+            write_settings_file(&mut file, &settings).unwrap();
+
+            assert_eq!(read_settings_file(&file[..]).unwrap(), settings);
+        }
+    }
+}
+
+#[test]
+fn a_settings_file_from_before_the_level_colors_keeps_the_look_and_its_choices() {
+    let settings = read_settings_file(
+        &br#"{"update_rate": "five_seconds", "appearance": "dark", "dock_icon": "what"}"#[..],
+    )
+    .unwrap();
+
+    assert_eq!(
+        settings,
+        Settings {
+            update_rate: UpdateRate::FiveSeconds,
+            appearance: Appearance::Dark,
+            dock_icon: DockIcon::What,
+            ..Settings::default()
+        }
+    );
+    assert_eq!(settings.level_colors, LevelColors::Classic);
+    assert_eq!(settings.chart_fill, ChartFill::StripOnly);
 }

@@ -9,11 +9,14 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use chibechi_core::{DataMode, LIVE_SPAN, Level, Metric, Point, TimeRange, Timestamp, Unit, Value};
+use chibechi_core::{
+    ChartFill, DataMode, LIVE_SPAN, Level, Metric, Point, TimeRange, Timestamp, Unit, Value,
+};
 use gpui::{
-    AnyView, App, CursorStyle, Div, HitboxBehavior, InteractiveElement, IntoElement, MouseButton,
-    MouseDownEvent, ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
-    canvas, div, px, relative,
+    AnyView, App, Bounds, ContentMask, CursorStyle, Div, HitboxBehavior, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Path, PathBuilder, Pixels,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, fill, point, px,
+    relative,
 };
 use gpui_base::{PlotTheme, Spring};
 use gpui_component::{
@@ -29,7 +32,8 @@ use gpui_component::{
 
 use crate::keyboard;
 use crate::limited_mode;
-use crate::palette::{level_area, level_color};
+use crate::palette::{level_area, level_color, plot_colors, text_on_level};
+use crate::settings;
 use crate::surface;
 
 /// The height of a chart, its x-axis labels included.
@@ -241,7 +245,7 @@ pub fn level_timeline(metric: &Metric, points: Vec<Point>, cx: &App) -> impl Int
         );
         // A point with no Level stays empty instead of looking green.
         let cell = match level {
-            Some(level) => level_area(level),
+            Some(level) => level_area(level, cx),
             None => div().border_1().border_color(cx.theme().border),
         };
         cell.id(("cell", index))
@@ -346,7 +350,7 @@ fn reading(metric: &Metric, value: Option<&Value<f64>>, cx: &App) -> impl IntoEl
         .flex_wrap()
         .gap_x_2()
         .children(text)
-        .children(level.map(|(level, levels)| level_chip(levels.name(level), level)))
+        .children(level.map(|(level, levels)| level_chip(levels.name(level), level, cx)))
         .tooltip(plain_words_tooltip(metric.summary))
 }
 
@@ -394,12 +398,13 @@ fn help(name: &'static str, explanation: &'static str) -> impl IntoElement {
 }
 
 /// A Level in words, on its color.
-pub fn level_chip(name: &'static str, level: Level) -> impl IntoElement {
+pub fn level_chip(name: &'static str, level: Level, cx: &App) -> impl IntoElement + use<> {
     div()
         .px_2()
         .py_0p5()
         .rounded_full()
-        .bg(level_color(level))
+        .bg(level_color(level, cx))
+        .text_color(text_on_level(cx))
         .text_xs()
         .child(name)
 }
@@ -425,7 +430,10 @@ fn bar(metric: &Metric, label: SharedString, value: Value<f64>, cx: &App) -> imp
         .zip(metric.unit.full_scale())
         .map(|(&value, top)| {
             level
-                .map_or_else(|| div().bg(cx.theme().muted_foreground), level_area)
+                .map_or_else(
+                    || div().bg(cx.theme().muted_foreground),
+                    |level| level_area(level, cx),
+                )
                 .absolute()
                 .bottom_0()
                 .left_0()
@@ -467,6 +475,7 @@ fn chart(
     let point_count = (LIVE_SPAN.as_millis() / sample_interval.as_millis()) as usize + 1;
 
     let scale = chart_scale(metric, &points);
+    let fill = level_fill(metric, &points, point_count, cx);
     let line = line(metric, points, &scale, cx)
         .x(move |point: &Point| age(newest, point.timestamp))
         .point_count(point_count)
@@ -477,7 +486,10 @@ fn chart(
             LIVE_SPAN.as_secs()
         ));
 
-    let chart = plot().children(level_lines(metric, cx)).child(line);
+    let chart = plot()
+        .children(fill)
+        .children(level_lines(metric, cx))
+        .child(line);
     framed(metric, &scale, chart, cx)
 }
 
@@ -516,6 +528,7 @@ fn range_plot(
     let moments: Rc<[Timestamp]> = points.iter().map(|point| point.point.timestamp).collect();
     let (shown, count) = (picked.or(moments.len().checked_sub(1)), moments.len());
     let chart = plot()
+        .children(level_fill(metric, points, points.len(), cx))
         .children(level_lines(metric, cx))
         .id("moments")
         .child(line)
@@ -615,7 +628,7 @@ fn framed(metric: &Metric, scale: &[f64], chart: impl IntoElement, cx: &App) -> 
                 .children(labels),
         )
         .child(chart)
-        .children(level_rail(metric).map(|rail| beside_plot(RAIL_WIDTH).child(rail)))
+        .children(level_rail(metric, cx).map(|rail| beside_plot(RAIL_WIDTH).child(rail)))
 }
 
 /// A box `width` wide and as high as the plot of the chart next to it.
@@ -665,27 +678,130 @@ fn pick_layer(moments: Rc<[Timestamp]>, on_pick: OnPick) -> impl IntoElement + S
     )
 }
 
+/// The part of a plot that has the values of one Level. `top` and `bottom` go
+/// from 0 at the top of the plot to 1 at its bottom.
+#[derive(Debug, PartialEq)]
+struct LevelPart {
+    level: Level,
+    top: f32,
+    bottom: f32,
+}
+
+/// The parts of `metric`'s plot, top part first, or `None` for a metric with no
+/// Levels or no fixed top.
+fn level_parts(metric: &Metric) -> Option<[LevelPart; 3]> {
+    let full = metric.unit.full_scale()?;
+    let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
+    let depth = |value: f64| ((full - value) / full) as f32;
+    Some(
+        [(upper, full, high), (middle, high, low), (bottom, low, 0.)].map(
+            |(level, highest, lowest)| LevelPart {
+                level,
+                top: depth(highest),
+                bottom: depth(lowest),
+            },
+        ),
+    )
+}
+
 /// A rail with a green, a yellow and a red part, each as high as the values of
 /// its Level on the scale next to it, or `None` for a metric with no Levels or
 /// no fixed top.
-fn level_rail(metric: &Metric) -> Option<impl IntoElement> {
-    let top = metric.unit.full_scale()?;
-    let [(bottom, _), (middle, low), (upper, high)] = metric.levels?.bands();
-    // Each part's highest and lowest value, top part first.
-    let parts = [(upper, top, high), (middle, high, low), (bottom, low, 0.)];
-
-    let rail = div()
-        .relative()
-        .size_full()
-        .children(parts.map(|(level, high, low)| {
-            level_area(level)
-                .absolute()
-                .left_0()
-                .right_0()
-                .top(relative(((top - high) / top) as f32))
-                .h(relative(((high - low) / top) as f32))
-        }));
+fn level_rail(metric: &Metric, cx: &App) -> Option<impl IntoElement> {
+    let parts = level_parts(metric)?;
+    let rail = div().relative().size_full().children(parts.map(|part| {
+        level_area(part.level, cx)
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(relative(part.top))
+            .h(relative(part.bottom - part.top))
+    }));
     Some(rail)
+}
+
+/// The Level colors that fill the plot behind the line, as picked in Settings.
+/// `data` takes the leading points of `count` that spread evenly over the
+/// plot. `None` while no fill is picked, and for a metric with no Level rail.
+fn level_fill<T: Datum>(
+    metric: &Metric,
+    data: &[T],
+    count: usize,
+    cx: &App,
+) -> Option<impl IntoElement + use<T>> {
+    if settings::get(cx).chart_fill == ChartFill::StripOnly {
+        return None;
+    }
+    let parts = level_parts(metric)?.map(|part| (plot_colors(part.level, cx), part));
+    let spots = line_spots(metric, data, count);
+    let layer = canvas(
+        |_, _, _| {},
+        move |plot, _, window, _| {
+            let area = parts[0]
+                .0
+                .under_line
+                .and_then(|_| area_under_line(&spots, plot));
+            for (colors, part) in &parts {
+                let bounds = Bounds::from_corners(
+                    spot_in(plot, 0., part.top),
+                    spot_in(plot, 1., part.bottom),
+                );
+                if let Some(color) = colors.band {
+                    window.paint_quad(fill(bounds, color));
+                }
+                // The same area for each Level, cut to the Level's part.
+                if let (Some(area), Some(color)) = (&area, colors.under_line) {
+                    window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                        window.paint_path(area.clone(), color);
+                    });
+                }
+            }
+        },
+    )
+    .size_full();
+    Some(plot_area().child(layer))
+}
+
+/// The area from the line through `spots` down to the bottom of `plot`, or
+/// `None` while there is no line yet.
+fn area_under_line(spots: &[(f32, f32)], plot: Bounds<Pixels>) -> Option<Path> {
+    let [first, .., last] = spots else {
+        return None;
+    };
+    let mut area = PathBuilder::fill();
+    area.move_to(spot_in(plot, first.0, 1.));
+    for &(x, y) in spots {
+        area.line_to(spot_in(plot, x, y));
+    }
+    area.line_to(spot_in(plot, last.0, 1.));
+    area.close();
+    area.build().ok()
+}
+
+/// The place in `plot` at `x` and `y`, each from 0 to 1 from its top left.
+fn spot_in(plot: Bounds<Pixels>, x: f32, y: f32) -> gpui::Point<Pixels> {
+    point(
+        plot.left() + plot.size.width * x,
+        plot.top() + plot.size.height * y,
+    )
+}
+
+/// Where the chart's line goes: the x and y of each point of `data`, each from
+/// 0 to 1, from the top left of a plot for `count` points. Like the line, it
+/// leaves out an unavailable point and joins the points beside it.
+fn line_spots<T: Datum>(metric: &Metric, data: &[T], count: usize) -> Vec<(f32, f32)> {
+    let Some(full) = metric.unit.full_scale() else {
+        return Vec::new();
+    };
+    let last = count.saturating_sub(1).max(1) as f32;
+    data.iter()
+        .enumerate()
+        .filter_map(|(index, datum)| {
+            let value = datum.point().value.available()?;
+            let depth = 1. - (value / full).clamp(0., 1.) as f32;
+            Some((index as f32 / last, depth))
+        })
+        .collect()
 }
 
 /// A thin line over the plot where each Level of the Level rail ends, to show
@@ -733,7 +849,7 @@ fn legend(metric: &Metric, cx: &App) -> Option<impl IntoElement> {
                     .gap_1p5()
                     // Big enough to show the Level's pattern.
                     .child(
-                        level_area(level)
+                        level_area(level, cx)
                             .size_3()
                             .rounded_sm()
                             .border_1()
@@ -742,4 +858,63 @@ fn legend(metric: &Metric, cx: &App) -> Option<impl IntoElement> {
                     .child(text)
             })),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use chibechi_core::{TOTAL_CPU, Unavailable};
+
+    use super::*;
+
+    fn points(values: impl IntoIterator<Item = Option<f64>>) -> Vec<Point> {
+        (0..)
+            .zip(values)
+            .map(|(second, value)| Point {
+                timestamp: (UNIX_EPOCH + Duration::from_secs(second)).into(),
+                value: value.map_or(
+                    Value::Unavailable(Unavailable::NotRecorded),
+                    Value::Available,
+                ),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_level_parts_cover_the_whole_plot_without_a_gap() {
+        let [upper, middle, bottom] = level_parts(&TOTAL_CPU).unwrap();
+
+        assert_eq!(
+            [upper.level, middle.level, bottom.level],
+            [Level::Red, Level::Yellow, Level::Green]
+        );
+        assert_eq!((upper.top, bottom.bottom), (0., 1.));
+        assert_eq!(upper.bottom, middle.top);
+        assert_eq!(middle.bottom, bottom.top);
+    }
+
+    #[test]
+    fn a_metric_with_no_levels_has_no_level_parts() {
+        let metric = Metric {
+            levels: None,
+            ..TOTAL_CPU
+        };
+
+        assert_eq!(level_parts(&metric), None);
+    }
+
+    #[test]
+    fn the_fill_follows_the_line_and_leaves_room_for_points_to_come() {
+        let spots = line_spots(&TOTAL_CPU, &points([Some(0.), Some(50.), Some(100.)]), 5);
+
+        assert_eq!(spots, [(0., 1.), (0.25, 0.5), (0.5, 0.)]);
+    }
+
+    #[test]
+    fn the_fill_leaves_out_an_unavailable_point_as_the_line_does() {
+        let spots = line_spots(&TOTAL_CPU, &points([Some(50.), None, Some(50.)]), 3);
+
+        assert_eq!(spots, [(0., 0.5), (1., 0.5)]);
+    }
 }
