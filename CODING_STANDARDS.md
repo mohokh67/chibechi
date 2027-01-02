@@ -21,6 +21,7 @@ Rules that no linter or formatter checks. `AGENTS.md` has the crates and the rul
 - A step in `docs/release-checklist.md` names exactly what shows, such as the pane that opens or the words of a note, so that a wrong result cannot pass. Check those words in the source. A check that changes a setting of the Mac ends with changing it back.
 - Judge a change to CPU cost by cycles, with both builds running at the same time (`sample_costs`), never by CPU percent alone.
 - Build pages from `surface.rs` (`bar`, `title`, `section_title`, `card`, `card_title`, `value`). Write no color, typeface or corner size in a page: they come from there or from the theme, which `palette.rs` sets.
+- Name a Level in a text by its name ("Busy"), never by a color: the user picks the colors of the Levels in Settings.
 - A row that can get longer than its box wraps (`flex_wrap`), and text of unknown length can shrink (`min_w_0`, `truncate`). Check it in the smallest window and in both appearances.
 - A label on a scale names the exact value of its line. Pick the lines so that no label needs rounding (`Unit::chart_scale`).
 - CI must report on each PR. Do not limit its `pull_request` trigger to some types or paths, and put no `if` on the `ci` job: a required check that does not run blocks the merge, and one that is skipped counts as passed.

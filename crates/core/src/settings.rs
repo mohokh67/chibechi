@@ -50,6 +50,10 @@ pub struct Settings {
     pub top_list_length: TopListLength,
     /// The icon ChiBeChi has while it runs.
     pub dock_icon: DockIcon,
+    /// The colors of the Levels, everywhere ChiBeChi shows one.
+    pub level_colors: LevelColors,
+    /// How the Level colors fill a chart.
+    pub chart_fill: ChartFill,
 }
 
 impl Default for Settings {
@@ -66,6 +70,8 @@ impl Default for Settings {
             appearance: Appearance::default(),
             top_list_length: TopListLength::default(),
             dock_icon: DockIcon::default(),
+            level_colors: LevelColors::default(),
+            chart_fill: ChartFill::default(),
         }
     }
 }
@@ -165,6 +171,84 @@ impl fmt::Display for DockIcon {
             DockIcon::Che => "Che",
             DockIcon::What => "What?",
             DockIcon::Curious => "Curious",
+        })
+    }
+}
+
+/// The colors of the three Levels. The app has the colors themselves; each
+/// Level keeps its name and pattern with all of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelColors {
+    /// Quiet tints of teal, yellow and orange.
+    #[default]
+    Classic,
+    /// The colors of Classic at full strength.
+    Bold,
+    TrafficLight,
+    Neon,
+    Sunset,
+    Candy,
+}
+
+impl LevelColors {
+    /// Every set of colors the settings window offers, in its order.
+    pub const ALL: [LevelColors; 6] = [
+        LevelColors::Classic,
+        LevelColors::Bold,
+        LevelColors::TrafficLight,
+        LevelColors::Neon,
+        LevelColors::Sunset,
+        LevelColors::Candy,
+    ];
+}
+
+impl fmt::Display for LevelColors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            LevelColors::Classic => "Classic",
+            LevelColors::Bold => "Bold",
+            LevelColors::TrafficLight => "Traffic light",
+            LevelColors::Neon => "Neon",
+            LevelColors::Sunset => "Sunset",
+            LevelColors::Candy => "Candy",
+        })
+    }
+}
+
+/// How the Level colors fill a chart. The strip beside the chart shows them
+/// with every choice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ChartFill {
+    /// Not at all. It is the default and costs the least CPU time.
+    #[default]
+    StripOnly,
+    /// Each Level's values, over the full width of the chart.
+    Bands,
+    /// The area under the line.
+    UnderLine,
+    /// Faint bands, and the area under the line.
+    BandsAndUnderLine,
+}
+
+impl ChartFill {
+    /// Every fill the settings window offers, in its order.
+    pub const ALL: [ChartFill; 4] = [
+        ChartFill::StripOnly,
+        ChartFill::Bands,
+        ChartFill::UnderLine,
+        ChartFill::BandsAndUnderLine,
+    ];
+}
+
+impl fmt::Display for ChartFill {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ChartFill::StripOnly => "Strip only",
+            ChartFill::Bands => "Bands",
+            ChartFill::UnderLine => "Under the line",
+            ChartFill::BandsAndUnderLine => "Bands and under the line",
         })
     }
 }

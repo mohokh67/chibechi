@@ -253,12 +253,12 @@ const SWAP_ACTIVITY: Metric = Metric {
 /// How short of memory macOS says the Mac is.
 const MEMORY_PRESSURE: Metric = Metric {
     name: "Memory pressure",
-    summary: "How hard macOS must work to give Apps the memory they need: green is fine, \
-        yellow and red mean the Mac is short of memory.",
+    summary: "How hard macOS must work to give Apps the memory they need: Normal is fine, \
+        High and Very high mean the Mac is short of memory.",
     explanation: "To give Apps the memory they need, macOS uses free memory, then compresses \
         data, then moves data to disk (swap). Memory pressure is how hard macOS says this \
-        is right now, the same as in Activity Monitor. Green: Apps get the memory they \
-        need. Yellow: macOS compresses and swaps a lot, so the Mac can slow down. Red: \
+        is right now, the same as in Activity Monitor. Normal: Apps get the memory they \
+        need. High: macOS compresses and swaps a lot, so the Mac can slow down. Very high: \
         macOS is out of memory and the Mac is slow, so quit the Apps you do not need, \
         starting with the ones that use the most memory. Memory pressure tells you better \
         than memory used if this Mac needs more memory.",
